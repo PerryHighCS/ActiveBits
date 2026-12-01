@@ -74,11 +74,19 @@ test('student adds a screenshot in a sandboxed Buzz-style frame and it is saved 
   await mountQuestion(page, { body, mode: 'Active' })
   const frame = page.frameLocator('#q')
   await expect(frame.getByText('Add screenshots')).toBeVisible()
+  // No drop zone and no blank space: the empty answering view is just the button row.
+  const heights = await frame.locator('.abshot').evaluate((root) => ({
+    root: root.getBoundingClientRect().height,
+    controls: root.querySelector('.abshot-controls')?.getBoundingClientRect().height ?? 0,
+  }))
+  expect(heights.root - heights.controls).toBeLessThan(2)
+  await expect(frame.locator('.abshot-controls')).toHaveCSS('border-top-style', 'none')
   await expect(frame.locator('[data-abshot="grade"]')).toHaveCount(0)
 
   const png = await makePng(page, 2400, 900)
   await frame.locator('input[type="file"]').setInputFiles({ name: 'code.png', mimeType: 'image/png', buffer: png })
-  await expect(frame.getByRole('img', { name: 'Screenshot 1 of 1' })).toBeVisible()
+  const thumbnail = frame.getByRole('button', { name: 'View screenshot 1 of 1 full size' })
+  await expect(thumbnail).toBeVisible()
   await expect(frame.getByRole('status')).toContainText('Screenshot added')
 
   // CQ_setAnswer reaches the host page asynchronously (postMessage), after the frame's UI updates.
@@ -95,7 +103,7 @@ test('student adds a screenshot in a sandboxed Buzz-style frame and it is saved 
   expect(origins).toEqual(['null'])
 
   await frame.getByRole('button', { name: 'Remove screenshot 1' }).click()
-  await expect(frame.getByRole('img')).toHaveCount(0)
+  await expect(frame.locator('.abshot-images img')).toHaveCount(0)
   await expect.poll(async () => (await capturedAnswers(page)).at(-1)).toBe('')
 })
 
@@ -123,4 +131,33 @@ test('teacher sets a points grade from Review mode without changing the answer d
   await frame.getByRole('button', { name: 'Save grade' }).click()
   await expect(frame.getByText('Current grade: 3 / 4.')).toBeVisible()
   await expect.poll(() => capturedAnswers(page)).toEqual([`3|${data}`])
+})
+
+test('answering view shows thumbnails that open an anchored lightbox', async ({ page }) => {
+  const body = await fetchBody(page, false)
+  const png = await makePng(page, 1400, 500)
+  const src = `data:image/png;base64,${png.toString('base64')}`
+  const answer = `ABSHOT1:${JSON.stringify({ v: 1, images: [{ src, width: 1400, height: 500 }, { src, width: 1400, height: 500 }] })}`
+  await mountQuestion(page, { body, mode: 'Active', answer })
+  const frame = page.frameLocator('#q')
+
+  const thumbnail = frame.getByRole('button', { name: 'View screenshot 2 of 2 full size' })
+  const thumbBox = await thumbnail.evaluate((el) => el.getBoundingClientRect().toJSON() as DOMRect)
+  expect(thumbBox.height).toBeLessThan(200)
+
+  await thumbnail.click()
+  const dialog = frame.getByRole('dialog', { name: 'Screenshot 2 of 2' })
+  await expect(dialog).toBeVisible()
+  const dialogTop = await dialog.evaluate((el) => el.getBoundingClientRect().top + window.scrollY)
+  expect(Math.abs(dialogTop - (thumbBox.top - 8))).toBeLessThan(4)
+  const shownWidth = await dialog.getByRole('img', { name: 'Screenshot 2 of 2' }).evaluate((img) => img.getBoundingClientRect().width)
+  expect(shownWidth).toBeGreaterThan(thumbBox.width * 3)
+  await expect(dialog.getByRole('button', { name: 'Close' })).toBeFocused()
+
+  await page.keyboard.press('ArrowRight')
+  await expect(frame.getByRole('dialog', { name: 'Screenshot 1 of 2' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(frame.getByRole('dialog')).toBeHidden()
+  await expect(frame.getByRole('button', { name: 'View screenshot 1 of 2 full size' })).toBeFocused()
+  expect(await capturedAnswers(page)).toEqual([])
 })

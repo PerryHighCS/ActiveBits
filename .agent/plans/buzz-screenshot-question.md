@@ -42,7 +42,7 @@ reviews and grades the answers; ActiveBits stores nothing. Protocol:
 
 - [x] Endpoint `ALL /buzz/cq/screenshot` before body parsers and the probe route
 - [x] Student/teacher definitions from `isteacher`; body discarded after the `<info>` tag
-- [x] Upload by file picker, drag and drop, paste; 3 images; downscale and encoding fallback
+- [x] Upload by file picker only (no paste or drag and drop, like the AP PPR interface); 3 images; thumbnails with a lightbox while answering; downscale and encoding fallback
 - [x] Read-only Review/Print; teacher grade panel (points, clamp to pointspossible)
 - [x] Print CSS
 - [x] Tests: route decision table and privacy (node:test), component in jsdom,

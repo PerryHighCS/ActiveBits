@@ -100,7 +100,8 @@ void test('answer parse/serialize decision table', () => {
 void test('active student view shows saved screenshots and removing one saves without a score', () => {
   const images = [{ src: PNG_1PX, width: 1, height: 1 }, { src: PNG_1PX, width: 2, height: 2 }]
   const run = runQuestion({ answer: answerOf(images) })
-  assert.equal(run.root.querySelectorAll('img').length, 2)
+  assert.equal(run.root.querySelectorAll('.abshot-images img').length, 2)
+  assert.equal(run.root.querySelectorAll('button.abshot-thumb').length, 2, 'answering shows thumbnail buttons')
   assert.equal(run.el('controls')?.hidden, false)
   assert.equal(run.el('grade'), null)
   assert.equal(run.el('count')?.textContent, '2 / 3 screenshots')
@@ -108,10 +109,10 @@ void test('active student view shows saved screenshots and removing one saves wi
   assert.ok(remove)
   remove.click()
   assert.deepEqual(run.sent, [answerOf([images[1] as { src: string; width: number; height: number }])])
-  assert.equal(run.root.querySelectorAll('img').length, 1)
+  assert.equal(run.root.querySelectorAll('.abshot-images img').length, 1)
 })
 
-void test('dropping a screenshot downscales it and falls back to a smaller encoding when PNG is too big', async () => {
+void test('choosing a screenshot downscales it and falls back to a smaller encoding when PNG is too big', async () => {
   const run = runQuestion({})
   const win = run.window as unknown as Record<string, unknown> & { HTMLCanvasElement: { prototype: Record<string, unknown> } }
   const drawn: Array<[number, number]> = []
@@ -124,13 +125,12 @@ void test('dropping a screenshot downscales it and falls back to a smaller encod
     if (type === 'image/webp') return `data:image/png;base64,${'A'.repeat(700_000)}`
     return `data:image/jpeg;base64,${'B'.repeat(1000)}`
   }
-  const dropZone = run.el('dropzone')
-  assert.ok(dropZone)
+  const input = run.el<HTMLInputElement>('file')
+  assert.ok(input)
   const file = new run.window.File(['x'], 'shot.png', { type: 'image/png' })
   const svg = new run.window.File(['<svg/>'], 'x.svg', { type: 'image/svg+xml' })
-  const drop = new run.window.Event('drop', { bubbles: true, cancelable: true })
-  Object.defineProperty(drop, 'dataTransfer', { value: { files: [file, svg] } })
-  dropZone.dispatchEvent(drop)
+  Object.defineProperty(input, 'files', { configurable: true, value: [file, svg] })
+  input.dispatchEvent(new run.window.Event('change', { bubbles: true }))
   for (let i = 0; i < 20 && run.sent.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 5))
   assert.deepEqual(drawn, [[1600, 500]])
   assert.equal(run.sent.length, 1)
@@ -143,7 +143,8 @@ void test('review and print views are read-only for students, with an empty-stat
     const run = runQuestion({ mode })
     assert.equal(run.el('controls')?.hidden, true, mode)
     assert.equal(run.el('grade'), null, mode)
-    assert.equal(run.root.querySelectorAll('button').length, 0, mode)
+    assert.equal(run.root.querySelectorAll('.abshot-images button').length, 0, mode)
+    assert.equal(run.el('images')?.classList.contains('abshot-thumbnails'), false, `${mode} shows full-size images`)
     assert.match(run.root.textContent ?? '', /No screenshots were submitted/, mode)
   }
 })
@@ -184,4 +185,61 @@ void test('teacher can grade an answer this component cannot display, preserving
   input.value = '2'
   run.el<HTMLButtonElement>('grade-save')?.click()
   assert.deepEqual(run.sent, ['2|legacy text answer'])
+})
+
+void test('answering view opens a lightbox from a thumbnail, cycles screenshots and returns focus on close', () => {
+  const images = [{ src: PNG_1PX, width: 1, height: 1 }, { src: `${PNG_1PX.slice(0, -2)}A=`, width: 2, height: 2 }]
+  const run = runQuestion({ answer: answerOf(images) })
+  const dialog = run.el<HTMLDialogElement>('lightbox')
+  const title = run.el('lightbox-title')
+  const image = run.el<HTMLImageElement>('lightbox-image')
+  assert.ok(dialog && title && image)
+  assert.equal(dialog.open, false)
+
+  const second = run.root.querySelector<HTMLButtonElement>('button[aria-label="View screenshot 2 of 2 full size"]')
+  assert.ok(second)
+  assert.equal(second.getAttribute('aria-haspopup'), 'dialog')
+  second.click()
+  assert.equal(dialog.open, true)
+  assert.equal(title.textContent, 'Screenshot 2 of 2')
+  assert.equal(image.getAttribute('src'), images[1]?.src)
+  assert.equal(run.el('lightbox-prev')?.hidden, false)
+
+  run.el<HTMLButtonElement>('lightbox-next')?.click()
+  assert.equal(title.textContent, 'Screenshot 1 of 2', 'next wraps around')
+  dialog.dispatchEvent(new run.window.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+  assert.equal(title.textContent, 'Screenshot 2 of 2')
+
+  run.el<HTMLButtonElement>('lightbox-close')?.click()
+  if (!dialog.open) dialog.dispatchEvent(new run.window.Event('close'))
+  assert.equal(dialog.open, false)
+  assert.equal(run.window.document.activeElement, second, 'focus returns to the thumbnail')
+  assert.deepEqual(run.sent, [], 'viewing never changes the answer')
+})
+
+void test('lightbox hides previous/next for a single screenshot', () => {
+  const run = runQuestion({ answer: answerOf([{ src: PNG_1PX, width: 1, height: 1 }]) })
+  run.root.querySelector<HTMLButtonElement>('button.abshot-thumb')?.click()
+  assert.equal(run.el('lightbox-prev')?.hidden, true)
+  assert.equal(run.el('lightbox-next')?.hidden, true)
+})
+
+void test('pasting or dropping images does nothing: the file picker is the only way to add', async () => {
+  const run = runQuestion({})
+  const win = run.window as unknown as Record<string, unknown>
+  let decoded = 0
+  win.createImageBitmap = () => { decoded += 1; return Promise.resolve({ width: 10, height: 10, close: () => undefined }) }
+  const file = new run.window.File(['x'], 'shot.png', { type: 'image/png' })
+  const paste = new run.window.Event('paste', { bubbles: true, cancelable: true })
+  Object.defineProperty(paste, 'clipboardData', { value: { files: [file] } })
+  run.window.document.dispatchEvent(paste)
+  const drop = new run.window.Event('drop', { bubbles: true, cancelable: true })
+  Object.defineProperty(drop, 'dataTransfer', { value: { files: [file] } })
+  run.root.dispatchEvent(drop)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(decoded, 0)
+  assert.deepEqual(run.sent, [])
+  assert.equal(paste.defaultPrevented, false, 'paste is left to the browser')
+  assert.equal(run.root.querySelector('[data-abshot="dropzone"]'), null)
+  assert.match(run.el('controls')?.textContent ?? '', /Add screenshots/)
 })

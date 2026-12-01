@@ -6,6 +6,9 @@
  * imports or exports. Buzz replaces `$QUESTIONID$` with the per-question div id and runs
  * this inside a `sandbox="allow-scripts"` srcdoc frame that provides `window.CQ`.
  *
+ * Screenshots are added only through the file picker. Pasting and drag-and-drop are
+ * deliberately not supported, matching the AP Personalized Project Reference interface.
+ *
  * Answer format (see buzz/README.md and
  * .agent/knowledge/data-contracts.md):
  *   `[<points>|]ABSHOT1:{"v":1,"images":[{"src":"data:image/...;base64,...","width":W,"height":H}]}`
@@ -122,13 +125,18 @@ interface ScreenshotQuestionHooks {
   const count = find<HTMLElement>('count')
   const controls = find<HTMLElement>('controls')
   const fileInput = find<HTMLInputElement>('file')
-  const dropZone = find<HTMLElement>('dropzone')
   const gradePanel = find<HTMLElement>('grade')
   const gradeInput = find<HTMLInputElement>('grade-points')
   const gradeMax = find<HTMLElement>('grade-max')
   const gradeSave = find<HTMLButtonElement>('grade-save')
   const gradeClear = find<HTMLButtonElement>('grade-clear')
   const gradeCurrent = find<HTMLElement>('grade-current')
+  const lightbox = find<HTMLDialogElement>('lightbox')
+  const lightboxImage = find<HTMLImageElement>('lightbox-image')
+  const lightboxTitle = find<HTMLElement>('lightbox-title')
+  const lightboxPrev = find<HTMLButtonElement>('lightbox-prev')
+  const lightboxNext = find<HTMLButtonElement>('lightbox-next')
+  const lightboxClose = find<HTMLButtonElement>('lightbox-close')
 
   function setStatus(message: string, isError = false): void {
     if (!status) return
@@ -152,6 +160,7 @@ interface ScreenshotQuestionHooks {
   let current = parseAnswer(info?.submission?.answer)
   let images = current.images.slice()
   let busy = false
+  let lightboxIndex = -1
 
   root.dataset.mode = mode
   root.classList.toggle('abshot-readonly', !editable)
@@ -172,6 +181,7 @@ interface ScreenshotQuestionHooks {
   function render(): void {
     if (list) {
       list.replaceChildren()
+      list.classList.toggle('abshot-thumbnails', editable)
       images.forEach((image, index) => {
         const figure = document.createElement('figure')
         figure.className = 'abshot-figure'
@@ -180,7 +190,20 @@ interface ScreenshotQuestionHooks {
         img.alt = `Screenshot ${index + 1} of ${images.length}`
         img.width = image.width
         img.height = image.height
-        figure.append(img)
+        if (editable) {
+          // While answering, show thumbnails that open a lightbox; Review/Print show full size.
+          const view = document.createElement('button')
+          view.type = 'button'
+          view.className = 'abshot-thumb'
+          view.dataset.index = String(index)
+          view.setAttribute('aria-label', `View screenshot ${index + 1} of ${images.length} full size`)
+          view.setAttribute('aria-haspopup', 'dialog')
+          view.addEventListener('click', () => openLightbox(index, view))
+          view.append(img)
+          figure.append(view)
+        } else {
+          figure.append(img)
+        }
         if (editable) {
           const remove = document.createElement('button')
           remove.type = 'button'
@@ -202,9 +225,48 @@ interface ScreenshotQuestionHooks {
     if (count) count.textContent = `${images.length} / ${MAX_IMAGES} screenshots`
     const full = images.length >= MAX_IMAGES
     if (fileInput) fileInput.disabled = full || busy
-    if (dropZone) dropZone.setAttribute('aria-disabled', String(full || busy))
     root.setAttribute('aria-busy', String(busy))
     renderGrade()
+  }
+
+  function showLightboxImage(index: number): void {
+    const image = images[index]
+    if (!image || !lightboxImage) return
+    lightboxIndex = index
+    lightboxImage.src = image.src
+    lightboxImage.alt = `Screenshot ${index + 1} of ${images.length}`
+    lightboxImage.width = image.width
+    lightboxImage.height = image.height
+    if (lightboxTitle) lightboxTitle.textContent = `Screenshot ${index + 1} of ${images.length}`
+    const single = images.length < 2
+    if (lightboxPrev) lightboxPrev.hidden = single
+    if (lightboxNext) lightboxNext.hidden = single
+  }
+
+  /**
+   * Open the lightbox next to the clicked thumbnail. Buzz sizes the frame to its content
+   * (and never shrinks it), so a viewport-centered overlay could appear far from where the
+   * student is looking; anchoring it at the thumbnail keeps it in view.
+   */
+  function openLightbox(index: number, anchor: HTMLElement): void {
+    if (!lightbox) return
+    showLightboxImage(index)
+    const top = Math.max(0, anchor.getBoundingClientRect().top + window.scrollY - 8)
+    lightbox.style.top = `${Math.round(top)}px`
+    if (typeof lightbox.showModal === 'function') lightbox.showModal()
+    else lightbox.setAttribute('open', '')
+    lightboxClose?.focus()
+  }
+
+  function closeLightbox(): void {
+    if (!lightbox) return
+    if (typeof lightbox.close === 'function') lightbox.close()
+    else lightbox.removeAttribute('open')
+  }
+
+  function stepLightbox(delta: number): void {
+    if (images.length === 0) return
+    showLightboxImage((lightboxIndex + delta + images.length) % images.length)
   }
 
   function removeImage(index: number): void {
@@ -339,21 +401,26 @@ interface ScreenshotQuestionHooks {
       fileInput.value = ''
       void addFiles(files)
     })
-    dropZone?.addEventListener('dragover', (event) => {
-      event.preventDefault()
-      dropZone.classList.add('abshot-dragover')
+  }
+  if (lightbox) {
+    lightboxClose?.addEventListener('click', closeLightbox)
+    lightboxPrev?.addEventListener('click', () => stepLightbox(-1))
+    lightboxNext?.addEventListener('click', () => stepLightbox(1))
+    lightbox.addEventListener('keydown', (event) => {
+      if (event.key === 'ArrowLeft') stepLightbox(-1)
+      else if (event.key === 'ArrowRight') stepLightbox(1)
+      else if (event.key === 'Escape' && typeof lightbox.showModal !== 'function') closeLightbox()
     })
-    dropZone?.addEventListener('dragleave', () => dropZone.classList.remove('abshot-dragover'))
-    dropZone?.addEventListener('drop', (event) => {
-      event.preventDefault()
-      dropZone.classList.remove('abshot-dragover')
-      void addFiles(Array.from(event.dataTransfer?.files ?? []))
+    // A click on the backdrop targets the dialog itself, outside its content box.
+    lightbox.addEventListener('click', (event) => {
+      if (event.target !== lightbox) return
+      const box = lightbox.getBoundingClientRect()
+      const inside = event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom
+      if (!inside) closeLightbox()
     })
-    document.addEventListener('paste', (event) => {
-      const files = Array.from(event.clipboardData?.files ?? [])
-      if (files.length === 0) return
-      event.preventDefault()
-      void addFiles(files)
+    lightbox.addEventListener('close', () => {
+      const opener = list?.querySelector<HTMLButtonElement>(`button.abshot-thumb[data-index="${lightboxIndex}"]`)
+      opener?.focus()
     })
   }
   if (isTeacherView) {

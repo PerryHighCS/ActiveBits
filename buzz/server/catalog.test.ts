@@ -37,7 +37,7 @@ void test('catalog page lists every registered type with accessible copy buttons
     { id: 'x', title: '<b>T</b>', description: 'd', presets: [{ label: 'L', questions: ['<script>alert(1)</script>'] }], build: () => ({ student: Buffer.alloc(0), teacher: Buffer.alloc(0) }) },
   ])
   assert.match(html, /<html lang="en">/)
-  assert.match(html, /Custom: https:\/\/ab\.example\/buzz\/cq\/screenshot\n1\) Capture and paste/)
+  assert.match(html, /Custom: https:\/\/ab\.example\/buzz\/cq\/screenshot\n1\) Capture and upload/)
   assert.match(html, /aria-label="Copy Buzz question text for Screenshot response: AP CSP Personalized Project Reference \(4 questions\)"/)
   assert.match(html, /4\) List \(ii\)/)
   assert.ok(!html.includes('<script>alert(1)</script>'))

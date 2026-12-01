@@ -1,15 +1,21 @@
 <div id="abshot-$QUESTIONID$" class="abshot"{{GRADING_ATTRIBUTE}}>
   <div class="abshot-controls" data-abshot="controls">
-    <div class="abshot-dropzone" data-abshot="dropzone" aria-describedby="abshot-help-$QUESTIONID$">
-      <label class="abshot-pick">
-        <span>Add screenshots</span>
-        <input type="file" data-abshot="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple>
-      </label>
-      <p id="abshot-help-$QUESTIONID$" class="abshot-help">Choose images, drag and drop them here, or paste a screenshot (Ctrl+V / Cmd+V). Up to 3 screenshots.</p>
-      <p class="abshot-count" data-abshot="count" aria-live="polite"></p>
-    </div>
+    <label class="abshot-pick">
+      <span>Add screenshots</span>
+      <input type="file" data-abshot="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple aria-describedby="abshot-help-$QUESTIONID$">
+    </label>
+    <span id="abshot-help-$QUESTIONID$" class="abshot-help">PNG, JPEG, WebP or GIF. Up to 3 screenshots. <span data-abshot="count" aria-live="polite"></span></span>
   </div>
   <div class="abshot-images" data-abshot="images"></div>
+  <dialog class="abshot-lightbox" data-abshot="lightbox" aria-labelledby="abshot-lightbox-title-$QUESTIONID$">
+    <div class="abshot-lightbox-bar">
+      <h2 class="abshot-lightbox-title" id="abshot-lightbox-title-$QUESTIONID$" data-abshot="lightbox-title">Screenshot</h2>
+      <button type="button" data-abshot="lightbox-prev" aria-label="Previous screenshot">Previous</button>
+      <button type="button" data-abshot="lightbox-next" aria-label="Next screenshot">Next</button>
+      <button type="button" data-abshot="lightbox-close">Close</button>
+    </div>
+    <img class="abshot-lightbox-image" data-abshot="lightbox-image" alt="">
+  </dialog>
 {{GRADE_PANEL}}
   <p class="abshot-status" data-abshot="status" role="status" aria-live="polite"></p>
 </div>
