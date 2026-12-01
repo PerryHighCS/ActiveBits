@@ -4,6 +4,8 @@ import { describeXml } from '../../server/probe/requestShape.ts'
 import { readFileSync } from 'node:fs'
 import { buildScreenshotDefinitions, SCREENSHOT_MAX_OPTION, screenshotQuestionType } from './index.ts'
 import { validateQuestionTypes } from '../../server/questionTypes.ts'
+import { formatBuzzQuestionSpec } from '../../server/catalog.ts'
+import { PPR_PRESET } from './pprPreset.ts'
 
 const definitions = buildScreenshotDefinitions()
 const bodyOf = (definition: Buffer): string => {
@@ -45,4 +47,9 @@ void test('the max option sets the root data attribute and help text', () => {
 void test('the client hard cap matches the server option maximum', () => {
   const script = readFileSync(new URL('./client/screenshotQuestion.ts', import.meta.url), 'utf8')
   assert.match(script, new RegExp(`const ABSOLUTE_MAX_IMAGES = ${SCREENSHOT_MAX_OPTION.max}\\b`))
+})
+
+void test('the PPR preset reproduces the authored Buzz assessment exactly, with the Custom URL filled in', () => {
+  const fixture = readFileSync(new URL('./pprPreset.fixture.txt', import.meta.url), 'utf8').trimEnd()
+  assert.equal(formatBuzzQuestionSpec('https://activebits-pr-399.onrender.com/buzz/cq/screenshot', PPR_PRESET.items), fixture)
 })

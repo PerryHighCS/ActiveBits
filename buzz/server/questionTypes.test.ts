@@ -7,7 +7,7 @@ const stub = (id: string, presets = 1): BuzzQuestionType => ({
   id,
   title: id,
   description: '',
-  presets: Array.from({ length: presets }, () => ({ label: 'x', questions: ['q'] })),
+  presets: Array.from({ length: presets }, () => ({ label: 'x', items: [{ type: 'C' as const, text: 'q' }] })),
   build: () => ({ student: Buffer.alloc(0), teacher: Buffer.alloc(0) }),
 })
 
@@ -79,4 +79,12 @@ void test('validateQuestionTypes rejects malformed options', () => {
   ]
   for (const [type, error] of cases) assert.throws(() => validateQuestionTypes([type]), error)
   assert.doesNotThrow(() => validateQuestionTypes([withMax()]))
+})
+
+void test('validateQuestionTypes checks preset items', () => {
+  const withItems = (items: BuzzQuestionType['presets'][number]['items']): BuzzQuestionType => ({ ...stub('p'), presets: [{ label: 'L', items }] })
+  assert.throws(() => validateQuestionTypes([withItems([{ type: 'P', text: 'only a passage' }])]), /no custom question/)
+  assert.throws(() => validateQuestionTypes([withItems([{ type: 'C', text: '  ' }])]), /empty item/)
+  assert.throws(() => validateQuestionTypes([withItems([{ type: 'C', text: 'q', options: ['Bad Option'] }])]), /invalid Options/)
+  assert.doesNotThrow(() => validateQuestionTypes([withItems([{ type: 'P', text: 'intro', options: ['MaintainQuestionOrder'] }, { type: 'C', text: 'q' }])]))
 })

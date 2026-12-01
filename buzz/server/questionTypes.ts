@@ -8,12 +8,29 @@ import type { BuzzViewerRole } from './viewer.ts'
  * card with copyable Buzz question text on the `/buzz` catalog page.
  */
 
+/**
+ * One item in Buzz's text-editor format: a `Type: C` question that uses this type's
+ * `Custom:` URL, or a `Type: P` passage (instructions between questions).
+ */
+export interface BuzzPresetItem {
+  type: 'C' | 'P'
+  /** Item text after the number, copied verbatim (may be `[HTML]…[/HTML]`, multi-line). */
+  text: string
+  /** Values for an `Options:` line, e.g. `['MaintainQuestionOrder']`. */
+  options?: readonly string[]
+}
+
 export interface BuzzQuestionPreset {
-  /** Short label for the copy button, e.g. "Single question" or "AP CSP PPR (4 questions)". */
+  /** Short label for the copy button, e.g. "Single question". */
   label: string
   description?: string
-  /** Question prompts, one Buzz question each; numbered `1)`, `2)`… in the copied text. */
-  questions: readonly string[]
+  /** Items in order; numbered `1)`, `2)`… across questions and passages in the copied text. */
+  items: readonly BuzzPresetItem[]
+}
+
+/** Shorthand for presets made only of custom questions. */
+export function customQuestionItems(...texts: string[]): BuzzPresetItem[] {
+  return texts.map((text) => ({ type: 'C', text }))
 }
 
 /**
@@ -106,6 +123,13 @@ export function validateQuestionTypes(types: readonly BuzzQuestionType[]): void 
     if (!BUZZ_QUESTION_ID_PATTERN.test(type.id)) throw new Error(`Invalid Buzz question id "${type.id}"`)
     if (seen.has(type.id)) throw new Error(`Duplicate Buzz question id "${type.id}"`)
     if (type.presets.length === 0) throw new Error(`Buzz question "${type.id}" needs at least one preset`)
+    for (const preset of type.presets) {
+      if (!preset.items.some((item) => item.type === 'C')) throw new Error(`Preset "${preset.label}" of Buzz question "${type.id}" has no custom question`)
+      for (const item of preset.items) {
+        if (item.text.trim() === '') throw new Error(`Preset "${preset.label}" of Buzz question "${type.id}" has an empty item`)
+        if ((item.options ?? []).some((value) => !/^[A-Za-z]+$/.test(value))) throw new Error(`Preset "${preset.label}" of Buzz question "${type.id}" has an invalid Options value`)
+      }
+    }
     const optionNames = new Set<string>()
     for (const option of type.options ?? []) {
       if (!OPTION_NAME_PATTERN.test(option.name)) throw new Error(`Invalid option name "${option.name}" on Buzz question "${type.id}"`)

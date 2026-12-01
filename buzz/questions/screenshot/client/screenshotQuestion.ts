@@ -281,7 +281,7 @@ interface ScreenshotQuestionHooks {
     const next = images.filter((_image, i) => i !== index)
     if (save(serializeAnswer(next, null))) {
       images = next
-      setStatus(`Removed screenshot ${index + 1}. Remember to save your work in Buzz.`)
+      setStatus('')
       render()
     }
   }
@@ -364,7 +364,7 @@ interface ScreenshotQuestionHooks {
     if (rejected > 0) notes.push('Some files were skipped because they are not PNG, JPEG, WebP or GIF images.')
     notes.push(...problems)
     if (notes.length > 0) setStatus(notes.join(' '), true)
-    else setStatus('Screenshot added. Remember to save your work in Buzz.')
+    else setStatus('')
     render()
   }
 

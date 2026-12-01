@@ -1,6 +1,6 @@
 import type { Express, Request, Response } from 'express'
 import { questionRoutePaths } from './questionRoutes.ts'
-import { defaultQuestionOptions, formatQuestionOptionsQuery, type BuzzQuestionType } from './questionTypes.ts'
+import { defaultQuestionOptions, formatQuestionOptionsQuery, type BuzzPresetItem, type BuzzQuestionType } from './questionTypes.ts'
 
 /**
  * `GET /buzz`: catalog of the Buzz custom question types this server provides, each with
@@ -10,12 +10,17 @@ import { defaultQuestionOptions, formatQuestionOptionsQuery, type BuzzQuestionTy
 export const BUZZ_CATALOG_PATHS = ['/buzz', '/buzz/']
 
 /**
- * Format Buzz text-editor question text: one `Type: C` / `Custom:` block per prompt,
- * numbered `1)`, `2)`… and separated by a blank line.
+ * Format items in Buzz's text-editor format: per item `Type:`, an optional `Options:` line,
+ * `Custom: <url>` for custom questions, then `N) text` (verbatim), separated by blank lines.
  */
-export function formatBuzzQuestionSpec(customUrl: string, questions: readonly string[]): string {
-  return questions
-    .map((prompt, index) => `Type: C\nCustom: ${customUrl}\n${index + 1}) ${prompt.replace(/\s+/g, ' ').trim()}`)
+export function formatBuzzQuestionSpec(customUrl: string, items: readonly BuzzPresetItem[]): string {
+  return items
+    .map((item, index) => [
+      `Type: ${item.type}`,
+      ...((item.options ?? []).length > 0 ? [`Options: ${(item.options ?? []).join(', ')}`] : []),
+      ...(item.type === 'C' ? [`Custom: ${customUrl}`] : []),
+      `${index + 1}) ${item.text.trim()}`,
+    ].join('\n'))
     .join('\n\n')
 }
 
@@ -134,7 +139,7 @@ export function renderCatalogPage(origin: string, questionTypes: readonly BuzzQu
           <button type="button" data-copy-target="spec-${key}" data-copy-status="status-${key}" aria-describedby="title-${key}" aria-label="${escapeHtml(`Copy Buzz question text for ${label}`)}">Copy</button>
         </div>
         ${preset.description === undefined ? '' : `<p class="note">${escapeHtml(preset.description)}</p>`}
-        <pre id="spec-${key}" data-spec aria-labelledby="title-${key}">${escapeHtml(formatBuzzQuestionSpec(customUrl, preset.questions))}</pre>
+        <pre id="spec-${key}" data-spec aria-labelledby="title-${key}">${escapeHtml(formatBuzzQuestionSpec(customUrl, preset.items))}</pre>
         <p class="status" id="status-${key}" role="status" aria-live="polite"></p>
       </div>`
     }).join('')

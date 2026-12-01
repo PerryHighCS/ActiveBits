@@ -6,11 +6,16 @@ import { BUZZ_QUESTION_TYPES } from '../questions/index.ts'
 import { escapeHtml, formatBuzzQuestionSpec, registerCatalogRoute, renderCatalogPage, requestOrigin } from './catalog.ts'
 import { listenForTest } from './testSupport.ts'
 
-void test('formatBuzzQuestionSpec numbers one Type C block per prompt', () => {
+void test('formatBuzzQuestionSpec numbers questions and passages, adds Options and Custom lines, keeps text verbatim', () => {
   assert.equal(
-    formatBuzzQuestionSpec('https://example.org/buzz/cq/screenshot', ['First  prompt\nwrapped', 'Second']),
-    'Type: C\nCustom: https://example.org/buzz/cq/screenshot\n1) First prompt wrapped\n\n'
-      + 'Type: C\nCustom: https://example.org/buzz/cq/screenshot\n2) Second',
+    formatBuzzQuestionSpec('https://example.org/buzz/cq/screenshot', [
+      { type: 'P', text: 'Intro', options: ['MaintainQuestionOrder'] },
+      { type: 'C', text: '  First  prompt\n   wrapped  ' },
+      { type: 'C', text: 'Second' },
+    ]),
+    'Type: P\nOptions: MaintainQuestionOrder\n1) Intro\n\n'
+      + 'Type: C\nCustom: https://example.org/buzz/cq/screenshot\n2) First  prompt\n   wrapped\n\n'
+      + 'Type: C\nCustom: https://example.org/buzz/cq/screenshot\n3) Second',
   )
 })
 
@@ -34,12 +39,13 @@ void test('escapeHtml escapes markup characters', () => {
 void test('catalog page lists every registered type with accessible copy buttons and escaped text', () => {
   const html = renderCatalogPage('https://ab.example', [
     ...BUZZ_QUESTION_TYPES,
-    { id: 'x', title: '<b>T</b>', description: 'd', presets: [{ label: 'L', questions: ['<script>alert(1)</script>'] }], build: () => ({ student: Buffer.alloc(0), teacher: Buffer.alloc(0) }) },
+    { id: 'x', title: '<b>T</b>', description: 'd', presets: [{ label: 'L', items: [{ type: 'C', text: '<script>alert(1)</script>' }] }], build: () => ({ student: Buffer.alloc(0), teacher: Buffer.alloc(0) }) },
   ])
   assert.match(html, /<html lang="en">/)
   assert.match(html, /Custom: https:\/\/ab\.example\/buzz\/cq\/screenshot\n1\) Capture and upload/)
-  assert.match(html, /aria-label="Copy Buzz question text for Screenshot response: AP CSP Personalized Project Reference \(4 questions\)"/)
-  assert.match(html, /4\) List \(ii\)/)
+  assert.match(html, /aria-label="Copy Buzz question text for Screenshot response: AP CSP Personalized Project Reference \(full assessment\)"/)
+  assert.match(html, /Options: MaintainQuestionOrder/)
+  assert.ok(html.includes('&lt;strong&gt;List:&lt;/strong&gt;'), 'preset HTML is shown as text, not rendered')
   assert.ok(!html.includes('<script>alert(1)</script>'))
   assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'))
   assert.ok(!html.includes('<b>T</b>'))

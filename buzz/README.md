@@ -39,30 +39,15 @@ This is its own npm workspace (`activebits-buzz`). The server knows only `server
 
 `ALL /buzz/cq/screenshot` (or `…/screenshot.xml`) serves a reusable screenshot-response question. Students add screenshots (up to 3 by default, configurable per question) with an Add screenshots button, which are saved in Buzz through `CQ.setAnswer`. ActiveBits stores nothing. Source: `questions/screenshot/` (the browser script is TypeScript, type-stripped and inlined at startup).
 
-**Use one question per code section.** The instructions go in the Buzz question text, and the component is only the upload area. The `/buzz` page has copyable text for a single question and for the full AP CSP Personalized Project Reference set. That set is four Type C questions with the same `Custom:` URL:
+**Use one question per code section.** The instructions go in the Buzz question text or in passages, and the component is only the upload area. On `/buzz`, copy one of these presets and paste it into the assessment's text editor:
 
-```text
-Type: C
-Custom: https://<activebits-host>/buzz/cq/screenshot
-1) Procedure (i): capture and upload the program code segment that defines your student-developed procedure. It must define the procedure's name and return type (if necessary), use one or more parameters that affect its functionality, and implement an algorithm with sequencing, selection and iteration. No comments; text at least 10-point.
-
-Type: C
-Custom: https://<activebits-host>/buzz/cq/screenshot
-2) Procedure (ii): capture and upload the program code segment where your student-developed procedure is called.
-
-Type: C
-Custom: https://<activebits-host>/buzz/cq/screenshot
-3) List (i): capture and upload the program code segment that shows how data has been stored in the list.
-
-Type: C
-Custom: https://<activebits-host>/buzz/cq/screenshot
-4) List (ii): capture and upload the program code segment that shows the data in the same list being used as part of fulfilling the program's purpose.
-```
+- **Single question**: one `Type: C` question with a placeholder prompt.
+- **AP CSP Personalized Project Reference (full assessment)**: the complete practice PPR, defined in `questions/screenshot/pprPreset.ts`. It has `Type: P` passages for the title, instructions and the Procedure and List headings (the first with `Options: MaintainQuestionOrder`), and four `Type: C` screenshot questions for procedure (i) with its requirement checklist, procedure (ii), list (i) and list (ii). Every `Custom:` URL is filled in from the host serving `/buzz` and the *Screenshots allowed* setting. `pprPreset.fixture.txt` is the authored Buzz text it must reproduce.
 
 | Topic | Behavior |
 |---|---|
 | Limit | Up to **3** screenshots by default. Set 1–6 per question with `?max=N` on the `Custom:` URL, or with the *Screenshots allowed* setting on `/buzz`, which writes the URL for you. Missing or invalid values use 3. Lowering the limit later never hides screenshots a student already submitted. |
-| Adding | **Add screenshots** button (file picker) or drag and drop anywhere on the question, which shows a dashed outline only while dragging. Pasting is deliberately unsupported, matching the AP PPR interface. PNG, JPEG, WebP or GIF; up to the question's limit. Each change is staged with `CQ.setAnswer`; students still use Buzz's Save/Submit. |
+| Adding | **Add screenshots** button (file picker) or drag and drop anywhere on the question, which shows a dashed outline only while dragging. Pasting is deliberately unsupported, matching the AP PPR interface. PNG, JPEG, WebP or GIF; up to the question's limit. Each change is staged with `CQ.setAnswer`; students still use Buzz's Save/Submit. The status line shows only errors (and "Processing…" while an image is encoded). |
 | Size | Images are downscaled to at most 1600 px. If an image is over its share of the 1.9 M-character answer budget (about 630 K characters at the default limit of 3, 315 K at 6), it is re-encoded as WebP or JPEG, or shrunk further. Buzz round-trips at least 2 MiB per answer (PROTOCOL §0.5). |
 | Modes | `Active`: editable. `Review` / `Print`: read-only. |
 | Grading | Teacher-only, in **points**. Students never save a score. The endpoint serves grade controls only when Buzz's request says `isteacher="true"`. The teacher's *Save grade* writes `<points>\|<unchanged data>`, so Buzz shows the grade. An ungraded answer has no points box in Buzz. |

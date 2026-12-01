@@ -11,7 +11,7 @@ const STUDENT = Buffer.from('<custom>student</custom>')
 const TEACHER = Buffer.from('<custom>teacher</custom>')
 
 const questionType = (id: string, build: BuzzQuestionType['build']): BuzzQuestionType => ({
-  id, title: id, description: '', presets: [{ label: 'x', questions: ['q'] }], build,
+  id, title: id, description: '', presets: [{ label: 'x', items: [{ type: 'C', text: 'q' }] }], build,
 })
 
 async function startApp(t: TestContext, types: BuzzQuestionType[]): Promise<{ baseUrl: string; logs: BuzzLogEntry[] } | null> {

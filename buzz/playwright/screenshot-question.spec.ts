@@ -98,7 +98,7 @@ test('student adds a screenshot in a sandboxed Buzz-style frame and it is saved 
   await frame.locator('input[type="file"]').setInputFiles({ name: 'code.png', mimeType: 'image/png', buffer: png })
   const thumbnail = frame.getByRole('button', { name: 'View screenshot 1 of 1 full size' })
   await expect(thumbnail).toBeVisible()
-  await expect(frame.getByRole('status')).toContainText('Screenshot added')
+  await expect(frame.getByRole('status')).toHaveText('')
 
   // CQ_setAnswer reaches the host page asynchronously (postMessage), after the frame's UI updates.
   await expect.poll(async () => (await capturedAnswers(page)).length).toBe(1)
