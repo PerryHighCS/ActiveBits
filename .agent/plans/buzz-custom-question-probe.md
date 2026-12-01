@@ -63,7 +63,20 @@ which answers POST with 405.
   discard it and return the static definition.
 - **Save/restore works** through `CQ.setAnswer` + the normal attempt save (instructor
   preview). **A nested iframe** (`https://print.mycode.run/buzz/sandbox/`) loads inside
-  the custom body, so the UI can stay on GitHub Pages behind a postMessage bridge.
+  the custom body. **Decision (2026-12-01): everything moves to ActiveBits**; the UI will
+  not use print.mycode.run / GitHub Pages. It will be inlined in the CDATA body or served
+  by ActiveBits as a nested frame with a postMessage bridge to `CQ.setAnswer`.
+- **Size:** a 2 MiB (2,097,152-char) answer saved, submitted and restored intact in
+  **Review** mode on the submission page (fnv32 `71f29e3f` = expected for the
+  deterministic 2048 KiB payload; `CQ.getInfo` reported `mode: "Review"`, divId 28).
+  Buzz POSTs that answer to the custom URL on each render, so endpoint body limits must
+  exceed the largest answer.
+- **Grading:** on the submission page probe B (answered, no score prefix) shows **no
+  points box**; probe A (no answer) shows 0/1. Buzz has no manual-grade box for an
+  unscored custom answer, so scoring must come from the component. Only documented
+  mechanism: answer prefix `score|` (`[score|]data`, "client-graded"). Scale
+  (fraction vs points) and whether a teacher `setAnswer` in Review mode persists are
+  untested.
 - **Probe B (body as CDATA) renders as a live page.** Probe A (body as inline XHTML)
   renders as plain text: every child element is dropped and only the concatenated text
   nodes remain (the `<script>` source appears as text, and its `//<![CDATA[ … //]]>`
@@ -77,8 +90,8 @@ which answers POST with 405.
   `version: ""` (the `<custom version="…">` attribute is **not** used), `divId: 10`,
   `question.data: ""`, `publicdata` undefined, `response: {"pointspossible":1}`, no saved
   answer.
-- Pending: size ceiling (64 KiB–2 MiB), Review-mode and grader rendering, test-student
-  (non-teacher) run.
+- Pending: `score|` prefix scale and display, teacher re-score in Review mode,
+  test-student (non-teacher) run.
 
 ## Checklist
 
@@ -93,9 +106,9 @@ which answers POST with 405.
 - [x] Record outcome: request + render (2026-12-01, PR #399 Render preview)
 - [x] Body format: CDATA works, inline XHTML does not
 - [x] Request format recorded (POST text/xml `<info>`; see Findings)
-- [ ] Copy findings into codeprinter `PROTOCOL.md` §0
 - [x] Save/restore works; nested iframe loads
-- [ ] Size ceiling tests (64 KiB, 256 KiB, 1 MiB, 2 MiB) and Review mode
+- [x] 2 MiB save/restore intact; Review mode renders
+- [ ] Grading: `1|` / `0.5|` prefix with 4-point question; teacher `setAnswer` in Review
 - [ ] Design production endpoint: POST-capable, body discarded unread, CDATA body,
-      nested GitHub Pages UI with `CQ.setAnswer` bridge
+      UI hosted by ActiveBits (inline or nested frame) with `CQ.setAnswer` bridge
 - [ ] Remove the probe (cleanup condition above)
