@@ -523,3 +523,14 @@ Track security-relevant boundaries, risks, and mitigation decisions.
 - Residual risk: Same-origin scripts can still act as the student while the page is open (the cookie rides on same-origin requests), but they can no longer read or exfiltrate the credential. One browser profile holds one participant per session, so students sharing a device and profile share an identity, as before. Playwright cannot exercise student browser flows on WebKit over the plain-HTTP harness origin, because WebKit drops the Secure cookie there; production Safari runs on HTTPS.
 - Validation (test/review/path): `activities/commissioned-ideas/server/routeHandlers.test.ts` (cookie set httpOnly and no credential in the body, digest-only storage, reconnect by cookie with a client-sent id ignored, impostor with a known id gets a new participant, forged/missing/rejected cookies refused, socket auth from the upgrade cookie, capability cap); `activities/commissioned-ideas/playwright/student-identity.spec.ts` (cookie is httpOnly and absent from `document.cookie` and storage, refused cookie offers re-registration, lost `localStorage` reconnects the same participant).
 - Owner: Claude
+
+## Buzz custom-question probe logging
+
+- Date: 2026-12-01
+- Area: `ALL /buzz/cq/:probe` (`server/routes/buzzCustomQuestionProbeRoute.ts`, `server/routes/buzzProbeRequestShape.ts`)
+- Threat or risk: Agilix Buzz's server may POST student and attempt data (names, IDs, answers) to a custom-question URL. Logging raw requests would put student data in hosting logs.
+- Control or mitigation: The route is stateless. It logs only names and lengths: header names, query-parameter names, XML element paths and attribute names, form field names, JSON key paths, multipart part names. Values are never logged, and identifier-like names become `#digits` or `#id`. Output is capped at 200 entries, bodies at 4 MB, and requests at 120/min per client. Responses are static public XML.
+- Residual risk: Element and key *names* are logged, and a payload that encodes data in names could leak a fragment (mitigated by identifier redaction and character masking). Header and query names are visible.
+- Validation (test/review/path): `server/routes/buzzCustomQuestionProbeRoute.test.ts` asserts that a sentinel value placed in headers, query, XML, form, nested XML, JSON and text bodies never appears in logs.
+- Follow-up action: Remove the probe once the protocol is recorded (`.agent/plans/buzz-custom-question-probe.md`).
+- Owner: Buzz CQ protocol discovery

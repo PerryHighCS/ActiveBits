@@ -13,6 +13,7 @@ import { setupPersistentSessionWs } from './core/persistentSessionWs.js'
 import { registerActivityRoutes, initializeActivityRegistry } from './activities/activityRegistry.js'
 import { registerStatusRoute } from './routes/statusRoute.js'
 import { registerPersistentSessionRoutes } from './routes/persistentSessionRoutes.js'
+import { registerBuzzCustomQuestionProbeRoutes } from './routes/buzzCustomQuestionProbeRoute.js'
 import { isMobCodeJsonRoute, MOB_CODE_JSON_BODY_LIMIT } from './core/jsonBodyParsing.js'
 
 const __filename = fileURLToPath(import.meta.url)
@@ -82,6 +83,8 @@ await initializeActivityRegistry()
 await registerActivityRoutes(app, sessions, ws)
 
 registerStatusRoute({ app, sessions, ws, sessionTtl, valkeyUrl })
+// Temporary Buzz custom-question protocol probe; see .agent/plans/buzz-custom-question-probe.md.
+registerBuzzCustomQuestionProbeRoutes({ app })
 app.get('/health-check', (_req, res) => {
   res.json({ status: 'ok', memory: process.memoryUsage() })
 })
