@@ -10,8 +10,8 @@ that Buzz's front end renders in a `sandbox="allow-scripts"` srcdoc iframe. The 
 is a screenshot-response component for the AP CSP Personalized Project Reference whose
 answer is saved through `CQ.setAnswer`, so Buzz owns storage, review and grading.
 
-Prior findings live in PerryHighCS/codeprinter `public/buzz/sandbox/PROTOCOL.md`
-(section 0 is verified against live Buzz). Key facts: the browser never fetches the
+Protocol docs moved from PerryHighCS/codeprinter to `docs/buzz-custom-question/`
+(2026-12-01). Key facts: the browser never fetches the
 custom URL; `getattempt` returned no `custom` object when the URL pointed at GitHub Pages,
 which answers POST with 405.
 
@@ -39,59 +39,14 @@ which answers POST with 405.
   Buzz request/response contract is recorded and a production custom-question endpoint
   (or another resolution) replaces it.
 
-## Findings (live Buzz, 2026-12-01, PR #399 Render preview)
+## Findings
 
-- Buzz's server **does** fetch an external `Custom:` URL and turns the `<custom>` response
-  into `question.custom`. It uses **`POST`, `Content-Type: text/xml`**, no query string
-  (seen through Render/Cloudflare; Buzz itself added no custom headers). GitHub Pages
-  answers POST with 405, which explains the earlier failure. **A static host cannot serve
-  the definition; a POST-capable endpoint is required.**
-- Request body (structure only, from the redacted log): root `<info id mode isteacher>` with
-  - `question` (attrs `questionid version flags schema partial actualentityid
-    resourceentityid creation*/modified*`) → `body`, `customurl`, `interaction type`
-  - `item` (attrs `id version actualentityid resourceentityid derivativedepth origindepth
-    creation*/modified*`) → `data` with `type parent sequence title href timetocomplete
-    category categorysequence period groupsetid projectgroupsetid gradable weight
-    gradeentry gradeentry2 inputtable dropbox2 completiontrigger xapi flags
-    questions/question[id] examflags attemptlimit meta-proctor`
-  - `submission partid type` → **`answer`** (the student's saved answer; empty in this
-    request) and `attemptquestion id version` → `attemptpossible`
-  - `response foreignid pointspossible type`
-- **Privacy consequence:** Buzz POSTs the student's saved answer to the custom URL on
-  every render. With a screenshot answer that is student work of up to several MB per
-  load. The production endpoint must not parse, log or store the body; it should
-  discard it and return the static definition.
-- **Save/restore works** through `CQ.setAnswer` + the normal attempt save (instructor
-  preview). **A nested iframe** (`https://print.mycode.run/buzz/sandbox/`) loads inside
-  the custom body. **Decision (2026-12-01): everything moves to ActiveBits**; the UI will
-  not use print.mycode.run / GitHub Pages. It will be inlined in the CDATA body or served
-  by ActiveBits as a nested frame with a postMessage bridge to `CQ.setAnswer`.
-- **Size:** a 2 MiB (2,097,152-char) answer saved, submitted and restored intact in
-  **Review** mode on the submission page (fnv32 `71f29e3f` = expected for the
-  deterministic 2048 KiB payload; `CQ.getInfo` reported `mode: "Review"`, divId 28).
-  Buzz POSTs that answer to the custom URL on each render, so endpoint body limits must
-  exceed the largest answer.
-- **Grading:** on the submission page probe B (answered, no score prefix) shows **no
-  points box**; probe A (no answer) shows 0/1. Buzz has no manual-grade box for an
-  unscored custom answer, so scoring must come from the component. Only documented
-  mechanism: answer prefix `score|` (`[score|]data`, "client-graded"). Scale
-  (fraction vs points) and whether a teacher `setAnswer` in Review mode persists are
-  untested.
-- **Probe B (body as CDATA) renders as a live page.** Probe A (body as inline XHTML)
-  renders as plain text: every child element is dropped and only the concatenated text
-  nodes remain (the `<script>` source appears as text, and its `//<![CDATA[ … //]]>`
-  wrappers were unwrapped to bare `//`). Buzz XML-parses the response and uses the
-  **text content of `<body>`** as the HTML string. **Required body format: one CDATA
-  section (or entity-escaped HTML).** The body must not contain `]]>`.
-- `$QUESTIONID$` substitution works inside the body and inside script text (probe A text
-  showed `var qid = '9'`).
-- Probe B frame environment (Active mode, instructor preview): `location.origin` `null`,
-  in an iframe, `typeof CQ === 'object'`, `CQ.getInfo` returned `mode: "Active"`,
-  `version: ""` (the `<custom version="…">` attribute is **not** used), `divId: 10`,
-  `question.data: ""`, `publicdata` undefined, `response: {"pointspossible":1}`, no saved
-  answer.
-- Pending: `score|` prefix scale and display, teacher re-score in Review mode,
-  test-student (non-teacher) run.
+Recorded in [docs/buzz-custom-question/PROTOCOL.md §0](../../docs/buzz-custom-question/PROTOCOL.md)
+(authoritative), with results in [TESTING.md](../../docs/buzz-custom-question/TESTING.md).
+Summary: Buzz's server POSTs `text/xml` `<info>` (including the saved answer) to the
+custom URL; `<body>` must be CDATA; `CQ` save/restore works up to at least 2 MiB; there
+is no manual points box for an unscored answer, so `score|` client grading is next.
+Decision: everything is hosted on ActiveBits (no print.mycode.run).
 
 ## Checklist
 
@@ -108,6 +63,7 @@ which answers POST with 405.
 - [x] Request format recorded (POST text/xml `<info>`; see Findings)
 - [x] Save/restore works; nested iframe loads
 - [x] 2 MiB save/restore intact; Review mode renders
+- [x] Move PROTOCOL/TESTING docs into `docs/buzz-custom-question/`
 - [ ] Grading: `1|` / `0.5|` prefix with 4-point question; teacher `setAnswer` in Review
 - [ ] Design production endpoint: POST-capable, body discarded unread, CDATA body,
       UI hosted by ActiveBits (inline or nested frame) with `CQ.setAnswer` bridge
