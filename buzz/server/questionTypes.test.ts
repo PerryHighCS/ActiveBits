@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { BUZZ_QUESTION_TYPES } from '../questions/index.ts'
-import { validateQuestionTypes, type BuzzQuestionType } from './questionTypes.ts'
+import { formatQuestionOptionsQuery, resolveQuestionOptions, validateQuestionTypes, type BuzzQuestionType } from './questionTypes.ts'
 
 const stub = (id: string, presets = 1): BuzzQuestionType => ({
   id,
@@ -30,4 +30,53 @@ void test('validateQuestionTypes decision table', () => {
 void test('the registered question types are valid and do not shadow the probe names', () => {
   validateQuestionTypes(BUZZ_QUESTION_TYPES)
   for (const type of BUZZ_QUESTION_TYPES) assert.ok(!/^probe-/.test(type.id), type.id)
+})
+
+const withMax = (overrides: Partial<{ name: string; default: number; min: number; max: number }> = {}): BuzzQuestionType => ({
+  ...stub('shot'),
+  options: [{ name: 'max', label: 'Max', default: 3, min: 1, max: 6, ...overrides }],
+})
+
+void test('resolveQuestionOptions decision table: missing, valid, boundary, invalid and conflicting values', () => {
+  const type = withMax()
+  const cases: Array<[string, number, string[]]> = [
+    ['', 3, []],
+    ['max=1', 1, []],
+    ['max=6', 6, []],
+    ['max=4', 4, []],
+    ['max=%204%20', 4, []],
+    ['max=0', 3, ['max']],
+    ['max=7', 3, ['max']],
+    ['max=-1', 3, ['max']],
+    ['max=2.5', 3, ['max']],
+    ['max=abc', 3, ['max']],
+    ['max=', 3, ['max']],
+    ['max=1e1', 3, ['max']],
+    ['max=2&max=5', 2, []],
+    ['other=9', 3, []],
+  ]
+  for (const [query, value, invalid] of cases) {
+    assert.deepEqual(resolveQuestionOptions(type, new URLSearchParams(query)), { values: { max: value }, invalid }, query)
+  }
+  assert.deepEqual(resolveQuestionOptions(stub('plain'), new URLSearchParams('max=2')), { values: {}, invalid: [] })
+})
+
+void test('formatQuestionOptionsQuery omits defaults', () => {
+  const type = withMax()
+  assert.equal(formatQuestionOptionsQuery(type, { max: 3 }), '')
+  assert.equal(formatQuestionOptionsQuery(type, { max: 1 }), '?max=1')
+  assert.equal(formatQuestionOptionsQuery(stub('plain'), {}), '')
+})
+
+void test('validateQuestionTypes rejects malformed options', () => {
+  const cases: Array<[BuzzQuestionType, RegExp]> = [
+    [withMax({ name: 'Max' }), /Invalid option name/],
+    [withMax({ name: 'max-images' }), /Invalid option name/],
+    [withMax({ default: 9 }), /min <= default <= max/],
+    [withMax({ min: 4, max: 2, default: 3 }), /min <= default <= max/],
+    [withMax({ default: 2.5 }), /min <= default <= max/],
+    [{ ...stub('dup'), options: [{ name: 'a', label: 'a', default: 1, min: 0, max: 2 }, { name: 'a', label: 'a', default: 1, min: 0, max: 2 }] }, /Duplicate option/],
+  ]
+  for (const [type, error] of cases) assert.throws(() => validateQuestionTypes([type]), error)
+  assert.doesNotThrow(() => validateQuestionTypes([withMax()]))
 })

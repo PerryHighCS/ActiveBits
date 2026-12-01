@@ -33,3 +33,26 @@ test('catalog copies Buzz question text for the PPR preset to the clipboard', as
     expect(lines[2]).toMatch(new RegExp(`^${index + 1}\\) `))
   }
 })
+
+test('catalog settings rewrite the Custom URL in every preset and ignore out-of-range values', async ({ page, baseURL }) => {
+  await page.goto('/buzz')
+  const base = `${baseURL ?? ''}/buzz/cq/screenshot`
+  const setting = page.getByLabel('Screenshots allowed')
+  await expect(setting).toHaveValue('3')
+  const specs = page.locator('section', { has: page.getByRole('heading', { name: 'Screenshot response' }) }).locator('pre')
+  await expect(specs.first()).toContainText(`Custom: ${base}\n`)
+
+  await setting.fill('1')
+  for (const spec of await specs.all()) {
+    const text = (await spec.textContent()) ?? ''
+    const urls = text.split('\n').filter((line) => line.startsWith('Custom: '))
+    expect(urls.length).toBeGreaterThan(0)
+    for (const line of urls) expect(line).toBe(`Custom: ${base}?max=1`)
+  }
+  await expect(page.locator('code[data-custom-url-text]')).toHaveText(`${base}?max=1`)
+  await expect(setting).toHaveAttribute('aria-invalid', 'false')
+
+  await setting.fill('9')
+  await expect(setting).toHaveAttribute('aria-invalid', 'true')
+  await expect(page.locator('code[data-custom-url-text]')).toHaveText(base)
+})

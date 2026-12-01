@@ -50,10 +50,15 @@ interface ScreenshotQuestionHooks {
 ;(function screenshotQuestion(): void {
   const QUESTION_ID = '$QUESTIONID$'
   const FORMAT_PREFIX = 'ABSHOT1:'
-  const MAX_IMAGES = 3
+  /** Hard cap for reading saved answers; matches SCREENSHOT_MAX_OPTION.max on the server. */
+  const ABSOLUTE_MAX_IMAGES = 6
+  /** Per-question limit from the definition (`data-max-images`, server option `max`). */
+  const configuredMax = Number(document.getElementById(`abshot-${QUESTION_ID}`)?.dataset.maxImages)
+  const MAX_IMAGES = Number.isInteger(configuredMax) && configuredMax >= 1 && configuredMax <= ABSOLUTE_MAX_IMAGES ? configuredMax : 3
   /** Buzz round-trips at least 2 MiB per answer (PROTOCOL §0.5); keep headroom. */
   const MAX_ANSWER_CHARS = 1_900_000
   const MAX_IMAGE_CHARS = Math.floor(MAX_ANSWER_CHARS / MAX_IMAGES) - 256
+  const screenshots = (n: number): string => `${n} screenshot${n === 1 ? '' : 's'}`
   const MAX_DIMENSION = 1600
   const SCORE_PREFIX = /^(\d+(?:\.\d+)?)\|/
   const IMAGE_DATA_URL = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/
@@ -84,7 +89,9 @@ interface ScreenshotQuestionHooks {
       const list = parsed !== null && typeof parsed === 'object' ? (parsed as { images?: unknown }).images : undefined
       if (!Array.isArray(list)) return { score, data, images: [], unreadable: true }
       const images: ScreenshotImage[] = []
-      for (const item of list.slice(0, MAX_IMAGES)) {
+      // Read up to the hard cap, not the configured limit: lowering `max` later must not
+      // hide or drop screenshots a student already submitted.
+      for (const item of list.slice(0, ABSOLUTE_MAX_IMAGES)) {
         const image = toImage(item)
         if (image) images.push(image)
       }
@@ -222,7 +229,7 @@ interface ScreenshotQuestionHooks {
         list.append(empty)
       }
     }
-    if (count) count.textContent = `${images.length} / ${MAX_IMAGES} screenshots`
+    if (count) count.textContent = `${images.length} of ${screenshots(MAX_IMAGES)} added.`
     const full = images.length >= MAX_IMAGES
     if (fileInput) fileInput.disabled = full || busy
     root.setAttribute('aria-busy', String(busy))
@@ -331,7 +338,7 @@ interface ScreenshotQuestionHooks {
     const rejected = files.length - accepted.length
     const room = MAX_IMAGES - images.length
     if (room <= 0) {
-      setStatus(`You already have ${MAX_IMAGES} screenshots. Remove one before adding another.`, true)
+      setStatus(`This question allows ${screenshots(MAX_IMAGES)}. Remove one before adding another.`, true)
       return
     }
     if (accepted.length === 0) {
@@ -353,7 +360,7 @@ interface ScreenshotQuestionHooks {
     busy = false
     if (next.length !== images.length && save(serializeAnswer(next, null))) images = next
     const notes: string[] = []
-    if (accepted.length > room) notes.push(`Only ${room} more screenshot${room === 1 ? '' : 's'} fit (limit ${MAX_IMAGES}).`)
+    if (accepted.length > room) notes.push(`Only ${screenshots(room)} more fit (this question allows ${screenshots(MAX_IMAGES)}).`)
     if (rejected > 0) notes.push('Some files were skipped because they are not PNG, JPEG, WebP or GIF images.')
     notes.push(...problems)
     if (notes.length > 0) setStatus(notes.join(' '), true)

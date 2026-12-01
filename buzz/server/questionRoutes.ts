@@ -1,6 +1,14 @@
 import type { Express, Request, Response } from 'express'
 import { rateLimit } from 'express-rate-limit'
-import { definitionForRole, type BuzzQuestionDefinitions, type BuzzQuestionType } from './questionTypes.ts'
+import {
+  defaultQuestionOptions,
+  definitionForRole,
+  formatQuestionOptionsQuery,
+  resolveQuestionOptions,
+  type BuzzQuestionDefinitions,
+  type BuzzQuestionOptionValues,
+  type BuzzQuestionType,
+} from './questionTypes.ts'
 import { readBuzzViewer } from './viewer.ts'
 
 /**
@@ -27,6 +35,12 @@ export const defaultBuzzLogger: BuzzLogger = (entry) => {
 
 export function questionRoutePaths(id: string): string[] {
   return [`/buzz/cq/${id}`, `/buzz/cq/${id}.xml`]
+}
+
+/** Query parameters from the raw URL (never `req.query`, whose values may be arrays). */
+export function requestSearchParams(originalUrl: string): URLSearchParams {
+  const queryIndex = originalUrl.indexOf('?')
+  return new URLSearchParams(queryIndex === -1 ? '' : originalUrl.slice(queryIndex + 1))
 }
 
 function sendDefinition(res: Response, definition: Buffer): void {
@@ -60,10 +74,22 @@ export function registerQuestionRoutes({
   const limiter = rateLimit({ windowMs: 60 * 1000, limit: rateLimitPerMinute, standardHeaders: true, legacyHeaders: false })
 
   for (const type of questionTypes) {
-    let definitions: BuzzQuestionDefinitions | null = null
+    // Definitions per distinct option set (bounded by the options' ranges), built on demand.
+    const cache = new Map<string, BuzzQuestionDefinitions>()
+    const definitionsFor = (values: BuzzQuestionOptionValues): BuzzQuestionDefinitions => {
+      const key = formatQuestionOptionsQuery(type, values)
+      let definitions = cache.get(key)
+      if (!definitions) {
+        definitions = type.build(values)
+        cache.set(key, definitions)
+      }
+      return definitions
+    }
+    let available = true
     try {
-      definitions = type.build()
+      definitionsFor(defaultQuestionOptions(type))
     } catch (error) {
+      available = false
       logger({
         component: 'buzz-cq',
         event: 'definition-unavailable',
@@ -73,12 +99,27 @@ export function registerQuestionRoutes({
     }
 
     app.all(questionRoutePaths(type.id), limiter, (req: Request, res: Response) => {
-      if (!definitions) {
+      if (!available) {
         req.resume()
         res.status(503).type('text/plain').send('Question unavailable')
         return
       }
-      const ready = definitions
+      const options = resolveQuestionOptions(type, requestSearchParams(req.originalUrl))
+      let definitions: BuzzQuestionDefinitions
+      try {
+        definitions = definitionsFor(options.values)
+      } catch (error) {
+        req.resume()
+        logger({
+          component: 'buzz-cq',
+          event: 'definition-build-failed',
+          question: type.id,
+          options: options.values,
+          reason: error instanceof Error ? error.message : String(error),
+        })
+        res.status(503).type('text/plain').send('Question unavailable')
+        return
+      }
       void readBuzzViewer(req).then((viewer) => {
         logger({
           component: 'buzz-cq',
@@ -88,9 +129,11 @@ export function registerQuestionRoutes({
           role: viewer.role,
           mode: viewer.mode,
           infoTagFound: viewer.infoTagFound,
+          options: options.values,
+          invalidOptions: options.invalid,
           status: 200,
         })
-        if (!res.headersSent && !res.destroyed) sendDefinition(res, definitionForRole(ready, viewer.role))
+        if (!res.headersSent && !res.destroyed) sendDefinition(res, definitionForRole(definitions, viewer.role))
       })
     })
   }

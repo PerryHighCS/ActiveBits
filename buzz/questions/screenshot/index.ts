@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { buildCustomDefinition } from '../../server/customDefinition.ts'
-import type { BuzzQuestionDefinitions, BuzzQuestionType } from '../../server/questionTypes.ts'
+import type { BuzzQuestionDefinitions, BuzzQuestionOption, BuzzQuestionOptionValues, BuzzQuestionType } from '../../server/questionTypes.ts'
 import type { BuzzViewerRole } from '../../server/viewer.ts'
 
 /**
@@ -13,7 +13,25 @@ import type { BuzzViewerRole } from '../../server/viewer.ts'
 
 const clientFile = (name: string): string => fileURLToPath(new URL(`./client/${name}`, import.meta.url))
 
-export function buildScreenshotDefinitions(): BuzzQuestionDefinitions {
+/**
+ * Screenshots per question. The upper bound keeps each image's share of the ~1.9 M
+ * character answer budget usable (about 315 K characters at 6); the client script uses the
+ * same cap when reading saved answers.
+ */
+export const SCREENSHOT_MAX_OPTION: BuzzQuestionOption = {
+  name: 'max',
+  label: 'Screenshots allowed',
+  description: 'How many screenshots a student can add to this question.',
+  default: 3,
+  min: 1,
+  max: 6,
+}
+
+export function buildScreenshotDefinitions(options: BuzzQuestionOptionValues = {}): BuzzQuestionDefinitions {
+  const requested = options[SCREENSHOT_MAX_OPTION.name] ?? SCREENSHOT_MAX_OPTION.default
+  const maxImages = Number.isSafeInteger(requested) && requested >= SCREENSHOT_MAX_OPTION.min && requested <= SCREENSHOT_MAX_OPTION.max
+    ? requested
+    : SCREENSHOT_MAX_OPTION.default
   const read = (name: string): string => readFileSync(clientFile(name), 'utf8')
   const markup = read('screenshotQuestion.html')
   const gradePanel = read('screenshotQuestionGradePanel.html')
@@ -25,6 +43,8 @@ export function buildScreenshotDefinitions(): BuzzQuestionDefinitions {
     const html = markup
       .replace('{{GRADING_ATTRIBUTE}}', role === 'teacher' ? ' data-grading="teacher"' : '')
       .replace('{{GRADE_PANEL}}', role === 'teacher' ? gradePanel.trimEnd() : '')
+      .replace('{{MAX_IMAGES}}', String(maxImages))
+      .replace('{{MAX_IMAGES_TEXT}}', maxImages === 1 ? 'One screenshot.' : `Up to ${maxImages} screenshots.`)
     return buildCustomDefinition(`<style>\n${css}</style>\n${html}<script>\n${script}</script>`)
   }
   return { student: build('student'), teacher: build('teacher') }
@@ -33,7 +53,7 @@ export function buildScreenshotDefinitions(): BuzzQuestionDefinitions {
 export const screenshotQuestionType: BuzzQuestionType = {
   id: 'screenshot',
   title: 'Screenshot response',
-  description: 'Students add up to 3 screenshot files with an Add screenshots button (no pasting, matching the AP PPR interface). Images are stored in Buzz with the attempt. Teachers grade in points from the submission view; screenshots print at full size.',
+  description: 'Students add screenshot files (up to 3 by default; set 1–6 below) with an Add screenshots button (no pasting, matching the AP PPR interface). Images are stored in Buzz with the attempt. Teachers grade in points from the submission view; screenshots print at full size.',
   presets: [
     {
       label: 'Single question',
@@ -51,5 +71,6 @@ export const screenshotQuestionType: BuzzQuestionType = {
       ],
     },
   ],
+  options: [SCREENSHOT_MAX_OPTION],
   build: buildScreenshotDefinitions,
 }

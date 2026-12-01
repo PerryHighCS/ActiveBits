@@ -50,6 +50,8 @@ reviews and grades the answers; ActiveBits stores nothing. Protocol:
 - [x] Docs: README setup for the four PPR questions, data contract, security notes
 - [x] Move everything into the `buzz/` workspace with a server integration loader
 - [x] Question-type registry and `GET /buzz` catalog with copy buttons
+- [x] Configurable screenshot limit: `?max=N` (1–6, default 3), registry `options`, catalog setting input
+- [ ] Live Buzz: confirm the `Custom:` URL query reaches the endpoint (`options` in `buzz-cq` logs)
 - [ ] Live Buzz: student adds/removes screenshots, saves, submits, reloads
 - [ ] Live Buzz: teacher view gets grade controls (check `role` in `buzz-cq` logs)
 - [ ] Live Buzz: Review-mode *Save grade* persists and shows as the grade

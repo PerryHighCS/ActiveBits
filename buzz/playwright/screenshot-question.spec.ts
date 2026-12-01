@@ -20,8 +20,8 @@ function capturedAnswers(page: Page): Promise<string[]> {
   return page.evaluate(() => (window as unknown as { __answers: string[] }).__answers.slice())
 }
 
-async function fetchBody(page: Page, isTeacher: boolean): Promise<string> {
-  const response = await page.request.post('/buzz/cq/screenshot', {
+async function fetchBody(page: Page, isTeacher: boolean, query = ''): Promise<string> {
+  const response = await page.request.post(`/buzz/cq/screenshot${query}`, {
     headers: { 'Content-Type': 'text/xml' },
     data: `<info id="1" mode="Active" isteacher="${String(isTeacher)}"><submission><answer/></submission></info>`,
   })
@@ -81,6 +81,17 @@ test('student adds a screenshot in a sandboxed Buzz-style frame and it is saved 
   }))
   expect(heights.root - heights.controls).toBeLessThan(2)
   await expect(frame.locator('.abshot-controls')).toHaveCSS('border-top-style', 'none')
+  // Centered and stacked: button, then file types/limit, then the count.
+  const layout = await frame.locator('.abshot-controls').evaluate((controls) => {
+    const box = (selector: string) => controls.querySelector(selector)?.getBoundingClientRect() ?? new DOMRect()
+    const center = (rect: DOMRect) => rect.left + rect.width / 2
+    const own = controls.getBoundingClientRect()
+    return { pick: box('.abshot-pick'), help: box('.abshot-help'), count: box('.abshot-count'), mid: center(own), pickMid: center(box('.abshot-pick')), background: getComputedStyle(controls).backgroundColor }
+  })
+  expect(Math.abs(layout.pickMid - layout.mid)).toBeLessThan(2)
+  expect(layout.help.top).toBeGreaterThanOrEqual(layout.pick.bottom)
+  expect(layout.count.top).toBeGreaterThanOrEqual(layout.help.bottom)
+  expect(layout.background).toBe('rgba(0, 0, 0, 0)')
   await expect(frame.locator('[data-abshot="grade"]')).toHaveCount(0)
 
   const png = await makePng(page, 2400, 900)
@@ -160,4 +171,21 @@ test('answering view shows thumbnails that open an anchored lightbox', async ({ 
   await expect(frame.getByRole('dialog')).toBeHidden()
   await expect(frame.getByRole('button', { name: 'View screenshot 1 of 2 full size' })).toBeFocused()
   expect(await capturedAnswers(page)).toEqual([])
+})
+
+test('a ?max=1 question accepts one screenshot and then disables the picker', async ({ page }) => {
+  const body = await fetchBody(page, false, '?max=1')
+  await mountQuestion(page, { body, mode: 'Active' })
+  const frame = page.frameLocator('#q')
+  await expect(frame.getByText('One screenshot.')).toBeVisible()
+  const png = await makePng(page, 800, 300)
+  const picker = frame.locator('input[type="file"]')
+  await picker.setInputFiles([
+    { name: 'a.png', mimeType: 'image/png', buffer: png },
+    { name: 'b.png', mimeType: 'image/png', buffer: png },
+  ])
+  await expect(frame.getByRole('button', { name: 'View screenshot 1 of 1 full size' })).toBeVisible()
+  await expect(frame.getByRole('status')).toContainText('Only 1 screenshot more fit')
+  await expect(picker).toBeDisabled()
+  await expect.poll(async () => (await capturedAnswers(page)).length).toBe(1)
 })

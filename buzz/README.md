@@ -5,7 +5,7 @@ Agilix Buzz Type C (Custom) assessment questions served by ActiveBits. Buzz stor
 | Path | Purpose |
 |---|---|
 | `GET /buzz` | Catalog of question types with click-to-copy question text in Buzz's text-editor format. |
-| `ALL /buzz/cq/<id>` (or `<id>.xml`) | `<custom>` definition for a registered question type. Buzz's server POSTs here on every render. |
+| `ALL /buzz/cq/<id>` (or `<id>.xml`) | `<custom>` definition for a registered question type. Buzz's server POSTs here on every render. Type options go in the query string, e.g. `?max=2`. |
 | `ALL /buzz/cq/probe-a`, `probe-b` | Temporary protocol probe (below). |
 
 | File | Purpose |
@@ -28,14 +28,16 @@ This is its own npm workspace (`activebits-buzz`). The server knows only `server
 
 ### Adding a question type
 
-1. Create `questions/<id>/index.ts` exporting a `BuzzQuestionType`: a lowercase-hyphen `id`, `title`, `description`, at least one `preset` (copyable prompts), and `build()`, which returns the student and teacher `<custom>` definitions (use `buildCustomDefinition`; the body must not contain `]]>`).
+1. Create `questions/<id>/index.ts` exporting a `BuzzQuestionType`: a lowercase-hyphen `id`, `title`, `description`, at least one `preset` (copyable prompts), optional integer `options` (name, label, default, min, max), and `build(options)`. `build` returns the student and teacher `<custom>` definitions (use `buildCustomDefinition`; the body must not contain `]]>`).
+   - Options are read from the `Custom:` URL query by `resolveQuestionOptions`. Missing or invalid values use the default, and unknown parameters are ignored.
+   - The endpoint caches one definition per option set, and the catalog renders a labelled input for each option that rewrites the copy text.
 2. Put browser code in `questions/<id>/client/`, written as an erasable-only script with no imports. Use `$QUESTIONID$` for element ids and call `window.CQ.getInfo` / `CQ.setAnswer`.
 3. List the type in `questions/index.ts`. It then gets `/buzz/cq/<id>` and a catalog card. `validateQuestionTypes` rejects bad or duplicate ids at startup and in tests.
 4. Document its answer format in `.agent/knowledge/data-contracts.md`. Add jsdom tests next to the client script and a Playwright spec when it relies on browser features.
 
 ## Screenshot question
 
-`ALL /buzz/cq/screenshot` (or `…/screenshot.xml`) serves a reusable screenshot-response question. Students add up to 3 screenshots with an Add screenshots button, which are saved in Buzz through `CQ.setAnswer`. ActiveBits stores nothing. Source: `questions/screenshot/` (the browser script is TypeScript, type-stripped and inlined at startup).
+`ALL /buzz/cq/screenshot` (or `…/screenshot.xml`) serves a reusable screenshot-response question. Students add screenshots (up to 3 by default, configurable per question) with an Add screenshots button, which are saved in Buzz through `CQ.setAnswer`. ActiveBits stores nothing. Source: `questions/screenshot/` (the browser script is TypeScript, type-stripped and inlined at startup).
 
 **Use one question per code section.** The instructions go in the Buzz question text, and the component is only the upload area. The `/buzz` page has copyable text for a single question and for the full AP CSP Personalized Project Reference set. That set is four Type C questions with the same `Custom:` URL:
 
@@ -59,8 +61,9 @@ Custom: https://<activebits-host>/buzz/cq/screenshot
 
 | Topic | Behavior |
 |---|---|
-| Adding | **Add screenshots** button (file picker) only. Pasting and drag-and-drop are deliberately unsupported, matching the AP PPR interface. PNG, JPEG, WebP or GIF; up to 3 per question. Each change is staged with `CQ.setAnswer`; students still use Buzz's Save/Submit. |
-| Size | Images are downscaled to at most 1600 px. If an image is over about 630 K characters as a data URL (one third of a 1.9 M-character answer budget), it is re-encoded as WebP or JPEG, or shrunk further. Buzz round-trips at least 2 MiB per answer (PROTOCOL §0.5). |
+| Limit | Up to **3** screenshots by default. Set 1–6 per question with `?max=N` on the `Custom:` URL, or with the *Screenshots allowed* setting on `/buzz`, which writes the URL for you. Missing or invalid values use 3. Lowering the limit later never hides screenshots a student already submitted. |
+| Adding | **Add screenshots** button (file picker) only. Pasting and drag-and-drop are deliberately unsupported, matching the AP PPR interface. PNG, JPEG, WebP or GIF; up to the question's limit. Each change is staged with `CQ.setAnswer`; students still use Buzz's Save/Submit. |
+| Size | Images are downscaled to at most 1600 px. If an image is over its share of the 1.9 M-character answer budget (about 630 K characters at the default limit of 3, 315 K at 6), it is re-encoded as WebP or JPEG, or shrunk further. Buzz round-trips at least 2 MiB per answer (PROTOCOL §0.5). |
 | Modes | `Active`: editable. `Review` / `Print`: read-only. |
 | Grading | Teacher-only, in **points**. Students never save a score. The endpoint serves grade controls only when Buzz's request says `isteacher="true"`. The teacher's *Save grade* writes `<points>\|<unchanged data>`, so Buzz shows the grade. An ungraded answer has no points box in Buzz. |
 | Printing | Screenshots are full column width in every mode. In print, controls, grading and status are hidden and each screenshot stays on one page. Buzz's frame only grows, so the print layout must never be taller than the screen layout. |

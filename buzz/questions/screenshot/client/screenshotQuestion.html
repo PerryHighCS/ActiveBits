@@ -1,10 +1,11 @@
-<div id="abshot-$QUESTIONID$" class="abshot"{{GRADING_ATTRIBUTE}}>
+<div id="abshot-$QUESTIONID$" class="abshot" data-max-images="{{MAX_IMAGES}}"{{GRADING_ATTRIBUTE}}>
   <div class="abshot-controls" data-abshot="controls">
     <label class="abshot-pick">
       <span>Add screenshots</span>
       <input type="file" data-abshot="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple aria-describedby="abshot-help-$QUESTIONID$">
     </label>
-    <span id="abshot-help-$QUESTIONID$" class="abshot-help">PNG, JPEG, WebP or GIF. Up to 3 screenshots. <span data-abshot="count" aria-live="polite"></span></span>
+    <p id="abshot-help-$QUESTIONID$" class="abshot-help">PNG, JPEG, WebP or GIF. {{MAX_IMAGES_TEXT}}</p>
+    <p class="abshot-count" data-abshot="count" aria-live="polite"></p>
   </div>
   <div class="abshot-images" data-abshot="images"></div>
   <dialog class="abshot-lightbox" data-abshot="lightbox" aria-labelledby="abshot-lightbox-title-$QUESTIONID$">

@@ -33,8 +33,10 @@ function runQuestion(options: {
   answer?: unknown
   pointsPossible?: number
   withHooks?: boolean
+  max?: number
 }): QuestionRun {
-  const body = bodyOf(options.role === 'teacher' ? definitions.teacher : definitions.student).split('$QUESTIONID$').join('5')
+  const source = options.max === undefined ? definitions : buildScreenshotDefinitions({ max: options.max })
+  const body = bodyOf(options.role === 'teacher' ? source.teacher : source.student).split('$QUESTIONID$').join('5')
   // The definition body ends with exactly one inline script; split it off by position.
   const scriptStart = body.indexOf('<script>')
   const scriptEnd = body.lastIndexOf('</script>')
@@ -104,7 +106,7 @@ void test('active student view shows saved screenshots and removing one saves wi
   assert.equal(run.root.querySelectorAll('button.abshot-thumb').length, 2, 'answering shows thumbnail buttons')
   assert.equal(run.el('controls')?.hidden, false)
   assert.equal(run.el('grade'), null)
-  assert.equal(run.el('count')?.textContent, '2 / 3 screenshots')
+  assert.equal(run.el('count')?.textContent, '2 of 3 screenshots added.')
   const remove = run.root.querySelector<HTMLButtonElement>('button[aria-label="Remove screenshot 1"]')
   assert.ok(remove)
   remove.click()
@@ -242,4 +244,15 @@ void test('pasting or dropping images does nothing: the file picker is the only 
   assert.equal(paste.defaultPrevented, false, 'paste is left to the browser')
   assert.equal(run.root.querySelector('[data-abshot="dropzone"]'), null)
   assert.match(run.el('controls')?.textContent ?? '', /Add screenshots/)
+})
+
+void test('a one-screenshot question disables adding once it has one, but still shows more saved ones', () => {
+  const one = runQuestion({ max: 1, answer: answerOf([{ src: PNG_1PX, width: 1, height: 1 }]) })
+  assert.equal(one.el<HTMLInputElement>('file')?.disabled, true)
+  assert.equal(one.el('count')?.textContent, '1 of 1 screenshot added.')
+  assert.match(one.el('controls')?.textContent ?? '', /One screenshot\./)
+
+  const lowered = runQuestion({ max: 1, answer: answerOf([{ src: PNG_1PX, width: 1, height: 1 }, { src: PNG_1PX, width: 2, height: 2 }]) })
+  assert.equal(lowered.root.querySelectorAll('.abshot-images img').length, 2, 'lowering max never hides submitted screenshots')
+  assert.equal(lowered.el<HTMLInputElement>('file')?.disabled, true)
 })

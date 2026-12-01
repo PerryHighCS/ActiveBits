@@ -16,6 +16,23 @@ export interface BuzzQuestionPreset {
   questions: readonly string[]
 }
 
+/**
+ * An integer setting for a question type, chosen per Buzz question through the query
+ * string of its `Custom:` URL (e.g. `/buzz/cq/screenshot?max=2`) and offered as an input
+ * on the `/buzz` catalog.
+ */
+export interface BuzzQuestionOption {
+  /** Query parameter name: a lowercase letter followed by letters or digits. */
+  name: string
+  label: string
+  description?: string
+  default: number
+  min: number
+  max: number
+}
+
+export type BuzzQuestionOptionValues = Readonly<Record<string, number>>
+
 export interface BuzzQuestionDefinitions {
   student: Buffer
   teacher: Buffer
@@ -27,8 +44,53 @@ export interface BuzzQuestionType {
   title: string
   description: string
   presets: readonly BuzzQuestionPreset[]
-  /** Build the `<custom>` definition served to each viewer role. Called once at startup. */
-  build(): BuzzQuestionDefinitions
+  options?: readonly BuzzQuestionOption[]
+  /**
+   * Build the `<custom>` definition served to each viewer role for resolved option values
+   * (every declared option present, in range). Cached per distinct option set.
+   */
+  build(options: BuzzQuestionOptionValues): BuzzQuestionDefinitions
+}
+
+export interface ResolvedQuestionOptions {
+  values: BuzzQuestionOptionValues
+  /** Option names that were given but invalid (non-integer or out of range) and fell back. */
+  invalid: string[]
+}
+
+const OPTION_NAME_PATTERN = /^[a-z][a-zA-Z0-9]{0,31}$/
+const INTEGER_PATTERN = /^-?\d{1,9}$/
+
+/**
+ * Resolve a type's options from query parameters. Missing or invalid values use the
+ * default; unknown parameters are ignored. This is the single rule shared by the endpoint
+ * and the catalog.
+ */
+export function resolveQuestionOptions(type: BuzzQuestionType, params: URLSearchParams): ResolvedQuestionOptions {
+  const values: Record<string, number> = {}
+  const invalid: string[] = []
+  for (const option of type.options ?? []) {
+    const raw = params.get(option.name)
+    const parsed = raw !== null && INTEGER_PATTERN.test(raw.trim()) ? Number(raw.trim()) : Number.NaN
+    if (raw !== null && !(parsed >= option.min && parsed <= option.max)) invalid.push(option.name)
+    values[option.name] = parsed >= option.min && parsed <= option.max ? parsed : option.default
+  }
+  return { values, invalid }
+}
+
+/** Query string for non-default option values (`''` when all are defaults), in declaration order. */
+export function formatQuestionOptionsQuery(type: BuzzQuestionType, values: BuzzQuestionOptionValues): string {
+  const params = new URLSearchParams()
+  for (const option of type.options ?? []) {
+    const value = values[option.name]
+    if (value !== undefined && value !== option.default) params.set(option.name, String(value))
+  }
+  const query = params.toString()
+  return query === '' ? '' : `?${query}`
+}
+
+export function defaultQuestionOptions(type: BuzzQuestionType): BuzzQuestionOptionValues {
+  return resolveQuestionOptions(type, new URLSearchParams()).values
 }
 
 export const BUZZ_QUESTION_ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
@@ -44,6 +106,16 @@ export function validateQuestionTypes(types: readonly BuzzQuestionType[]): void 
     if (!BUZZ_QUESTION_ID_PATTERN.test(type.id)) throw new Error(`Invalid Buzz question id "${type.id}"`)
     if (seen.has(type.id)) throw new Error(`Duplicate Buzz question id "${type.id}"`)
     if (type.presets.length === 0) throw new Error(`Buzz question "${type.id}" needs at least one preset`)
+    const optionNames = new Set<string>()
+    for (const option of type.options ?? []) {
+      if (!OPTION_NAME_PATTERN.test(option.name)) throw new Error(`Invalid option name "${option.name}" on Buzz question "${type.id}"`)
+      if (optionNames.has(option.name)) throw new Error(`Duplicate option "${option.name}" on Buzz question "${type.id}"`)
+      const integers = [option.min, option.max, option.default].every(Number.isSafeInteger)
+      if (!integers || option.min > option.max || option.default < option.min || option.default > option.max) {
+        throw new Error(`Option "${option.name}" on Buzz question "${type.id}" needs integer min <= default <= max`)
+      }
+      optionNames.add(option.name)
+    }
     seen.add(type.id)
   }
 }

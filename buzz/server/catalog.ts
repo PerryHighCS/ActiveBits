@@ -1,6 +1,6 @@
 import type { Express, Request, Response } from 'express'
 import { questionRoutePaths } from './questionRoutes.ts'
-import type { BuzzQuestionType } from './questionTypes.ts'
+import { defaultQuestionOptions, formatQuestionOptionsQuery, type BuzzQuestionType } from './questionTypes.ts'
 
 /**
  * `GET /buzz`: catalog of the Buzz custom question types this server provides, each with
@@ -54,7 +54,36 @@ h1 { margin: 0 0 4px; font-size: 1.6rem; }
 pre { margin: 8px 0 0; padding: 12px; overflow-x: auto; white-space: pre-wrap; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); font-size: 0.85rem; }
 button { font: inherit; font-size: 0.9rem; padding: 4px 14px; border: 0; border-radius: 6px; background: var(--accent); color: #fff; cursor: pointer; }
 button:focus-visible { outline: 3px solid #f0b429; outline-offset: 2px; }
+.settings { margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; }
+.settings legend { font-weight: 600; font-size: 0.9rem; }
+.setting { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.setting input { width: 5em; font: inherit; }
+.setting .note { margin: 0; font-size: 0.85rem; color: var(--muted); }
 .status { min-height: 1.5em; margin-top: 4px; font-size: 0.85rem; color: var(--muted); }
+`
+
+const OPTIONS_SCRIPT = `
+function applyOptions(section) {
+  var params = new URLSearchParams();
+  section.querySelectorAll('input[data-option-name]').forEach(function (input) {
+    var min = Number(input.min), max = Number(input.max), fallback = Number(input.getAttribute('data-default'));
+    var value = Number(input.value);
+    var valid = input.value.trim() !== '' && Number.isInteger(value) && value >= min && value <= max;
+    input.setAttribute('aria-invalid', String(!valid));
+    if (valid && value !== fallback) params.set(input.getAttribute('data-option-name'), String(value));
+  });
+  var query = params.toString();
+  var url = section.getAttribute('data-custom-url') + (query ? '?' + query : '');
+  section.querySelectorAll('[data-custom-url-text]').forEach(function (el) { el.textContent = url; });
+  section.querySelectorAll('pre[data-spec]').forEach(function (pre) {
+    pre.textContent = (pre.textContent || '').replace(/^Custom: .*$/gm, 'Custom: ' + url);
+  });
+}
+document.addEventListener('input', function (event) {
+  var input = event.target instanceof Element ? event.target.closest('input[data-option-name]') : null;
+  var section = input ? input.closest('section[data-custom-url]') : null;
+  if (section) applyOptions(section);
+});
 `
 
 const COPY_SCRIPT = `
@@ -79,7 +108,22 @@ document.addEventListener('click', function (event) {
 
 export function renderCatalogPage(origin: string, questionTypes: readonly BuzzQuestionType[]): string {
   const cards = questionTypes.map((type) => {
-    const customUrl = `${origin}${questionRoutePaths(type.id)[0] ?? ''}`
+    const baseUrl = `${origin}${questionRoutePaths(type.id)[0] ?? ''}`
+    const customUrl = `${baseUrl}${formatQuestionOptionsQuery(type, defaultQuestionOptions(type))}`
+    const settings = (type.options ?? []).length === 0 ? '' : `
+      <fieldset class="settings">
+        <legend>Settings</legend>${(type.options ?? []).map((option) => {
+          const inputId = `option-${type.id}-${option.name}`
+          const noteId = `${inputId}-note`
+          const range = `${option.min}–${option.max}, default ${option.default}`
+          return `
+        <div class="setting">
+          <label for="${inputId}">${escapeHtml(option.label)}</label>
+          <input id="${inputId}" type="number" inputmode="numeric" step="1" min="${option.min}" max="${option.max}" value="${option.default}" data-default="${option.default}" data-option-name="${escapeHtml(option.name)}" aria-describedby="${noteId}">
+          <p class="note" id="${noteId}">${escapeHtml(`${option.description ?? ''} ${range}. Added to the Custom URL as ?${option.name}=N.`.trim())}</p>
+        </div>`
+        }).join('')}
+      </fieldset>`
     const presets = type.presets.map((preset, index) => {
       const key = `${type.id}-${index}`
       const label = `${type.title}: ${preset.label}`
@@ -90,15 +134,15 @@ export function renderCatalogPage(origin: string, questionTypes: readonly BuzzQu
           <button type="button" data-copy-target="spec-${key}" data-copy-status="status-${key}" aria-describedby="title-${key}" aria-label="${escapeHtml(`Copy Buzz question text for ${label}`)}">Copy</button>
         </div>
         ${preset.description === undefined ? '' : `<p class="note">${escapeHtml(preset.description)}</p>`}
-        <pre id="spec-${key}" aria-labelledby="title-${key}">${escapeHtml(formatBuzzQuestionSpec(customUrl, preset.questions))}</pre>
+        <pre id="spec-${key}" data-spec aria-labelledby="title-${key}">${escapeHtml(formatBuzzQuestionSpec(customUrl, preset.questions))}</pre>
         <p class="status" id="status-${key}" role="status" aria-live="polite"></p>
       </div>`
     }).join('')
     return `
-    <section class="type" aria-labelledby="type-${type.id}">
+    <section class="type" aria-labelledby="type-${type.id}" data-custom-url="${escapeHtml(baseUrl)}">
       <h2 id="type-${type.id}">${escapeHtml(type.title)}</h2>
-      <p>${escapeHtml(type.description)}</p>
-      <p class="endpoint">Custom URL: <code>${escapeHtml(customUrl)}</code></p>${presets}
+      <p>${escapeHtml(type.description)}</p>${settings}
+      <p class="endpoint">Custom URL: <code data-custom-url-text>${escapeHtml(customUrl)}</code></p>${presets}
     </section>`
   }).join('')
 
@@ -116,7 +160,7 @@ export function renderCatalogPage(origin: string, questionTypes: readonly BuzzQu
   <p class="lede">Copy a question below and paste it into the Agilix Buzz assessment question <strong>text editor</strong>. Put your own instructions after the number. Students' answers are stored in Buzz, not ActiveBits.</p>
   ${cards || '<p>No question types are available.</p>'}
 </main>
-<script>${COPY_SCRIPT}</script>
+<script>${OPTIONS_SCRIPT}${COPY_SCRIPT}</script>
 </body>
 </html>
 `

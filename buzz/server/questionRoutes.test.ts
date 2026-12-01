@@ -67,3 +67,33 @@ void test('a type whose build fails answers 503 without affecting other types', 
   assert.equal(ok.status, 200)
   await ok.arrayBuffer()
 })
+
+void test('option values come from the Custom URL query, fall back when invalid, and are cached per option set', async (t) => {
+  const builds: Array<Record<string, number>> = []
+  const type: BuzzQuestionType = {
+    ...questionType('shot', (values) => {
+      builds.push({ ...values })
+      if (values.max === 5) throw new Error('cannot build 5')
+      return { student: Buffer.from(`student max=${values.max}`), teacher: Buffer.from(`teacher max=${values.max}`) }
+    }),
+    options: [{ name: 'max', label: 'Max', default: 3, min: 1, max: 6 }],
+  }
+  const app = await startApp(t, [type])
+  if (!app) return
+  const post = async (query: string): Promise<[number, string]> => {
+    const response: Response = await fetch(`${app.baseUrl}/buzz/cq/shot${query}`, { method: 'POST', headers: { 'Content-Type': 'text/xml' }, body: '<info isteacher="false" mode="Active">' })
+    return [response.status, await response.text()]
+  }
+  assert.deepEqual(await post('?max=1'), [200, 'student max=1'])
+  assert.deepEqual(await post('?max=1'), [200, 'student max=1'])
+  assert.deepEqual(await post('?max=99'), [200, 'student max=3'])
+  assert.deepEqual(await post(''), [200, 'student max=3'])
+  console.log('[TEST] expecting a buzz-cq definition-build-failed entry for max=5')
+  assert.equal((await post('?max=5'))[0], 503)
+  assert.deepEqual(builds, [{ max: 3 }, { max: 1 }, { max: 5 }], 'built once per option set, default at startup')
+  const served = app.logs.filter((entry) => entry.event === 'definition-served')
+  assert.deepEqual(served.map((entry) => [entry.options, entry.invalidOptions]), [
+    [{ max: 1 }, []], [{ max: 1 }, []], [{ max: 3 }, ['max']], [{ max: 3 }, []],
+  ])
+  assert.deepEqual(app.logs.filter((entry) => entry.event === 'definition-build-failed').map((entry) => entry.reason), ['cannot build 5'])
+})

@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { describeXml } from '../../server/probe/requestShape.ts'
-import { buildScreenshotDefinitions } from './index.ts'
+import { readFileSync } from 'node:fs'
+import { buildScreenshotDefinitions, SCREENSHOT_MAX_OPTION, screenshotQuestionType } from './index.ts'
+import { validateQuestionTypes } from '../../server/questionTypes.ts'
 
 const definitions = buildScreenshotDefinitions()
 const bodyOf = (definition: Buffer): string => {
@@ -19,8 +21,28 @@ void test('student and teacher definitions are single-CDATA <custom> documents; 
     assert.ok(!/:\s*ScreenshotImage\b/.test(body), 'script must be type-stripped')
   }
   const rootTag = (definition: Buffer): string => /<div id="abshot-\$QUESTIONID\$"[^>]*>/.exec(bodyOf(definition))?.[0] ?? ''
-  assert.equal(rootTag(definitions.teacher), '<div id="abshot-$QUESTIONID$" class="abshot" data-grading="teacher">')
-  assert.equal(rootTag(definitions.student), '<div id="abshot-$QUESTIONID$" class="abshot">')
+  assert.equal(rootTag(definitions.teacher), '<div id="abshot-$QUESTIONID$" class="abshot" data-max-images="3" data-grading="teacher">')
+  assert.equal(rootTag(definitions.student), '<div id="abshot-$QUESTIONID$" class="abshot" data-max-images="3">')
   assert.match(bodyOf(definitions.teacher), /data-abshot="grade"/)
   assert.ok(!bodyOf(definitions.student).includes('data-abshot="grade"'))
+})
+
+void test('the max option sets the root data attribute and help text', () => {
+  const cases: Array<[Record<string, number>, string, string]> = [
+    [{}, '3', 'Up to 3 screenshots.'],
+    [{ max: 1 }, '1', 'One screenshot.'],
+    [{ max: 6 }, '6', 'Up to 6 screenshots.'],
+    [{ max: 99 }, '3', 'Up to 3 screenshots.'],
+  ]
+  for (const [options, attribute, help] of cases) {
+    const body = bodyOf(buildScreenshotDefinitions(options).student)
+    assert.match(body, new RegExp(`class="abshot" data-max-images="${attribute}"`), JSON.stringify(options))
+    assert.ok(body.includes(help), JSON.stringify(options))
+  }
+  validateQuestionTypes([screenshotQuestionType])
+})
+
+void test('the client hard cap matches the server option maximum', () => {
+  const script = readFileSync(new URL('./client/screenshotQuestion.ts', import.meta.url), 'utf8')
+  assert.match(script, new RegExp(`const ABSOLUTE_MAX_IMAGES = ${SCREENSHOT_MAX_OPTION.max}\\b`))
 })
