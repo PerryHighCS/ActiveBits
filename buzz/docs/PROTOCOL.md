@@ -55,7 +55,7 @@ Element and attribute names only. Values were never logged.
 ```
 
 - **Privacy consequence:** `submission/answer` carries the student's saved answer, so Buzz POSTs the student's work to the custom URL **every time the question renders**. With a screenshot answer that can be megabytes per load. A production endpoint must **not parse, log or store the body**, and its body-size limit must exceed the largest answer.
-- `info@mode` and `info@isteacher` are in the request, but the definition does not need them: the frame reads the mode from `CQ.getInfo()`.
+- `info@isteacher` matters: it is the only signal of who is viewing (`CQ.getInfo()` has no role), so the screenshot question uses it to serve the teacher grade controls only to teachers. `info@mode` is optional for the server, because the frame also reads the mode from `CQ.getInfo()`.
 
 ### 0.3 Response format
 

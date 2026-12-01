@@ -34,6 +34,8 @@ function runQuestion(options: {
   pointsPossible?: number
   withHooks?: boolean
   max?: number
+  getInfoFails?: boolean
+  setAnswerFails?: boolean
 }): QuestionRun {
   const source = options.max === undefined ? definitions : buildScreenshotDefinitions({ max: options.max })
   const body = bodyOf(options.role === 'teacher' ? source.teacher : source.student).split('$QUESTIONID$').join('5')
@@ -49,12 +51,18 @@ function runQuestion(options: {
   const sent: string[] = []
   const win = dom.window as unknown as Record<string, unknown>
   win.CQ = {
-    getInfo: () => ({
+    getInfo: () => {
+      if (options.getInfoFails === true) throw new Error('[TEST] getInfo unavailable')
+      return {
       mode: options.mode ?? 'Active',
       submission: { answer: options.answer },
       response: { pointspossible: options.pointsPossible ?? 4 },
-    }),
-    setAnswer: (_id: string, answer: string) => { sent.push(answer) },
+      }
+    },
+    setAnswer: (_id: string, answer: string) => {
+      if (options.setAnswerFails === true) throw new Error('[TEST] setAnswer rejected')
+      sent.push(answer)
+    },
   }
   if (options.withHooks === true) win.__abshotTestHooks = null
   dom.window.eval(script)
@@ -283,4 +291,30 @@ void test('a one-screenshot question disables adding once it has one, but still 
   const lowered = runQuestion({ max: 1, answer: answerOf([{ src: PNG_1PX, width: 1, height: 1 }, { src: PNG_1PX, width: 2, height: 2 }]) })
   assert.equal(lowered.root.querySelectorAll('.abshot-images img').length, 2, 'lowering max never hides submitted screenshots')
   assert.equal(lowered.el<HTMLInputElement>('file')?.disabled, true)
+})
+
+void test('when getInfo fails nothing is editable or gradable and the connection error stays', () => {
+  for (const role of ['student', 'teacher'] as const) {
+    const run = runQuestion({ role, getInfoFails: true })
+    assert.equal(run.el('controls')?.hidden, true, role)
+    assert.equal(run.root.querySelectorAll('button.abshot-thumb, .abshot-remove').length, 0, role)
+    if (role === 'teacher') assert.equal(run.el('grade')?.hidden, true)
+    assert.match(run.el('status')?.textContent ?? '', /could not connect to Buzz/, role)
+  }
+})
+
+void test('a save Buzz rejects keeps the previous screenshots and the error message', async () => {
+  const saved = [{ src: PNG_1PX, width: 1, height: 1 }]
+  const run = runQuestion({ answer: answerOf(saved), setAnswerFails: true })
+  const win = run.window as unknown as Record<string, unknown> & { HTMLCanvasElement: { prototype: Record<string, unknown> } }
+  win.createImageBitmap = () => Promise.resolve({ width: 10, height: 10, close: () => undefined })
+  win.HTMLCanvasElement.prototype.getContext = () => ({ fillRect: () => undefined, drawImage: () => undefined, fillStyle: '' })
+  win.HTMLCanvasElement.prototype.toDataURL = () => PNG_1PX
+  const input = run.el<HTMLInputElement>('file')
+  assert.ok(input)
+  Object.defineProperty(input, 'files', { configurable: true, value: [new run.window.File(['x'], 'a.png', { type: 'image/png' })] })
+  input.dispatchEvent(new run.window.Event('change', { bubbles: true }))
+  for (let i = 0; i < 20 && !/did not accept/.test(run.el('status')?.textContent ?? ''); i += 1) await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.match(run.el('status')?.textContent ?? '', /did not accept/)
+  assert.equal(run.root.querySelectorAll('.abshot-images img').length, 1, 'previous screenshots are kept')
 })

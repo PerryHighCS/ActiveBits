@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildCustomDefinition } from './customDefinition.ts'
-import { describeXml } from './probe/requestShape.ts'
+import { describeXml } from './xmlShape.ts'
 
 void test('buildCustomDefinition wraps the body in one CDATA section with the display modes', () => {
   const xml = buildCustomDefinition('<p id="$QUESTIONID$">Hi</p><script>if (a < b) {}</script>').toString('utf8')

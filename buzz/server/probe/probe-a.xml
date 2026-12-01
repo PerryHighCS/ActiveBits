@@ -50,7 +50,7 @@
     lines.push('response: ' + JSON.stringify(info.response));
     lines.push('saved answer: ' + (sub.answer == null ? 'none' : describe(sub.answer)));
     var saved = split(sub.answer);
-    if (typeof saved.data === 'string' && saved.data.length) {
+    if (typeof saved.data === 'string') {
       // Large answers are not copied into the box; it is left empty with a note, so Save never sends a placeholder.
       if (saved.data.length <= 20000) el('text').value = saved.data;
       else { el('text').value = ''; el('text').placeholder = 'Saved answer is ' + saved.data.length + ' chars (not loaded). Type here only to replace it.'; }

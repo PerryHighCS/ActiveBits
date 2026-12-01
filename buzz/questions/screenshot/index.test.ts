@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { describeXml } from '../../server/probe/requestShape.ts'
+import { describeXml } from '../../server/xmlShape.ts'
 import { readFileSync } from 'node:fs'
 import { buildScreenshotDefinitions, SCREENSHOT_MAX_OPTION, screenshotQuestionType } from './index.ts'
 import { validateQuestionTypes } from '../../server/questionTypes.ts'

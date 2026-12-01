@@ -36,7 +36,7 @@ export function escapeHtml(value: string): string {
 /** Origin for copied URLs, from the request (proxy-aware when `trust proxy` is set). */
 export function requestOrigin(req: Pick<Request, 'protocol' | 'get'>): string {
   const host = req.get('host') ?? 'localhost'
-  const safeHost = /^[A-Za-z0-9.-]+(?::\d{1,5})?$/.test(host) ? host : 'localhost'
+  const safeHost = /^(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$/.test(host) ? host : 'localhost'
   const protocol = req.protocol === 'https' ? 'https' : 'http'
   return `${protocol}://${safeHost}`
 }

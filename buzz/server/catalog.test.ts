@@ -26,6 +26,10 @@ void test('requestOrigin decision table', () => {
     ['https', 'evil.example"><script>', 'https://localhost'],
     ['gopher', 'host.example', 'http://host.example'],
     ['https', undefined, 'https://localhost'],
+    ['http', '[::1]:3000', 'http://[::1]:3000'],
+    ['https', '[2001:db8::1]', 'https://[2001:db8::1]'],
+    ['http', '[::1]evil', 'http://localhost'],
+    ['http', '[zz::1]', 'http://localhost'],
   ]
   for (const [protocol, host, expected] of cases) {
     assert.equal(requestOrigin({ protocol, get: (() => host) as never }), expected, `${protocol} ${host}`)

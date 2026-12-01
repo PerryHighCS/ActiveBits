@@ -160,7 +160,10 @@ interface ScreenshotQuestionHooks {
   if (!cq || !info) setStatus('This question could not connect to Buzz. Reload the page and try again.', true)
 
   const mode = typeof info?.mode === 'string' ? info.mode : 'Active'
-  const editable = mode === 'Active' && Boolean(cq)
+  // Editing and grading need the saved answer from getInfo: without it, a change could
+  // overwrite an answer this frame never saw. The connection error stays visible.
+  const connected = Boolean(cq) && info !== null
+  const editable = mode === 'Active' && connected
   const isTeacherView = root.dataset.grading === 'teacher'
   const pointsPossible = isFiniteNumber(info?.response?.pointspossible) ? info.response.pointspossible : null
 
@@ -358,7 +361,14 @@ interface ScreenshotQuestionHooks {
       }
     }
     busy = false
-    if (next.length !== images.length && save(serializeAnswer(next, null))) images = next
+    if (next.length !== images.length) {
+      if (!save(serializeAnswer(next, null))) {
+        // save() already reported the error; keep the previous images and that message.
+        render()
+        return
+      }
+      images = next
+    }
     const notes: string[] = []
     if (accepted.length > room) notes.push(`Only ${screenshots(room)} more fit (this question allows ${screenshots(MAX_IMAGES)}).`)
     if (rejected > 0) notes.push('Some files were skipped because they are not PNG, JPEG, WebP or GIF images.')
@@ -370,7 +380,7 @@ interface ScreenshotQuestionHooks {
 
   function renderGrade(): void {
     if (!gradePanel) return
-    gradePanel.hidden = !isTeacherView || !cq
+    gradePanel.hidden = !isTeacherView || !connected
     if (gradeMax) gradeMax.textContent = pointsPossible === null ? '' : `/ ${formatScore(pointsPossible)}`
     if (gradeInput && pointsPossible !== null) gradeInput.max = String(pointsPossible)
     if (gradeCurrent) {

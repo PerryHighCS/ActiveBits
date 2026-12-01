@@ -51,12 +51,12 @@ This is its own npm workspace (`activebits-buzz`). The server knows only `server
 | Size | Images are downscaled to at most 1600 px. If an image is over its share of the 1.9 M-character answer budget (about 630 K characters at the default limit of 3, 315 K at 6), it is re-encoded as WebP or JPEG, or shrunk further. Buzz round-trips at least 2 MiB per answer (PROTOCOL §0.5). |
 | Modes | `Active`: editable. `Review` / `Print`: read-only. |
 | Grading | Teacher-only, in **points**. Students never save a score. The endpoint serves grade controls only when Buzz's request says `isteacher="true"`. The teacher's *Save grade* writes `<points>\|<unchanged data>`, so Buzz shows the grade. An ungraded answer has no points box in Buzz. |
-| Printing | Screenshots are full column width in every mode. In print, controls, grading and status are hidden and each screenshot stays on one page. Buzz's frame only grows, so the print layout must never be taller than the screen layout. |
+| Printing | Review and Print show each screenshot at its natural size, up to the full column width (never stretched beyond it, which would blur code). While answering they show as thumbnails. In print, controls, grading and status are hidden and each screenshot stays on one page. Buzz's frame only grows, so the print layout must never be taller than the screen layout. |
 | Answer format | `[<points>\|]ABSHOT1:{"v":1,"images":[{"src":"data:image/png;base64,…","width":W,"height":H}]}`; see `.agent/knowledge/data-contracts.md`. |
 
 ## Probe endpoint (temporary diagnostic)
 
-`ALL /buzz/cq/:probe` (`buzz/server/probe/probeRoute.ts`) serves `probe-a` and `probe-b`, with or without a `.xml` suffix. Any method returns `200 application/xml` with the definition from `buzz/server/probe/`. Both bodies are CDATA, which is the format Buzz renders (PROTOCOL §0.3).
+`ALL /buzz/cq/:probe` (`buzz/server/probe/probeRoute.ts`) serves `probe-a` and `probe-b`, with or without a `.xml` suffix. GET, POST and other methods return `200 application/xml` with the definition from `buzz/server/probe/`. An `OPTIONS` preflight returns `204` with CORS headers and no body. Both bodies are CDATA, which is the format Buzz renders (PROTOCOL §0.3).
 
 | Probe | Use it to test |
 |---|---|
