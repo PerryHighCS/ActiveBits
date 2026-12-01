@@ -130,7 +130,20 @@ test('print media hides controls and keeps screenshots at full column width', as
   await expect(frame.getByRole('status')).toBeHidden()
   const imageWidth = await frame.getByRole('img', { name: 'Screenshot 1 of 1' }).evaluate((img) => img.getBoundingClientRect().width)
   const columnWidth = await frame.locator('.abshot-images').evaluate((el) => el.getBoundingClientRect().width)
-  expect(imageWidth).toBeGreaterThan(columnWidth * 0.95)
+  // Natural size (1200 px) capped at the column: never stretched, never wider than the frame.
+  expect(imageWidth).toBeLessThanOrEqual(Math.min(1200, columnWidth) + 0.5)
+  expect(imageWidth).toBeGreaterThan(Math.min(1200, columnWidth) * 0.95)
+  const printed = await frame.locator('.abshot').evaluate((root) => {
+    const img = root.querySelector('.abshot-images img')
+    const doc = document.documentElement
+    return {
+      gapAboveFirstImage: (img?.getBoundingClientRect().top ?? -1) - root.getBoundingClientRect().top,
+      overflow: getComputedStyle(doc).overflow,
+      horizontalOverflow: doc.scrollWidth - doc.clientWidth,
+      imageBorder: img ? getComputedStyle(img).borderTopWidth : '',
+    }
+  })
+  expect(printed).toEqual({ gapAboveFirstImage: 0, overflow: 'hidden', horizontalOverflow: 0, imageBorder: '0px' })
 })
 
 test('teacher sets a points grade from Review mode without changing the answer data', async ({ page }) => {

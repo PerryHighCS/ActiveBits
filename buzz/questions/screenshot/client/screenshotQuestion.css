@@ -1,27 +1,29 @@
+/* This stylesheet runs inside Buzz's per-question srcdoc frame, so html/body rules affect only it. */
+html, body { margin: 0; padding: 0; }
 .abshot { font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1f2933; }
+.abshot, .abshot *, .abshot *::before, .abshot *::after { box-sizing: border-box; }
 .abshot [hidden] { display: none !important; }
-.abshot-dropzone { border: 2px dashed #9aa5b1; border-radius: 8px; padding: 12px; text-align: center; background: #f8fafc; }
-.abshot-dropzone.abshot-dragover { border-color: #2457c5; background: #eef3fd; }
-.abshot-dropzone[aria-disabled="true"] { opacity: 0.6; }
 .abshot-pick { display: inline-block; position: relative; padding: 6px 14px; border-radius: 6px; background: #2457c5; color: #fff; font-weight: 600; cursor: pointer; }
-.abshot-pick:focus-within { outline: 3px solid #f0b429; outline-offset: 2px; }
+.abshot-pick:focus-within { outline: 3px solid #f0b429; outline-offset: -3px; }
 .abshot-pick input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
 .abshot-pick input:disabled { cursor: not-allowed; }
 /* Centered, stacked: button, then file types and limit, then the count. No border or background. */
-.abshot-controls { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 4px 0; text-align: center; }
+.abshot-controls { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 0; text-align: center; }
 .abshot-pick:has(input:disabled) { opacity: 0.6; cursor: not-allowed; }
 /* Drag-and-drop feedback only while files are dragged over the question. */
-.abshot.abshot-dragover { outline: 2px dashed #2457c5; outline-offset: 4px; border-radius: 8px; background: #eef3fd; }
+.abshot.abshot-dragover { outline: 2px dashed #2457c5; outline-offset: -2px; border-radius: 8px; background: #eef3fd; }
 .abshot-help, .abshot-count { margin: 0; font-size: 12px; color: #52606d; }
-.abshot-images { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
-/* Collapse empty regions so the answering view has no blank space under the button. */
-.abshot-images:empty { margin-top: 0; }
+.abshot-images { display: flex; flex-direction: column; gap: 12px; margin: 0; }
+/* Space between the upload controls and the images only when both are shown; Review and Print
+   (controls hidden) start with the first image, and empty regions collapse. */
+.abshot-controls:not([hidden]) + .abshot-images:not(:empty) { margin-top: 12px; }
 /* Natural size up to the column width (never upscaled, which blurs code). Buzz's frame only grows,
    so the print layout must not be taller than the screen layout. */
 .abshot-figure { margin: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
-.abshot-figure img { display: block; max-width: 100%; height: auto; border: 1px solid #cbd2d9; }
+.abshot-figure img { display: block; max-width: 100%; height: auto; }
 .abshot-remove { font: inherit; font-size: 12px; padding: 2px 10px; border: 1px solid #9aa5b1; border-radius: 4px; background: #fff; cursor: pointer; }
-.abshot-remove:focus-visible, .abshot-grade button:focus-visible, .abshot-grade input:focus-visible { outline: 3px solid #f0b429; outline-offset: 2px; }
+/* Focus outlines are inset: the question has no padding, so outside outlines would be clipped at the frame edge. */
+.abshot-remove:focus-visible, .abshot-grade button:focus-visible, .abshot-grade input:focus-visible { outline: 3px solid #f0b429; outline-offset: -3px; }
 .abshot-empty { color: #52606d; font-style: italic; }
 .abshot-status { margin: 8px 0 0; font-size: 13px; }
 .abshot-status:empty { margin: 0; }
@@ -32,10 +34,10 @@
 .abshot-grade input { width: 6em; }
 .abshot-images.abshot-thumbnails { flex-direction: row; flex-wrap: wrap; }
 .abshot-thumbnails .abshot-figure { width: 180px; }
-.abshot-thumb { display: block; width: 100%; padding: 0; border: 1px solid #cbd2d9; border-radius: 6px; background: #fff; cursor: zoom-in; overflow: hidden; }
+.abshot-thumb { display: block; width: 100%; padding: 0; border: 0; border-radius: 6px; background: transparent; cursor: zoom-in; overflow: hidden; }
 .abshot-thumb img { display: block; width: 100%; height: 120px; object-fit: contain; border: 0; }
-.abshot-thumb:hover { border-color: #2457c5; }
-.abshot-thumb:focus-visible { outline: 3px solid #f0b429; outline-offset: 2px; }
+.abshot-thumb:hover { box-shadow: inset 0 0 0 2px #2457c5; }
+.abshot-thumb:focus-visible { outline: 3px solid #f0b429; outline-offset: -3px; }
 /* Anchored at the clicked thumbnail (top set by script): the frame grows to fit, never scrolls. */
 .abshot-lightbox { position: absolute; top: 0; left: 0; right: 0; margin: 0 auto; width: calc(100% - 16px); max-width: none; max-height: none; padding: 8px; border: 1px solid #9aa5b1; border-radius: 8px; background: #fff; color: #1f2933; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25); }
 .abshot-lightbox::backdrop { background: rgba(15, 23, 42, 0.55); }
@@ -45,12 +47,12 @@
 .abshot-lightbox-bar button:focus-visible { outline: 3px solid #f0b429; outline-offset: 2px; }
 .abshot-lightbox-image { display: block; max-width: 100%; height: auto; margin: 0 auto; }
 @media print {
+  /* Print reflows the frame at page width; never show scrollbars on paper. Print only hides
+     things (controls, grading, status) and never enlarges anything, so the printed content is
+     never taller than the frame Buzz sized on screen. Review/Print already show full-size images;
+     the answering view keeps its thumbnails. */
+  html, body { overflow: hidden !important; }
   .abshot-controls, .abshot-remove, .abshot-grade, .abshot-status, .abshot-lightbox { display: none !important; }
-  .abshot-images.abshot-thumbnails { flex-direction: column; }
-  .abshot-thumbnails .abshot-figure { width: auto; }
-  .abshot-thumb { border: 0; }
-  .abshot-thumb img { width: auto; max-width: 100%; height: auto; }
-  .abshot-images { gap: 8px; margin-top: 0; }
+  .abshot-images { margin-top: 0 !important; }
   .abshot-figure { break-inside: avoid; page-break-inside: avoid; }
-  .abshot-figure img { max-width: 100%; border: 0; }
 }

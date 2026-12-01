@@ -12,7 +12,10 @@ reviews and grades the answers; ActiveBits stores nothing. Protocol:
 - Generic component; per-section instructions live in the Buzz question text.
 - **Teacher-only grading, in points.** Students never write a score prefix.
 - Hosted entirely on ActiveBits; the UI is inlined in the CDATA body (no nested frame).
-- Printing: screenshots at full column width in every mode, controls hidden in print.
+- Printing: Review/Print show screenshots at natural size capped at the column width (never
+  stretched), with no borders and no space above the first image; print only hides controls,
+  grading and status, never enlarges anything, and hides scrollbars, because Buzz sizes the
+  frame on screen and never shrinks it. The answering view prints its thumbnails as shown.
 - Browser code is TypeScript (`buzz/questions/<id>/client/`, own DOM-only tsconfig,
   `erasableSyntaxOnly`), type-stripped at startup with Node's `stripTypeScriptTypes`
   (Node ≥ 26; logs one ExperimentalWarning at startup). No new runtime dependencies.
@@ -55,6 +58,6 @@ reviews and grades the answers; ActiveBits stores nothing. Protocol:
 - [ ] Live Buzz: student adds/removes screenshots, saves, submits, reloads
 - [ ] Live Buzz: teacher view gets grade controls (check `role` in `buzz-cq` logs)
 - [ ] Live Buzz: Review-mode *Save grade* persists and shows as the grade
-- [ ] Live Buzz: print the submission and check the screenshots print full size
+- [ ] Live Buzz: print the submission and check screenshots print at natural size with no frame scrollbars
 - [ ] Decide whether to sign grades server-side (see security notes)
 - [ ] Remove the probe once the screenshot question is confirmed in Buzz
