@@ -1,30 +1,36 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Buzz custom question probe A: body as inline XHTML (well-formed XML elements). -->
+<!-- Buzz custom question probe A: student-side score prefix. Body must be a single CDATA section (see docs/buzz-custom-question/PROTOCOL.md §0.3). -->
 <custom version="probe-a" display="Active,Review,Print,ShowBody">
 <display>Active,Review,Print,ShowBody</display>
-<body>
+<body><![CDATA[
 <div style="font:13px system-ui,sans-serif;padding:8px;border:2px dashed #2457c5;border-radius:6px">
-<b>Buzz CQ probe A</b>: this HTML came from the custom question definition.
-<pre id="bcqs-info-$QUESTIONID$" style="white-space:pre-wrap;font-size:11px;background:#f0f2f5;padding:6px;max-height:220px;overflow:auto">running...</pre>
+<b>Buzz CQ probe A: student-side score</b>. Saves <code>score|text</code> through <code>CQ.setAnswer</code> to test Buzz's <code>[score|]data</code> client grading.
+<pre id="bcqs-info-$QUESTIONID$" aria-live="polite" style="white-space:pre-wrap;font-size:11px;background:#f0f2f5;padding:6px;max-height:240px;overflow:auto">running...</pre>
+<label for="bcqs-text-$QUESTIONID$" style="display:block;font-weight:600">Answer text</label>
 <textarea id="bcqs-text-$QUESTIONID$" rows="3" style="width:100%;box-sizing:border-box">Hello from Buzz!</textarea>
-<div style="margin:4px 0">
+<div style="margin:4px 0;display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+<label for="bcqs-score-$QUESTIONID$">Score prefix</label>
+<select id="bcqs-score-$QUESTIONID$"><option value="">none</option><option value="0">0</option><option value="0.25">0.25</option><option value="0.5">0.5</option><option value="1" selected>1</option><option value="2">2</option><option value="4">4</option></select>
+<label for="bcqs-size-$QUESTIONID$">Payload</label>
+<select id="bcqs-size-$QUESTIONID$"><option value="0">answer text</option><option value="1">1 KiB</option><option value="16">16 KiB</option><option value="64">64 KiB</option><option value="256">256 KiB</option><option value="1024">1 MiB</option><option value="2048">2 MiB</option></select>
 <button type="button" id="bcqs-save-$QUESTIONID$">Save via CQ.setAnswer</button>
-<select id="bcqs-size-$QUESTIONID$"><option value="0">Generate payload...</option><option value="1">1 KiB</option><option value="16">16 KiB</option><option value="64">64 KiB</option><option value="256">256 KiB</option><option value="1024">1 MiB</option><option value="2048">2 MiB</option></select>
-<span id="bcqs-status-$QUESTIONID$"></span>
 </div>
-<div style="font-size:11px;color:#555">Nested sandbox iframe (tests whether external frames load inside the question):</div>
-<iframe src="https://print.mycode.run/buzz/sandbox/?instance=probe-A" title="sandbox" style="width:100%;height:420px;border:1px solid #ccc"></iframe>
+<div id="bcqs-status-$QUESTIONID$" role="status" style="font-size:12px"></div>
 </div>
 <script>
-//<![CDATA[
 (function () {
   var qid = '$QUESTIONID$';
+  var SCORE_PREFIX = /^(\d+(?:\.\d+)?)\|/;
   function el(n) { return document.getElementById('bcqs-' + n + '-' + qid); }
   function fnv(s) { var h = 0x811c9dc5; for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; } return ('0000000' + h.toString(16)).slice(-8); }
+  function split(s) { var m = typeof s === 'string' ? SCORE_PREFIX.exec(s) : null; return m ? { score: m[1], data: s.slice(m[0].length) } : { score: null, data: s }; }
   function describe(s) {
     if (typeof s !== 'string') return String(s);
-    var m = /^BCQS1;n=(\d+);/.exec(s);
-    return s.length + ' chars, fnv32 ' + fnv(s) + (m ? ', header n=' + m[1] + (Number(m[1]) === s.length ? ' (length OK)' : ' (LENGTH MISMATCH)') : '');
+    var p = split(s), d = p.data, m = /^BCQS1;n=(\d+);/.exec(d);
+    var text = (p.score !== null ? 'score prefix ' + p.score : 'no score prefix') + '; data ' + d.length + ' chars, fnv32 ' + fnv(d);
+    if (m) text += ', header n=' + m[1] + (Number(m[1]) === d.length ? ' (length OK)' : ' (LENGTH MISMATCH)');
+    else if (d.length <= 80) text += ', text ' + JSON.stringify(d);
+    return text;
   }
   function gen(kib) {
     var n = kib * 1024, head = 'BCQS1;n=' + n + ';seed=probe;cs=safe;', a = [], x = 2463534242;
@@ -39,30 +45,27 @@
   if (info) {
     var sub = info.submission || {}, att = sub.attempt || {}, q = info.question || {};
     lines.push('mode: ' + info.mode + ' | version: ' + JSON.stringify(info.version) + ' | divId: ' + info.divId);
-    lines.push('question.data: ' + JSON.stringify(q.data));
+    lines.push('question.flags: ' + JSON.stringify(q.flags) + ' | question.data: ' + JSON.stringify(q.data));
     lines.push('publicdata: ' + JSON.stringify(att.publicdata));
     lines.push('response: ' + JSON.stringify(info.response));
     lines.push('saved answer: ' + (sub.answer == null ? 'none' : describe(sub.answer)));
-    if (typeof sub.answer === 'string' && sub.answer.length) {
-      el('text').value = sub.answer.length > 20000 ? '[saved answer is ' + sub.answer.length + ' chars; not loaded into the box]' : sub.answer;
+    var saved = split(sub.answer);
+    if (typeof saved.data === 'string' && saved.data.length) {
+      // Large answers are not copied into the box; it is left empty with a note, so Save never sends a placeholder.
+      if (saved.data.length <= 20000) el('text').value = saved.data;
+      else { el('text').value = ''; el('text').placeholder = 'Saved answer is ' + saved.data.length + ' chars (not loaded). Type here only to replace it.'; }
     }
+    if (saved.score !== null) el('score').value = saved.score;
   }
   el('info').textContent = lines.join('\n');
-  var pending = null;
-  el('size').onchange = function () {
-    var k = Number(el('size').value);
-    if (!k) return;
-    pending = gen(k);
-    el('text').value = '[generated ' + describe(pending) + '; press Save]';
-  };
-  el('text').oninput = function () { pending = null; };
   el('save').onclick = function () {
-    var v = pending !== null ? pending : el('text').value;
-    try { window.CQ.setAnswer(qid, v); el('status').textContent = 'sent ' + describe(v) + ' at ' + new Date().toLocaleTimeString(); }
+    var k = Number(el('size').value), score = el('score').value;
+    var data = k ? gen(k) : el('text').value;
+    var v = (score ? score + '|' : '') + data;
+    try { window.CQ.setAnswer(qid, v); el('status').textContent = 'sent: ' + describe(v) + ' at ' + new Date().toLocaleTimeString() + '. Now use Buzz Save/Submit.'; }
     catch (e) { el('status').textContent = 'setAnswer failed: ' + e; }
   };
 })();
-//]]>
 </script>
-</body>
+]]></body>
 </custom>

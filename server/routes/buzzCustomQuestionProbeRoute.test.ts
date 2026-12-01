@@ -11,6 +11,7 @@ import {
   resolveDefaultProbeDir,
   type BuzzCqProbeLogEntry,
 } from './buzzCustomQuestionProbeRoute.js'
+import { describeXml } from './buzzProbeRequestShape.js'
 import { listenForTest } from '../testPortBinding.js'
 
 const SECRET = 'SECRET-STUDENT-VALUE'
@@ -23,10 +24,11 @@ async function startApp(
   options: { probeDir?: string; rateLimitPerMinute?: number } = {},
 ): Promise<{ baseUrl: string; logs: BuzzCqProbeLogEntry[] } | null> {
   const app = express()
-  // Mirror server.ts: the app-wide JSON parser runs before the probe route.
-  app.use(express.json())
   const logs: BuzzCqProbeLogEntry[] = []
+  // Mirror server.ts: the probe is registered before the app-wide JSON parser.
   registerBuzzCustomQuestionProbeRoutes({ app, logger: (entry) => logs.push(entry), ...options })
+  app.use(express.json())
+  app.post('/json-echo', (req, res) => { res.json({ parsed: req.body as unknown }) })
   const server = http.createServer(app)
   if (!(await listenForTest(t, server, '127.0.0.1'))) return null
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())))
@@ -43,12 +45,21 @@ void test('resolveDefaultProbeDir finds probes from source and compiled module l
   assert.equal(fromDist, probeDir)
 })
 
-void test('probe XML files are well-formed <custom> definitions with ShowBody display', () => {
-  for (const xml of [probeA, probeB]) {
+void test('probe XML files are <custom> definitions whose body is a single CDATA section', () => {
+  for (const [name, xml] of [['probe-a', probeA], ['probe-b', probeB]] as const) {
     const text = xml.toString('utf8')
-    assert.match(text, /^<\?xml version="1\.0" encoding="utf-8"\?>/)
-    assert.match(text, /<display>Active,Review,Print,ShowBody<\/display>/)
-    assert.match(text, /\$QUESTIONID\$/)
+    assert.match(text, /^<\?xml version="1\.0" encoding="utf-8"\?>/, name)
+    assert.match(text, /<display>Active,Review,Print,ShowBody<\/display>/, name)
+    // Buzz uses the text content of <body> as HTML, so element children are lost (PROTOCOL §0.3).
+    const shape = describeXml(text)
+    assert.equal(shape.rootElement, 'custom', name)
+    assert.deepEqual(shape.elements.map((element) => element.path), ['custom', 'custom/display', 'custom/body'], name)
+    assert.equal(shape.cdataSections, 1, name)
+    assert.equal(text.split(']]>').length, 2, `${name}: body must not contain ]]> before the CDATA end`)
+    const body = text.slice(text.indexOf('<![CDATA[') + 9, text.indexOf(']]>'))
+    assert.match(body, /\$QUESTIONID\$/, name)
+    assert.match(body, /CQ\.setAnswer\(qid,/, name)
+    assert.ok(!body.includes('print.mycode.run'), `${name}: no external sandbox frame`)
   }
 })
 
@@ -145,6 +156,24 @@ void test('logs request shape for each body format without ever logging values',
     ],
   )
   assert.ok(!JSON.stringify(app.logs).includes(SECRET), 'logs must not contain request values')
+})
+
+void test('JSON bodies above the app-wide parser limit and malformed JSON still reach the probe', async (t) => {
+  const app = await startApp(t)
+  if (!app) return
+  for (const body of [JSON.stringify({ big: 'x'.repeat(300 * 1024) }), '{not json']) {
+    const response = await fetch(`${app.baseUrl}/buzz/cq/probe-a`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+    })
+    assert.equal(response.status, 200)
+    await response.arrayBuffer()
+  }
+  assert.deepEqual(app.logs.map((entry) => (entry.body as { kind: string }).kind), ['json', 'json-unparseable'])
+  // Other routes still get the app-wide JSON parser.
+  const echo = await fetch(`${app.baseUrl}/json-echo`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"a":1}' })
+  assert.deepEqual(await echo.json(), { parsed: { a: 1 } })
 })
 
 void test('oversized bodies are logged as rejected but still receive the probe', async (t) => {

@@ -30,6 +30,10 @@ const app = express()
 if (env === 'production') {
   app.set('trust proxy', 1)
 }
+// Temporary Buzz custom-question protocol probe; see .agent/plans/buzz-custom-question-probe.md.
+// Registered before the body parsers: it reads every request body from the stream itself.
+registerBuzzCustomQuestionProbeRoutes({ app })
+
 const defaultJsonParser = express.json()
 const mobCodeJsonParser = express.json({ limit: MOB_CODE_JSON_BODY_LIMIT })
 const brythonVendorAssetRateLimit = rateLimit({
@@ -83,8 +87,6 @@ await initializeActivityRegistry()
 await registerActivityRoutes(app, sessions, ws)
 
 registerStatusRoute({ app, sessions, ws, sessionTtl, valkeyUrl })
-// Temporary Buzz custom-question protocol probe; see .agent/plans/buzz-custom-question-probe.md.
-registerBuzzCustomQuestionProbeRoutes({ app })
 app.get('/health-check', (_req, res) => {
   res.json({ status: 'ok', memory: process.memoryUsage() })
 })

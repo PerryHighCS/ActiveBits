@@ -98,10 +98,19 @@ const ATTRIBUTE_PATTERN = /([^\s="'/]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?
 /**
  * Describe the element structure of an XML (or XML-ish) document: unique element
  * paths, their attribute names, occurrence counts and text lengths. Values are never
- * returned. The scanner is linear and tolerant of malformed input.
+ * returned. The scanner is linear in the input size and tolerant of malformed input.
  */
 export function describeXml(text: string): XmlShape {
   const stack: string[] = []
+  // Open-element count per name: a closing tag scans the stack only when its name is open,
+  // and the stack then shrinks, so scanning cost is bounded by the pushes (no quadratic
+  // blow-up on runs of unmatched closing tags).
+  const openCounts = new Map<string, number>()
+  const adjustOpen = (name: string, delta: number): void => {
+    const next = (openCounts.get(name) ?? 0) + delta
+    if (next > 0) openCounts.set(name, next)
+    else openCounts.delete(name)
+  }
   const entries = new Map<string, { count: number; attributes: Set<string>; textLength: number }>()
   let rootElement: string | null = null
   let cdataSections = 0
@@ -148,8 +157,10 @@ export function describeXml(text: string): XmlShape {
 
     if (tagBody.startsWith('/')) {
       const closingName = redactName(tagBody.slice(1))
-      const matchIndex = stack.lastIndexOf(closingName)
-      if (matchIndex !== -1) stack.length = matchIndex
+      if (openCounts.has(closingName)) {
+        const matchIndex = stack.lastIndexOf(closingName)
+        for (const removed of stack.splice(matchIndex)) adjustOpen(removed, -1)
+      }
       continue
     }
 
@@ -160,6 +171,7 @@ export function describeXml(text: string): XmlShape {
     if (rootElement === null && stack.length === 0) rootElement = name
 
     stack.push(name)
+    adjustOpen(name, 1)
     const path = currentPath()
     let entry = entries.get(path)
     if (!entry) {
@@ -181,7 +193,10 @@ export function describeXml(text: string): XmlShape {
         entry.attributes.add(redactName(match[1] ?? ''))
       }
     }
-    if (selfClosing) stack.pop()
+    if (selfClosing) {
+      stack.pop()
+      adjustOpen(name, -1)
+    }
   }
 
   return {
@@ -255,18 +270,41 @@ export function describeJson(value: unknown): { paths: JsonPathShape[]; truncate
   return { paths: [...paths.values()], truncated }
 }
 
-const MULTIPART_NAME_PATTERN = /content-disposition:[^\r\n]*?\bname="([^"\r\n]*)"([^\r\n]*)/gi
+const MAX_MULTIPART_HEADER_LINE = 1024
 
-/** Describe multipart/form-data part names (and whether each part carries a filename). */
+/**
+ * Describe multipart/form-data part names (and whether each part carries a filename).
+ * Linear scan: only `Content-Disposition` lines up to 1 KiB are parsed, by splitting on `;`.
+ */
 export function describeMultipart(text: string): { parts: MultipartPartShape[]; truncated: boolean } {
   const parts: MultipartPartShape[] = []
   let truncated = false
-  for (const match of text.matchAll(MULTIPART_NAME_PATTERN)) {
-    if (parts.length >= MAX_DESCRIBED_ENTRIES) {
-      truncated = true
-      break
+  let lineStart = 0
+  while (lineStart < text.length) {
+    let lineEnd = text.indexOf('\n', lineStart)
+    if (lineEnd === -1) lineEnd = text.length
+    const lineLength = lineEnd - lineStart
+    if (lineLength <= MAX_MULTIPART_HEADER_LINE) {
+      const line = text.slice(lineStart, lineEnd).trim()
+      if (line.toLowerCase().startsWith('content-disposition:')) {
+        let name: string | null = null
+        let hasFilename = false
+        for (const rawParam of line.slice('content-disposition:'.length).split(';')) {
+          const param = rawParam.trim()
+          const lower = param.toLowerCase()
+          if (lower.startsWith('name=')) name = param.slice(5).replace(/^"|"$/g, '')
+          else if (lower.startsWith('filename=') || lower.startsWith('filename*=')) hasFilename = true
+        }
+        if (name !== null) {
+          if (parts.length >= MAX_DESCRIBED_ENTRIES) {
+            truncated = true
+            break
+          }
+          parts.push({ name: redactName(name), hasFilename })
+        }
+      }
     }
-    parts.push({ name: redactName(match[1] ?? ''), hasFilename: /\bfilename\*?=/i.test(match[2] ?? '') })
+    lineStart = lineEnd + 1
   }
   return { parts, truncated }
 }
@@ -279,25 +317,13 @@ export function normalizeContentType(contentType: string | undefined): string | 
 }
 
 /**
- * Describe a request body for logging without values.
- *
- * `body` is either a raw Buffer (from `express.raw`), an already-parsed JSON object
- * (when the app-wide JSON parser handled the request first), or undefined.
+ * Describe a raw request body for logging without values.
  */
-export function describeRequestBody(contentType: string | undefined, body: unknown): BodyShape {
+export function describeRequestBody(contentType: string | undefined, body: Buffer): BodyShape {
   const mediaType = normalizeContentType(contentType) ?? ''
 
-  if (!Buffer.isBuffer(body)) {
-    if (body !== undefined && body !== null && typeof body === 'object') {
-      const serializedLength = JSON.stringify(body).length
-      if (Object.keys(body).length === 0 && !mediaType.includes('json')) return { kind: 'empty', length: 0 }
-      return { kind: 'json', length: serializedLength, ...describeJson(body) }
-    }
-    return { kind: 'empty', length: 0 }
-  }
-
   if (body.length === 0) return { kind: 'empty', length: 0 }
-  const text = body.toString('utf8').replace(/^﻿/, '')
+  const text = body.toString('utf8').replace(/^\uFEFF/, '')
   const length = body.length
 
   if (mediaType.includes('json')) {

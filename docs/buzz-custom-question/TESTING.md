@@ -51,23 +51,23 @@ Keep logs and screenshots free of student data. Use instructor preview or a test
 
 ## Test G: client-side scoring
 
-Buzz shows no manual points box for an unscored custom answer (Test 12). The documented answer format `[score|]data` lets a client-graded question send its own score.
+Buzz shows no manual points box for an unscored custom answer (Test 12). The documented answer format `[score|]data` lets a client-graded question send its own score. In every step, watch the info box's `response` line for a `pointsassigned` value.
 
-1. Set the question to **4 points**, so a fraction and a point count give different results.
-2. Student (preview): type `1|score test`, **Save via CQ.setAnswer**, save and submit. Record the score Buzz shows: 4/4 means a 0–1 fraction, and 1/4 means points.
-3. New attempt: `0.5|half test`. Record the score.
-4. On the submission page, check whether `saved answer` keeps the prefix.
-5. As the teacher on the submission page (Review mode), type `0.75|teacher regrade` and Save. Does it persist? Does the score change?
+1. Set the question to **4 points**, if possible, so a fraction and a point count give different results.
+2. **Probe A**, student (preview): Score prefix **1**, **Save via CQ.setAnswer**, then save and submit. Record the score Buzz shows: 4/4 means a 0–1 fraction, and 1/4 means points.
+3. Probe A, new attempt: Score prefix **0.5**. Record the score.
+4. On the submission page, check that `saved answer` shows the `score prefix` and that `response` has `pointsassigned`.
+5. **Probe B**: as the student, save an unscored answer and submit. As the teacher on the submission page (Review mode), enter **0.75**, click **Save grade**, then reload. Does `saved answer` show `score prefix 0.75`? Does the grade change?
 
 | Step | Answer sent | Score shown | `saved answer` in Review | Notes |
 |---|---|---|---|---|
-| 2 | `1\|score test` | | | |
-| 3 | `0.5\|half test` | | | |
-| 5 | `0.75\|teacher regrade` (teacher, Review) | | | |
+| 2 | probe A, prefix `1` | | | |
+| 3 | probe A, prefix `0.5` | | | |
+| 5 | probe B, *Save grade* `0.75` (teacher, Review) | | | |
 
 ## Payload capacity
 
-The probe's **Generate payload** list produces deterministic ASCII payloads: header `BCQS1;n=<chars>;seed=probe;cs=safe;`, xorshift32 seeded `2463534242`. The info box reports the length and an FNV-1a/32 fingerprint. Compare it with the reference.
+Probe A's **Payload** list produces deterministic ASCII payloads: header `BCQS1;n=<chars>;seed=probe;cs=safe;`, xorshift32 seeded `2463534242`. The info box reports the length and an FNV-1a/32 fingerprint of the data after any score prefix. Compare it with the reference.
 
 | Requested | Chars | Reference fnv32 | Save | Restored fnv32 | Match | Notes |
 |---|---|---|---|---|---|---|

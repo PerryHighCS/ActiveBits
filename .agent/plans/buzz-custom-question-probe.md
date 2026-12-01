@@ -22,7 +22,9 @@ which answers POST with 405.
   before the SPA fallback. Implementation: `server/routes/buzzCustomQuestionProbeRoute.ts`.
 - Response: `200 application/xml; charset=utf-8`, `Cache-Control: no-store`,
   `Access-Control-Allow-Origin: *`, body byte-for-byte from
-  `server/buzz-cq-probes/probe-{a,b}.xml` (copied from codeprinter `main` @ `d34fd7c9`).
+  `server/buzz-cq-probes/probe-{a,b}.xml` (CDATA bodies; A = student-side `score|`
+  prefix and payload sizes, B = grade controls; originally copied from codeprinter
+  `main` @ `d34fd7c9`, rewritten 2026-12-01).
   Same for every method; `OPTIONS` answers 204 preflight. Unknown probe → 404 (not
   logged); missing files → 503 plus a `probe-unavailable` log entry.
 - Invariant: **no request value is logged or stored.** Logs carry method, normalized
@@ -31,9 +33,13 @@ which answers POST with 405.
   nested-XML shape, JSON key paths/types, multipart part names) from
   `server/routes/buzzProbeRequestShape.ts`. Names that look like identifiers are
   replaced (`#digits`, `#id`). Output is capped at 200 entries.
-- Failure behavior: bodies over 4 MB are logged as `body-rejected` and still receive the
-  probe. Malformed `application/json` bodies are rejected with 400 by the app-wide JSON
-  parser before the route runs and are not logged (accepted: legacy Buzz posts XML).
+- Body handling: the route is registered **before** the app-wide body parsers and reads
+  the raw stream itself (`readRequestBody`, 4 MB cap), so every content type, including
+  large or malformed JSON, reaches it, and `req.body` is never used.
+- Failure behavior: bodies over 4 MB are logged as `body-rejected` (`entity.too.large`) and
+  still receive the probe, with `Connection: close`. Aborted/errored streams are logged as
+  `body-rejected` too. Shape description is linear in input size (no regex over long
+  attacker-controlled lines; closing-tag matching bounded by open-element counts).
 - Rate limit: 120 requests/minute per client.
 - Cleanup: remove the route, probe files and this plan's diagnostic section once the
   Buzz request/response contract is recorded and a production custom-question endpoint
@@ -64,6 +70,10 @@ Decision: everything is hosted on ActiveBits (no print.mycode.run).
 - [x] Save/restore works; nested iframe loads
 - [x] 2 MiB save/restore intact; Review mode renders
 - [x] Move PROTOCOL/TESTING docs into `docs/buzz-custom-question/`
+- [x] Rewrite probes: CDATA bodies, no external frame, A = score prefix, B = grade controls
+- [x] Address CodeQL/CodeRabbit findings: stream body reader (no `req.body` type confusion),
+      linear multipart scan, bounded closing-tag matching, probe before JSON parser,
+      large-answer placeholder in probes
 - [ ] Grading: `1|` / `0.5|` prefix with 4-point question; teacher `setAnswer` in Review
 - [ ] Design production endpoint: POST-capable, body discarded unread, CDATA body,
       UI hosted by ActiveBits (inline or nested frame) with `CQ.setAnswer` bridge

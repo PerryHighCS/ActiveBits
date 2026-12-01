@@ -90,7 +90,7 @@ Element and attribute names only. Values were never logged.
 ### 0.6 Grading (open)
 
 - On the submission page, **probe B (answered, no score prefix) showed no points box.** Probe A (no answer) showed `0/1`. Buzz gives no manual-grade box for an unscored custom answer, so the score has to come from the component.
-- The only documented way is the answer prefix `score|` (`[score|]data`, "client-graded", §2.2). Untested so far: the scale (fraction of possible points or points), whether the prefix shows up again in `CQ.getInfo()`, and whether a teacher's `CQ.setAnswer` in Review mode persists. Test procedure: [TESTING.md](TESTING.md#test-g-client-side-scoring).
+- The only documented way is the answer prefix `score|` (`[score|]data`, "client-graded", §2.2). Untested so far: the scale (fraction of possible points or points), whether the prefix shows up again in `CQ.getInfo()`, and whether a teacher's `CQ.setAnswer` in Review mode persists. Test procedure: [TESTING.md](TESTING.md#test-g-client-side-scoring). Probe A sends a student-side score prefix, and probe B has grade controls that rewrite the prefix from Review mode.
 
 ---
 

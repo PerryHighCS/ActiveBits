@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import express, { type Express, type Request, type Response } from 'express'
+import type { IncomingMessage } from 'node:http'
+import type { Express, Request, Response } from 'express'
 import { rateLimit } from 'express-rate-limit'
 import { describeRequestBody, normalizeContentType, redactName, type BodyShape } from './buzzProbeRequestShape.js'
 
@@ -22,7 +23,7 @@ import { describeRequestBody, normalizeContentType, redactName, type BodyShape }
  */
 
 export const BUZZ_CQ_PROBE_ROUTE = '/buzz/cq/:probe'
-export const BUZZ_CQ_PROBE_BODY_LIMIT = '4mb'
+export const BUZZ_CQ_PROBE_BODY_LIMIT_BYTES = 4 * 1024 * 1024
 export const BUZZ_CQ_PROBE_FILES: Readonly<Record<string, string>> = Object.freeze({
   'probe-a': 'probe-a.xml',
   'probe-b': 'probe-b.xml',
@@ -127,8 +128,55 @@ function sendProbe(res: Response, definition: Buffer): void {
   res.end(definition)
 }
 
+export type RawBodyResult =
+  | { ok: true; bytes: Buffer }
+  | { ok: false; reason: 'entity.too.large' | 'request.aborted' | 'stream.error' }
+
 /**
- * Register `ALL /buzz/cq/:probe`. Must be registered before the SPA static fallback.
+ * Read a request body straight from the stream, up to `limitBytes`.
+ *
+ * The probe reads the stream itself instead of using `req.body`, so it sees every content
+ * type (JSON included) regardless of app-wide parsers, and never handles a value whose
+ * type a client could change. Resolves exactly once; never rejects.
+ */
+export function readRequestBody(req: IncomingMessage, limitBytes: number): Promise<RawBodyResult> {
+  return new Promise((resolve) => {
+    // A body already consumed by another reader would never emit 'end' again.
+    if (req.readableEnded) {
+      resolve({ ok: true, bytes: Buffer.alloc(0) })
+      return
+    }
+    const chunks: Buffer[] = []
+    let received = 0
+    let settled = false
+    const finish = (result: RawBodyResult): void => {
+      if (settled) return
+      settled = true
+      req.off('data', onData)
+      resolve(result)
+    }
+    const onData = (chunk: Buffer): void => {
+      received += chunk.length
+      if (received > limitBytes) {
+        chunks.length = 0
+        finish({ ok: false, reason: 'entity.too.large' })
+        req.resume()
+        return
+      }
+      chunks.push(chunk)
+    }
+    req.on('data', onData)
+    req.once('end', () => finish({ ok: true, bytes: Buffer.concat(chunks) }))
+    req.once('error', () => finish({ ok: false, reason: 'stream.error' }))
+    req.once('close', () => {
+      if (!req.complete) finish({ ok: false, reason: 'request.aborted' })
+    })
+  })
+}
+
+/**
+ * Register `ALL /buzz/cq/:probe`. Register it before app-wide body parsers (so it reads
+ * every body itself) and before the SPA static fallback.
  */
 export function registerBuzzCustomQuestionProbeRoutes({
   app,
@@ -147,7 +195,6 @@ export function registerBuzzCustomQuestionProbeRoutes({
     })
   }
 
-  const rawBodyParser = express.raw({ type: () => true, limit: BUZZ_CQ_PROBE_BODY_LIMIT })
   const limiter = rateLimit({
     windowMs: 60 * 1000,
     limit: rateLimitPerMinute,
@@ -177,22 +224,20 @@ export function registerBuzzCustomQuestionProbeRoutes({
       return
     }
 
-    rawBodyParser(req, res, (parseError?: unknown) => {
-      if (parseError !== undefined && parseError !== null) {
-        const errorType = typeof parseError === 'object' && 'type' in parseError
-          ? String((parseError as { type: unknown }).type)
-          : 'unknown'
+    void readRequestBody(req, BUZZ_CQ_PROBE_BODY_LIMIT_BYTES).then((result) => {
+      if (!result.ok) {
         // Still answer with the probe: discovery cares more about the response than the body.
-        logger({ component: 'buzz-cq-probe', event: 'body-rejected', ...meta, reason: errorType, status: 200 })
-        sendProbe(res, definition)
+        logger({ component: 'buzz-cq-probe', event: 'body-rejected', ...meta, reason: result.reason, status: 200 })
+        if (result.reason === 'entity.too.large') res.set('Connection', 'close')
+        if (!res.headersSent && !res.destroyed) sendProbe(res, definition)
         return
       }
 
       let body: BodyShape
       try {
-        body = describeRequestBody(req.headers['content-type'], req.body)
+        body = describeRequestBody(req.headers['content-type'], result.bytes)
       } catch (describeError) {
-        body = { kind: 'text', length: Buffer.isBuffer(req.body) ? req.body.length : 0 }
+        body = { kind: 'text', length: result.bytes.length }
         logger({
           component: 'buzz-cq-probe',
           event: 'body-rejected',

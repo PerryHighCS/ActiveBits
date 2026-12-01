@@ -6,6 +6,7 @@ import {
   describeMultipart,
   describeRequestBody,
   describeXml,
+  MAX_DESCRIBED_DEPTH,
   MAX_DESCRIBED_ENTRIES,
   normalizeContentType,
   redactName,
@@ -126,15 +127,45 @@ void test('describeMultipart reports part names and filename presence', () => {
   assert.ok(!JSON.stringify(shape).includes(SECRET))
 })
 
+void test('describeXml stays fast on runs of unmatched closing tags', () => {
+  const body = '<a>'.repeat(400_000) + '</b>'.repeat(400_000)
+  const started = performance.now()
+  const shape = describeXml(body)
+  const elapsedMs = performance.now() - started
+  // Paths deeper than MAX_DESCRIBED_DEPTH collapse onto one path.
+  assert.equal(shape.elements.length, MAX_DESCRIBED_DEPTH)
+  assert.ok(elapsedMs < 3000, `describeXml took ${Math.round(elapsedMs)} ms`)
+})
+
+void test('describeXml closes the right element after unmatched and nested closing tags', () => {
+  const shape = describeXml('<r><a><b></x></a><c/><a></a></r><s/>')
+  assert.deepEqual(shape.elements.map((e) => [e.path, e.count]), [
+    ['r', 1], ['r/a', 2], ['r/a/b', 1], ['r/c', 1], ['s', 1],
+  ])
+})
+
+void test('describeMultipart stays fast on one long line of repeated header names', () => {
+  const body = 'content-disposition:'.repeat(200_000)
+  const started = performance.now()
+  const shape = describeMultipart(body)
+  const elapsedMs = performance.now() - started
+  assert.deepEqual(shape.parts, [])
+  assert.ok(elapsedMs < 1000, `describeMultipart took ${Math.round(elapsedMs)} ms`)
+})
+
+void test('describeMultipart ignores filename= when reading name=', () => {
+  const shape = describeMultipart('Content-Disposition: form-data; filename="a.png"; name="img"\r\n')
+  assert.deepEqual(shape.parts, [{ name: 'img', hasFilename: true }])
+})
+
 void test('describeRequestBody classification matrix', () => {
   const buf = (s: string) => Buffer.from(s, 'utf8')
-  const cases: Array<[string | undefined, unknown, string]> = [
-    [undefined, undefined, 'empty'],
+  const cases: Array<[string | undefined, Buffer, string]> = [
+    [undefined, buf(''), 'empty'],
     ['text/xml', buf(''), 'empty'],
-    [undefined, {}, 'empty'],
-    ['application/json', {}, 'json'],
-    ['application/json', { a: 1 }, 'json'],
+    ['application/json', buf('{}'), 'json'],
     ['application/json', buf('{"a":1}'), 'json'],
+    ['application/json', buf('[1,2]'), 'json'],
     ['application/json', buf('{not json'), 'json-unparseable'],
     ['text/xml; charset=utf-8', buf('<a/>'), 'xml'],
     ['application/octet-stream', buf('﻿  <a/>'), 'xml'],
