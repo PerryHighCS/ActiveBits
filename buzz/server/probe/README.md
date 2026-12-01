@@ -1,7 +1,7 @@
 # Buzz custom-question probe definitions
 
-Served by `ALL /buzz/cq/:probe` (`server/routes/buzzCustomQuestionProbeRoute.ts`), with or
-without a `.xml` suffix. Protocol and test docs: `docs/buzz-custom-question/`.
+Served by `ALL /buzz/cq/:probe` (`buzz/server/probe/probeRoute.ts`), with or
+without a `.xml` suffix. Protocol and test docs: `buzz/docs/`.
 
 | Probe | Tests |
 |---|---|

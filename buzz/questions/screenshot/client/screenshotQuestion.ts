@@ -1,12 +1,12 @@
 /**
  * Buzz screenshot-response custom question (browser script).
  *
- * Inlined into the `<custom>` definition body by `server/routes/buzzCustomQuestionRoutes.ts`
+ * Inlined into the `<custom>` definition body by `buzz/questions/screenshot/index.ts`
  * after Node's `stripTypeScriptTypes`, so it must stay erasable-only TypeScript with no
  * imports or exports. Buzz replaces `$QUESTIONID$` with the per-question div id and runs
  * this inside a `sandbox="allow-scripts"` srcdoc frame that provides `window.CQ`.
  *
- * Answer format (see docs/buzz-custom-question/README.md and
+ * Answer format (see buzz/README.md and
  * .agent/knowledge/data-contracts.md):
  *   `[<points>|]ABSHOT1:{"v":1,"images":[{"src":"data:image/...;base64,...","width":W,"height":H}]}`
  * Students never write a score prefix. Teachers (definition served with

@@ -10,7 +10,7 @@ that Buzz's front end renders in a `sandbox="allow-scripts"` srcdoc iframe. The 
 is a screenshot-response component for the AP CSP Personalized Project Reference whose
 answer is saved through `CQ.setAnswer`, so Buzz owns storage, review and grading.
 
-Protocol docs moved from PerryHighCS/codeprinter to `docs/buzz-custom-question/`
+Protocol docs moved from PerryHighCS/codeprinter to `buzz/docs/`
 (2026-12-01). Key facts: the browser never fetches the
 custom URL; `getattempt` returned no `custom` object when the URL pointed at GitHub Pages,
 which answers POST with 405.
@@ -19,10 +19,10 @@ which answers POST with 405.
 
 - Owner: Buzz CQ protocol discovery (this plan).
 - Route: `ALL /buzz/cq/:probe` (`probe-a`, `probe-b`, optionally with a `.xml` suffix), registered in `server/server.ts`
-  before the SPA fallback. Implementation: `server/routes/buzzCustomQuestionProbeRoute.ts`.
+  before the SPA fallback. Implementation: `buzz/server/probe/probeRoute.ts`.
 - Response: `200 application/xml; charset=utf-8`, `Cache-Control: no-store`,
   `Access-Control-Allow-Origin: *`, body byte-for-byte from
-  `server/buzz-cq-probes/probe-{a,b}.xml` (CDATA bodies; A = student-side `score|`
+  `buzz/server/probe/probe-{a,b}.xml` (CDATA bodies; A = student-side `score|`
   prefix and payload sizes, B = grade controls; originally copied from codeprinter
   `main` @ `d34fd7c9`, rewritten 2026-12-01).
   Same for every method; `OPTIONS` answers 204 preflight. Unknown probe → 404 (not
@@ -31,7 +31,7 @@ which answers POST with 405.
   media type, declared length, header names, query-parameter names, and the body *shape*
   (XML element paths/attribute names/text lengths, form field names/value lengths with
   nested-XML shape, JSON key paths/types, multipart part names) from
-  `server/routes/buzzProbeRequestShape.ts`. Names that look like identifiers are
+  `buzz/server/probe/requestShape.ts`. Names that look like identifiers are
   replaced (`#digits`, `#id`). Output is capped at 200 entries.
 - Body handling: the route is registered **before** the app-wide body parsers and reads
   the raw stream itself (`readRequestBody`, 4 MB cap), so every content type, including
@@ -47,8 +47,8 @@ which answers POST with 405.
 
 ## Findings
 
-Recorded in [docs/buzz-custom-question/PROTOCOL.md §0](../../docs/buzz-custom-question/PROTOCOL.md)
-(authoritative), with results in [TESTING.md](../../docs/buzz-custom-question/TESTING.md).
+Recorded in [buzz/docs/PROTOCOL.md §0](../../buzz/docs/PROTOCOL.md)
+(authoritative), with results in [TESTING.md](../../buzz/docs/TESTING.md).
 Summary: Buzz's server POSTs `text/xml` `<info>` (including the saved answer) to the
 custom URL; `<body>` must be CDATA; `CQ` save/restore works up to at least 2 MiB; there
 is no manual points box for an unscored answer, so `score|` client grading is next.
@@ -57,7 +57,7 @@ Decision: everything is hosted on ActiveBits (no print.mycode.run).
 ## Checklist
 
 - [x] Branch `feat-buzz-cq-probe`
-- [x] Copy `probe-a.xml` / `probe-b.xml` byte-for-byte into `server/buzz-cq-probes/`
+- [x] Copy `probe-a.xml` / `probe-b.xml` byte-for-byte into `buzz/server/probe/`
 - [x] Redacted request-shape describer + decision-table tests
 - [x] `ALL /buzz/cq/:probe` route + HTTP tests (GET/POST bytes, redaction, oversize,
       OPTIONS, 503, 429)
@@ -69,7 +69,7 @@ Decision: everything is hosted on ActiveBits (no print.mycode.run).
 - [x] Request format recorded (POST text/xml `<info>`; see Findings)
 - [x] Save/restore works; nested iframe loads
 - [x] 2 MiB save/restore intact; Review mode renders
-- [x] Move PROTOCOL/TESTING docs into `docs/buzz-custom-question/`
+- [x] Move PROTOCOL/TESTING docs into `buzz/docs/`
 - [x] Rewrite probes: CDATA bodies, no external frame, A = score prefix, B = grade controls
 - [x] Address CodeQL/CodeRabbit findings: stream body reader (no `req.body` type confusion),
       linear multipart scan, bounded closing-tag matching, probe before JSON parser,

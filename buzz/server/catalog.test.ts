@@ -1,0 +1,66 @@
+import test, { type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import express from 'express'
+import { BUZZ_QUESTION_TYPES } from '../questions/index.ts'
+import { escapeHtml, formatBuzzQuestionSpec, registerCatalogRoute, renderCatalogPage, requestOrigin } from './catalog.ts'
+import { listenForTest } from './testSupport.ts'
+
+void test('formatBuzzQuestionSpec numbers one Type C block per prompt', () => {
+  assert.equal(
+    formatBuzzQuestionSpec('https://example.org/buzz/cq/screenshot', ['First  prompt\nwrapped', 'Second']),
+    'Type: C\nCustom: https://example.org/buzz/cq/screenshot\n1) First prompt wrapped\n\n'
+      + 'Type: C\nCustom: https://example.org/buzz/cq/screenshot\n2) Second',
+  )
+})
+
+void test('requestOrigin decision table', () => {
+  const cases: Array<[string, string | undefined, string]> = [
+    ['https', 'activebits.example.org', 'https://activebits.example.org'],
+    ['http', 'localhost:3000', 'http://localhost:3000'],
+    ['https', 'evil.example"><script>', 'https://localhost'],
+    ['gopher', 'host.example', 'http://host.example'],
+    ['https', undefined, 'https://localhost'],
+  ]
+  for (const [protocol, host, expected] of cases) {
+    assert.equal(requestOrigin({ protocol, get: (() => host) as never }), expected, `${protocol} ${host}`)
+  }
+})
+
+void test('escapeHtml escapes markup characters', () => {
+  assert.equal(escapeHtml(`<a href="x">'&'</a>`), '&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;')
+})
+
+void test('catalog page lists every registered type with accessible copy buttons and escaped text', () => {
+  const html = renderCatalogPage('https://ab.example', [
+    ...BUZZ_QUESTION_TYPES,
+    { id: 'x', title: '<b>T</b>', description: 'd', presets: [{ label: 'L', questions: ['<script>alert(1)</script>'] }], build: () => ({ student: Buffer.alloc(0), teacher: Buffer.alloc(0) }) },
+  ])
+  assert.match(html, /<html lang="en">/)
+  assert.match(html, /Custom: https:\/\/ab\.example\/buzz\/cq\/screenshot\n1\) Capture and paste/)
+  assert.match(html, /aria-label="Copy Buzz question text for Screenshot response: AP CSP Personalized Project Reference \(4 questions\)"/)
+  assert.match(html, /4\) List \(ii\)/)
+  assert.ok(!html.includes('<script>alert(1)</script>'))
+  assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'))
+  assert.ok(!html.includes('<b>T</b>'))
+  for (const match of html.matchAll(/data-copy-target="([^"]+)" data-copy-status="([^"]+)"/g)) {
+    assert.ok(html.includes(`id="${match[1]}"`), `copy target ${match[1]}`)
+    assert.ok(html.includes(`id="${match[2]}"`), `copy status ${match[2]}`)
+  }
+})
+
+void test('GET /buzz serves the catalog using the request host', async (t: TestContext) => {
+  const app = express()
+  registerCatalogRoute(app, BUZZ_QUESTION_TYPES)
+  const server = http.createServer(app)
+  if (!(await listenForTest(t, server, '127.0.0.1'))) return
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())))
+  const address = server.address()
+  assert.ok(address !== null && typeof address === 'object')
+  for (const path of ['/buzz', '/buzz/']) {
+    const response: Response = await fetch(`http://127.0.0.1:${address.port}${path}`)
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8')
+    assert.match(await response.text(), new RegExp(`Custom: http://127\\.0\\.0\\.1:${address.port}/buzz/cq/screenshot`))
+  }
+})

@@ -1178,7 +1178,7 @@ Owner: `atomicUpdate` / `mutateSession` in `activities/commissioned-ideas/server
 
 ## Buzz screenshot custom question (2026-12-01)
 
-Owner: `server/buzz-cq/screenshot/screenshotQuestion.ts` (browser) and `server/routes/buzzCustomQuestionRoutes.ts` (endpoint). Protocol background: `docs/buzz-custom-question/PROTOCOL.md` §0.
+Owner: `buzz/questions/screenshot/client/screenshotQuestion.ts` (browser) and `buzz/server/questionRoutes.ts` + `buzz/server/viewer.ts` (endpoint). Protocol background: `buzz/docs/PROTOCOL.md` §0.
 
 - **Endpoint:** `ALL /buzz/cq/screenshot` (`.xml` suffix accepted). Buzz's server POSTs `text/xml` `<info id mode isteacher>…</info>` on every render. The response is `200 application/xml`: `<custom><display>Active,Review,Print,ShowBody</display><body><![CDATA[…]]></body></custom>`. The body must be one CDATA section and must not contain `]]>` (`buildCustomDefinition` throws).
 - **Viewer role:** `parseBuzzViewer` reads only the opening `<info …>` tag (at most 8 KiB). `isteacher` matching `true|1|yes` (case-insensitive) gets the teacher definition (`data-grading="teacher"` plus the grade panel). Anything else, including a missing tag, gets the student definition. The rest of the body (which holds the saved answer) is discarded unread.

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Buzz custom question probe A: student-side score prefix. Body must be a single CDATA section (see docs/buzz-custom-question/PROTOCOL.md §0.3). -->
+<!-- Buzz custom question probe A: student-side score prefix. Body must be a single CDATA section (see buzz/docs/PROTOCOL.md §0.3). -->
 <custom version="probe-a" display="Active,Review,Print,ShowBody">
 <display>Active,Review,Print,ShowBody</display>
 <body><![CDATA[

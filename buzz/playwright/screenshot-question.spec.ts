@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 
 /**
  * Real-browser coverage for the Buzz screenshot custom question
- * (server/buzz-cq/screenshot, docs/buzz-custom-question/README.md).
+ * (buzz/questions/screenshot, buzz/README.md).
  *
  * The page imitates Buzz's renderer (PROTOCOL §0a): the definition body runs inside a
  * `sandbox="allow-scripts"` srcdoc frame with an opaque origin, `$QUESTIONID$` replaced,

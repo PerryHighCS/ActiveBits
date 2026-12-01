@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import type { IncomingMessage } from 'node:http'
 import type { Express, Request, Response } from 'express'
 import { rateLimit } from 'express-rate-limit'
-import { describeRequestBody, normalizeContentType, redactName, type BodyShape } from './buzzProbeRequestShape.js'
+import { describeRequestBody, normalizeContentType, redactName, type BodyShape } from './requestShape.ts'
 
 /**
  * Agilix Buzz custom-question (Type C) protocol-discovery probe.
@@ -39,7 +39,7 @@ export type BuzzCqProbeLogger = (entry: BuzzCqProbeLogEntry) => void
 
 export interface RegisterBuzzCustomQuestionProbeRoutesOptions {
   app: Express
-  /** Directory holding the probe XML files; defaults to `server/buzz-cq-probes`. */
+  /** Directory holding the probe XML files; defaults to this module's directory. */
   probeDir?: string
   logger?: BuzzCqProbeLogger
   /** Requests per minute per client before 429; defaults to 120. */
@@ -54,26 +54,8 @@ const defaultLogger: BuzzCqProbeLogger = (entry) => {
   }
 }
 
-/**
- * Resolve the probe directory from either the source tree (`server/routes`) or the
- * compiled tree (`server/dist/routes`). Both resolve to `server/buzz-cq-probes`.
- */
-export function resolveDefaultProbeDir(moduleUrl: string = import.meta.url): string {
-  const moduleDir = path.dirname(fileURLToPath(moduleUrl))
-  const candidates = [
-    path.resolve(moduleDir, '..', 'buzz-cq-probes'),
-    path.resolve(moduleDir, '..', '..', 'buzz-cq-probes'),
-  ]
-  for (const candidate of candidates) {
-    try {
-      readFileSync(path.join(candidate, BUZZ_CQ_PROBE_FILES['probe-a'] ?? ''))
-      return candidate
-    } catch {
-      // try the next candidate
-    }
-  }
-  return candidates[0] as string
-}
+/** The probe XML files live next to this module. */
+export const DEFAULT_PROBE_DIR = path.dirname(fileURLToPath(import.meta.url))
 
 /** Load each probe definition as raw bytes so it is served byte-for-byte. */
 export function loadProbeDefinitions(probeDir: string): Map<string, Buffer> {
@@ -180,7 +162,7 @@ export function readRequestBody(req: IncomingMessage, limitBytes: number): Promi
  */
 export function registerBuzzCustomQuestionProbeRoutes({
   app,
-  probeDir = resolveDefaultProbeDir(),
+  probeDir = DEFAULT_PROBE_DIR,
   logger = defaultLogger,
   rateLimitPerMinute = 120,
 }: RegisterBuzzCustomQuestionProbeRoutesOptions): void {

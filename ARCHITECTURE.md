@@ -15,7 +15,8 @@ ActiveBits/
 │   │   └── server/                  # API/WebSocket routes and data
 │   ├── syncdeck/
 │   │   ├── dev-presentations/       # Optional dev-only sample decks, served locally only
-│   │   ├── client/
+│   │   ├── buzz/                            # Agilix Buzz custom questions (own workspace, see buzz/README.md)
+├── client/
 │   │   └── server/
 │   ├── resonance/
 │   │   ├── activity.config.ts
@@ -484,6 +485,26 @@ establish an httpOnly SyncDeck recovery cookie before redirecting to the manager
 - **Persistence**: Use localStorage with session-specific keys
 - **Instructions**: Provide clear, self-explanatory UI since no teacher is present
 - **Server Routes**: Optional if activity is fully client-side
+
+## Agilix Buzz Integration
+
+`buzz/` is a separate workspace (`activebits-buzz`) that serves Agilix Buzz Type C custom
+assessment questions. Buzz, not ActiveBits, stores the answers. Details:
+[buzz/README.md](buzz/README.md), protocol in [buzz/docs/PROTOCOL.md](buzz/docs/PROTOCOL.md).
+
+- **Loading:** `server/integrations/buzzIntegration.ts` is the server's only dependency.
+  At startup, before the app-wide body parsers, it dynamically imports
+  `buzz/server/index.ts` and calls `registerBuzzRoutes({ app })`. Buzz code uses `.ts`
+  import specifiers and erasable TypeScript, so Node runs it natively from both
+  `server.ts` (tsx) and `server/dist/server.js`. A missing or broken module is logged
+  (`buzz-integration`) and never stops the server.
+- **Request flow:** Buzz's server POSTs `text/xml` `<info id mode isteacher>…</info>`,
+  including the student's saved answer, to `/buzz/cq/<id>` on every render. The route
+  reads only the opening `<info>` tag (≤ 8 KiB), discards the rest unread, and returns
+  a `<custom>` definition whose CDATA body runs in Buzz's `sandbox="allow-scripts"`
+  frame. The answer is saved through Buzz's `CQ.setAnswer`.
+- **Registry:** question types are listed in `buzz/questions/index.ts`. Each gets an
+  endpoint and a card on `GET /buzz`, which offers click-to-copy question text.
 
 ## Session Management
 

@@ -4,18 +4,17 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
 import express from 'express'
 import {
   registerBuzzCustomQuestionProbeRoutes,
-  resolveDefaultProbeDir,
+  DEFAULT_PROBE_DIR,
   type BuzzCqProbeLogEntry,
-} from './buzzCustomQuestionProbeRoute.js'
-import { describeXml } from './buzzProbeRequestShape.js'
-import { listenForTest } from '../testPortBinding.js'
+} from './probeRoute.ts'
+import { describeXml } from './requestShape.ts'
+import { listenForTest } from '../testSupport.ts'
 
 const SECRET = 'SECRET-STUDENT-VALUE'
-const probeDir = resolveDefaultProbeDir()
+const probeDir = DEFAULT_PROBE_DIR
 const probeA = readFileSync(path.join(probeDir, 'probe-a.xml'))
 const probeB = readFileSync(path.join(probeDir, 'probe-b.xml'))
 
@@ -36,14 +35,6 @@ async function startApp(
   assert.ok(address !== null && typeof address === 'object')
   return { baseUrl: `http://127.0.0.1:${address.port}`, logs }
 }
-
-void test('resolveDefaultProbeDir finds probes from source and compiled module locations', () => {
-  const serverDir = path.dirname(probeDir)
-  const fromSource = resolveDefaultProbeDir(pathToFileURL(path.join(serverDir, 'routes', 'x.js')).href)
-  const fromDist = resolveDefaultProbeDir(pathToFileURL(path.join(serverDir, 'dist', 'routes', 'x.js')).href)
-  assert.equal(fromSource, probeDir)
-  assert.equal(fromDist, probeDir)
-})
 
 void test('probe XML files are <custom> definitions whose body is a single CDATA section', () => {
   for (const [name, xml] of [['probe-a', probeA], ['probe-b', probeB]] as const) {

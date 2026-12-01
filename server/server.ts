@@ -13,8 +13,7 @@ import { setupPersistentSessionWs } from './core/persistentSessionWs.js'
 import { registerActivityRoutes, initializeActivityRegistry } from './activities/activityRegistry.js'
 import { registerStatusRoute } from './routes/statusRoute.js'
 import { registerPersistentSessionRoutes } from './routes/persistentSessionRoutes.js'
-import { registerBuzzCustomQuestionProbeRoutes } from './routes/buzzCustomQuestionProbeRoute.js'
-import { registerBuzzCustomQuestionRoutes } from './routes/buzzCustomQuestionRoutes.js'
+import { registerBuzzIntegration } from './integrations/buzzIntegration.js'
 import { isMobCodeJsonRoute, MOB_CODE_JSON_BODY_LIMIT } from './core/jsonBodyParsing.js'
 
 const __filename = fileURLToPath(import.meta.url)
@@ -31,12 +30,9 @@ const app = express()
 if (env === 'production') {
   app.set('trust proxy', 1)
 }
-// Buzz custom questions (docs/buzz-custom-question/). Registered before the body parsers:
-// these routes read (or discard) request bodies from the stream themselves. The screenshot
-// question must come before the probe's `/buzz/cq/:probe` pattern.
-registerBuzzCustomQuestionRoutes({ app })
-// Temporary Buzz custom-question protocol probe; see .agent/plans/buzz-custom-question-probe.md.
-registerBuzzCustomQuestionProbeRoutes({ app })
+// Agilix Buzz custom questions (buzz/ workspace). Registered before the body parsers:
+// these routes read (or discard) request bodies from the stream themselves.
+await registerBuzzIntegration(app)
 
 const defaultJsonParser = express.json()
 const mobCodeJsonParser = express.json({ limit: MOB_CODE_JSON_BODY_LIMIT })

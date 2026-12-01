@@ -527,24 +527,24 @@ Track security-relevant boundaries, risks, and mitigation decisions.
 ## Buzz custom-question probe logging
 
 - Date: 2026-12-01
-- Area: `ALL /buzz/cq/:probe` (`server/routes/buzzCustomQuestionProbeRoute.ts`, `server/routes/buzzProbeRequestShape.ts`)
+- Area: `ALL /buzz/cq/:probe` (`buzz/server/probe/probeRoute.ts`, `buzz/server/probe/requestShape.ts`)
 - Threat or risk: Agilix Buzz's server may POST student and attempt data (names, IDs, answers) to a custom-question URL. Logging raw requests would put student data in hosting logs.
 - Control or mitigation: The route is stateless. It logs only names and lengths: header names, query-parameter names, XML element paths and attribute names, form field names, JSON key paths, multipart part names. Values are never logged, and identifier-like names become `#digits` or `#id`. Output is capped at 200 entries, bodies at 4 MB, and requests at 120/min per client. Responses are static public XML.
 - Residual risk: Element and key *names* are logged, and a payload that encodes data in names could leak a fragment (mitigated by identifier redaction and character masking). Header and query names are visible.
-- Validation (test/review/path): `server/routes/buzzCustomQuestionProbeRoute.test.ts` asserts that a sentinel value placed in headers, query, XML, form, nested XML, JSON and text bodies never appears in logs.
+- Validation (test/review/path): `buzz/server/probe/probeRoute.test.ts` asserts that a sentinel value placed in headers, query, XML, form, nested XML, JSON and text bodies never appears in logs.
 - Follow-up action: Remove the probe once the protocol is recorded (`.agent/plans/buzz-custom-question-probe.md`).
 - Owner: Buzz CQ protocol discovery
 
 ## Buzz screenshot question: roles, answers and client-side scores
 
 - Date: 2026-12-01
-- Area: `ALL /buzz/cq/screenshot` (`server/routes/buzzCustomQuestionRoutes.ts`), `server/buzz-cq/screenshot/`
+- Area: `ALL /buzz/cq/screenshot` (`buzz/server/questionRoutes.ts`, `buzz/server/viewer.ts`), `buzz/questions/screenshot/`
 - Threat or risk: (1) Buzz POSTs each student's saved answer (up to several MB of screenshots) to this endpoint on every render. (2) Grades come from a client-written `points|` prefix. (3) Saved answers are rendered back into teacher and student frames.
 - Control or mitigation:
   - (1) Only the opening `<info>` tag (≤ 8 KiB) is read, the remainder is discarded unread via `req.resume()`, and logs carry only method, role and mode name.
   - (2) Grade controls are served only when Buzz's own request says `isteacher="true"`.
   - (3) Images are rendered only from `data:image/(png|jpeg|webp|gif);base64` URLs through `img.src` (no SVG, no HTML injection; all text uses `textContent`). The frame is Buzz's `sandbox="allow-scripts"` opaque-origin srcdoc.
 - Residual risk: Buzz custom-question scores are client-controlled by design. A student with DevTools can call `CQ.setAnswer` with any `points|` prefix. Teachers should review grades; signing grades server-side is possible future hardening, because the endpoint sees the answer on each render.
-- Validation (test/review/path): `server/routes/buzzCustomQuestionRoutes.test.ts` (role decision table, answer never logged), `server/buzz-cq/screenshot/screenshotQuestion.test.ts` (answer parsing, data-URL validation, grading), `playwright/buzz-screenshot-question.spec.ts` (real sandboxed frame).
+- Validation (test/review/path): `buzz/server/questionRoutes.test.ts` (role decision table, answer never logged), `buzz/questions/screenshot/client/screenshotQuestion.test.ts` (answer parsing, data-URL validation, grading), `buzz/playwright/screenshot-question.spec.ts` (real sandboxed frame).
 - Follow-up action: Verify in live Buzz that a Review-mode teacher save persists. Decide whether grade signing is needed.
 - Owner: Buzz custom questions

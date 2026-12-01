@@ -10,7 +10,7 @@ import {
   MAX_DESCRIBED_ENTRIES,
   normalizeContentType,
   redactName,
-} from './buzzProbeRequestShape.js'
+} from './requestShape.ts'
 
 const SECRET = 'SECRET-STUDENT-VALUE'
 

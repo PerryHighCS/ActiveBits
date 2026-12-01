@@ -1,17 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
-import {
-  buildScreenshotQuestionDefinitions,
-  resolveDefaultSourceDir,
-} from '../../routes/buzzCustomQuestionRoutes.js'
+import { buildScreenshotDefinitions } from '../index.ts'
 
 /**
  * Runs the screenshot question's inlined body in jsdom with a stub `window.CQ`, the way
  * Buzz's srcdoc frame does. Real image encoding (canvas) is covered by stubs here.
  */
 
-const definitions = buildScreenshotQuestionDefinitions(resolveDefaultSourceDir())
+const definitions = buildScreenshotDefinitions()
 const PNG_1PX = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
 
 function bodyOf(definition: Buffer): string {

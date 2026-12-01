@@ -1,0 +1,34 @@
+{
+  "name": "activebits-buzz",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Agilix Buzz custom questions (Type C) served by ActiveBits.",
+  "exports": {
+    "./server": "./server/index.ts"
+  },
+  "scripts": {
+    "test": "sh -c 'set -e; files=$(find . -path ./node_modules -prune -o -name \"*.test.ts\" -print); if [ -z \"$files\" ]; then echo \"No buzz tests found\"; exit 0; fi; node --test $files'",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.client.json && tsc --noEmit -p tsconfig.client-test.json"
+  },
+  "engines": {
+    "node": ">=26.13.1 <27"
+  },
+  "dependencies": {
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.4"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/express": "^5.0.6",
+    "@types/jsdom": "^28.0.3",
+    "@types/node": "^26.6.6",
+    "@typescript-eslint/eslint-plugin": "^8.73.0",
+    "@typescript-eslint/parser": "^8.73.0",
+    "eslint": "^10.15.0",
+    "globals": "^17.14.0",
+    "jsdom": "^29.1.1",
+    "typescript": "^6.0.3"
+  }
+}

@@ -2,7 +2,7 @@
 
 Record every run. Leave a cell blank until you have actually tested it.
 
-Moved here from PerryHighCS/codeprinter `public/buzz/sandbox/TESTING.md` on 2026-12-01 and rewritten around the ActiveBits probe endpoint (see [README.md](README.md)). The original matrix targeted codeprinter's `index.html` sandbox page, which is not used any more. Findings go into [PROTOCOL.md §0](PROTOCOL.md#0-verified-end-to-end-in-live-buzz-2026-12-01--authoritative).
+Moved here from PerryHighCS/codeprinter `public/buzz/sandbox/TESTING.md` on 2026-12-01 and rewritten around the ActiveBits probe endpoint (see [README.md](../README.md)). The original matrix targeted codeprinter's `index.html` sandbox page, which is not used any more. Findings go into [PROTOCOL.md §0](PROTOCOL.md#0-verified-end-to-end-in-live-buzz-2026-12-01--authoritative).
 
 **Result codes:** `PASS`, `FAIL`, `PARTIAL`, `N/P` (not possible yet; say why), `—` (not run)
 **Evidence:** `OBS` (seen directly in Buzz), `LOG` (ActiveBits `buzz-cq-probe` log line), `INF` (inferred; say from what)
