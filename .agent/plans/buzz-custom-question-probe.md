@@ -18,7 +18,7 @@ which answers POST with 405.
 ## Contract (temporary diagnostic)
 
 - Owner: Buzz CQ protocol discovery (this plan).
-- Route: `ALL /buzz/cq/:probe` (`probe-a`, `probe-b`), registered in `server/server.ts`
+- Route: `ALL /buzz/cq/:probe` (`probe-a`, `probe-b`, optionally with a `.xml` suffix), registered in `server/server.ts`
   before the SPA fallback. Implementation: `server/routes/buzzCustomQuestionProbeRoute.ts`.
 - Response: `200 application/xml; charset=utf-8`, `Cache-Control: no-store`,
   `Access-Control-Allow-Origin: *`, body byte-for-byte from

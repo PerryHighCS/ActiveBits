@@ -70,6 +70,17 @@ void test('GET and POST return the probe definition byte-for-byte as application
   }
 })
 
+void test('probe URLs with an .xml suffix serve the same definition', async (t) => {
+  const app = await startApp(t)
+  if (!app) return
+  for (const [suffixed, expected] of [['probe-a.xml', probeA], ['probe-b.XML', probeB]] as const) {
+    const response = await fetch(`${app.baseUrl}/buzz/cq/${suffixed}`, { method: 'POST', body: '<r/>' })
+    assert.equal(response.status, 200, suffixed)
+    assert.ok(Buffer.from(await response.arrayBuffer()).equals(expected), suffixed)
+  }
+  assert.deepEqual(app.logs.map((entry) => entry.probe), ['probe-a', 'probe-b'])
+})
+
 void test('unknown probe names return 404 and are not logged', async (t) => {
   const app = await startApp(t)
   if (!app) return

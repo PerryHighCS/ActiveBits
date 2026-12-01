@@ -156,7 +156,8 @@ export function registerBuzzCustomQuestionProbeRoutes({
   })
 
   app.all<{ probe: string }>(BUZZ_CQ_PROBE_ROUTE, limiter, (req, res) => {
-    const probe = req.params.probe
+    // Accept both `/buzz/cq/probe-a` and `/buzz/cq/probe-a.xml`.
+    const probe = req.params.probe.replace(/\.xml$/i, '')
     const definition = definitions?.get(probe)
     if (!definition) {
       res.status(definitions ? 404 : 503).type('text/plain').send(definitions ? 'Unknown probe' : 'Probe unavailable')
