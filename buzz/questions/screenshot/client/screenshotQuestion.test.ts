@@ -226,24 +226,52 @@ void test('lightbox hides previous/next for a single screenshot', () => {
   assert.equal(run.el('lightbox-next')?.hidden, true)
 })
 
-void test('pasting or dropping images does nothing: the file picker is the only way to add', async () => {
+const fileDrag = (win: JSDOM['window'], type: string, files: File[]): Event => {
+  const event = new win.Event(type, { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'dataTransfer', { value: { types: ['Files'], files, dropEffect: 'none' } })
+  return event
+}
+
+void test('pasting does nothing, but dropping files anywhere on the question adds them', async () => {
   const run = runQuestion({})
-  const win = run.window as unknown as Record<string, unknown>
+  const win = run.window as unknown as Record<string, unknown> & { HTMLCanvasElement: { prototype: Record<string, unknown> } }
   let decoded = 0
   win.createImageBitmap = () => { decoded += 1; return Promise.resolve({ width: 10, height: 10, close: () => undefined }) }
+  win.HTMLCanvasElement.prototype.getContext = () => ({ fillRect: () => undefined, drawImage: () => undefined, fillStyle: '' })
+  win.HTMLCanvasElement.prototype.toDataURL = () => PNG_1PX
   const file = new run.window.File(['x'], 'shot.png', { type: 'image/png' })
+
   const paste = new run.window.Event('paste', { bubbles: true, cancelable: true })
   Object.defineProperty(paste, 'clipboardData', { value: { files: [file] } })
   run.window.document.dispatchEvent(paste)
-  const drop = new run.window.Event('drop', { bubbles: true, cancelable: true })
-  Object.defineProperty(drop, 'dataTransfer', { value: { files: [file] } })
-  run.root.dispatchEvent(drop)
   await new Promise((resolve) => setTimeout(resolve, 20))
-  assert.equal(decoded, 0)
-  assert.deepEqual(run.sent, [])
+  assert.equal(decoded, 0, 'paste is ignored')
   assert.equal(paste.defaultPrevented, false, 'paste is left to the browser')
-  assert.equal(run.root.querySelector('[data-abshot="dropzone"]'), null)
-  assert.match(run.el('controls')?.textContent ?? '', /Add screenshots/)
+
+  const enter = fileDrag(run.window, 'dragenter', [file])
+  run.el('images')?.dispatchEvent(enter)
+  assert.equal(enter.defaultPrevented, true)
+  assert.ok(run.root.classList.contains('abshot-dragover'), 'outline shows while dragging')
+  const drop = fileDrag(run.window, 'drop', [file])
+  run.window.document.body.dispatchEvent(drop)
+  assert.equal(drop.defaultPrevented, true, 'the browser never opens the dropped file')
+  assert.ok(!run.root.classList.contains('abshot-dragover'))
+  for (let i = 0; i < 20 && run.sent.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.equal(decoded, 1)
+  assert.equal(run.sent.length, 1)
+})
+
+void test('review mode cancels file drops without adding them', async () => {
+  const run = runQuestion({ mode: 'Review' })
+  const file = new run.window.File(['x'], 'shot.png', { type: 'image/png' })
+  const enter = fileDrag(run.window, 'dragenter', [file])
+  run.window.document.body.dispatchEvent(enter)
+  assert.ok(!run.root.classList.contains('abshot-dragover'))
+  const drop = fileDrag(run.window, 'drop', [file])
+  run.window.document.body.dispatchEvent(drop)
+  assert.equal(drop.defaultPrevented, true)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.deepEqual(run.sent, [])
 })
 
 void test('a one-screenshot question disables adding once it has one, but still shows more saved ones', () => {

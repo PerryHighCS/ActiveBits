@@ -6,8 +6,8 @@
  * imports or exports. Buzz replaces `$QUESTIONID$` with the per-question div id and runs
  * this inside a `sandbox="allow-scripts"` srcdoc frame that provides `window.CQ`.
  *
- * Screenshots are added only through the file picker. Pasting and drag-and-drop are
- * deliberately not supported, matching the AP Personalized Project Reference interface.
+ * Screenshots are added with the file picker or by dragging files onto the question.
+ * Pasting is deliberately not supported, matching the AP Personalized Project Reference.
  *
  * Answer format (see buzz/README.md and
  * .agent/knowledge/data-contracts.md):
@@ -402,6 +402,10 @@ interface ScreenshotQuestionHooks {
     }
   }
 
+  function isFileDrag(event: DragEvent): boolean {
+    return Array.from(event.dataTransfer?.types ?? []).includes('Files')
+  }
+
   if (editable) {
     fileInput?.addEventListener('change', () => {
       const files = Array.from(fileInput.files ?? [])
@@ -409,6 +413,33 @@ interface ScreenshotQuestionHooks {
       void addFiles(files)
     })
   }
+  // The whole frame is the drop target. Files dropped anywhere else would make the browser
+  // try to open them in place of the question, so file drags are always cancelled and only
+  // the answering view adds them. The dashed outline shows only during a drag.
+  let dragDepth = 0
+  document.addEventListener('dragenter', (event) => {
+    if (!isFileDrag(event)) return
+    event.preventDefault()
+    dragDepth += 1
+    if (editable) root.classList.add('abshot-dragover')
+  })
+  document.addEventListener('dragover', (event) => {
+    if (!isFileDrag(event)) return
+    event.preventDefault()
+    if (event.dataTransfer) event.dataTransfer.dropEffect = editable ? 'copy' : 'none'
+  })
+  document.addEventListener('dragleave', (event) => {
+    if (!isFileDrag(event)) return
+    dragDepth = Math.max(0, dragDepth - 1)
+    if (dragDepth === 0) root.classList.remove('abshot-dragover')
+  })
+  document.addEventListener('drop', (event) => {
+    if (!isFileDrag(event)) return
+    event.preventDefault()
+    dragDepth = 0
+    root.classList.remove('abshot-dragover')
+    if (editable) void addFiles(Array.from(event.dataTransfer?.files ?? []))
+  })
   if (lightbox) {
     lightboxClose?.addEventListener('click', closeLightbox)
     lightboxPrev?.addEventListener('click', () => stepLightbox(-1))

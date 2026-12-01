@@ -189,3 +189,24 @@ test('a ?max=1 question accepts one screenshot and then disables the picker', as
   await expect(picker).toBeDisabled()
   await expect.poll(async () => (await capturedAnswers(page)).length).toBe(1)
 })
+
+test('dragging a file onto the question shows the outline and adds it on drop', async ({ page }) => {
+  const body = await fetchBody(page, false)
+  await mountQuestion(page, { body, mode: 'Active' })
+  const frame = page.frameLocator('#q')
+  const png = await makePng(page, 900, 300)
+  const target = frame.locator('.abshot-images')
+  const dataTransfer = await target.evaluateHandle((_el, base64) => {
+    const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))
+    const transfer = new DataTransfer()
+    transfer.items.add(new File([bytes], 'drag.png', { type: 'image/png' }))
+    return transfer
+  }, png.toString('base64'))
+  await target.dispatchEvent('dragenter', { dataTransfer })
+  await expect(frame.locator('.abshot')).toHaveClass(/abshot-dragover/)
+  await expect(frame.locator('.abshot')).toHaveCSS('outline-style', 'dashed')
+  await target.dispatchEvent('drop', { dataTransfer })
+  await expect(frame.locator('.abshot')).not.toHaveClass(/abshot-dragover/)
+  await expect(frame.getByRole('button', { name: 'View screenshot 1 of 1 full size' })).toBeVisible()
+  await expect.poll(async () => (await capturedAnswers(page)).length).toBe(1)
+})

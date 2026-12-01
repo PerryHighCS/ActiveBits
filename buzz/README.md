@@ -62,7 +62,7 @@ Custom: https://<activebits-host>/buzz/cq/screenshot
 | Topic | Behavior |
 |---|---|
 | Limit | Up to **3** screenshots by default. Set 1–6 per question with `?max=N` on the `Custom:` URL, or with the *Screenshots allowed* setting on `/buzz`, which writes the URL for you. Missing or invalid values use 3. Lowering the limit later never hides screenshots a student already submitted. |
-| Adding | **Add screenshots** button (file picker) only. Pasting and drag-and-drop are deliberately unsupported, matching the AP PPR interface. PNG, JPEG, WebP or GIF; up to the question's limit. Each change is staged with `CQ.setAnswer`; students still use Buzz's Save/Submit. |
+| Adding | **Add screenshots** button (file picker) or drag and drop anywhere on the question, which shows a dashed outline only while dragging. Pasting is deliberately unsupported, matching the AP PPR interface. PNG, JPEG, WebP or GIF; up to the question's limit. Each change is staged with `CQ.setAnswer`; students still use Buzz's Save/Submit. |
 | Size | Images are downscaled to at most 1600 px. If an image is over its share of the 1.9 M-character answer budget (about 630 K characters at the default limit of 3, 315 K at 6), it is re-encoded as WebP or JPEG, or shrunk further. Buzz round-trips at least 2 MiB per answer (PROTOCOL §0.5). |
 | Modes | `Active`: editable. `Review` / `Print`: read-only. |
 | Grading | Teacher-only, in **points**. Students never save a score. The endpoint serves grade controls only when Buzz's request says `isteacher="true"`. The teacher's *Save grade* writes `<points>\|<unchanged data>`, so Buzz shows the grade. An ungraded answer has no points box in Buzz. |

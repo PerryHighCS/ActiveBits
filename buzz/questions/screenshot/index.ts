@@ -53,7 +53,7 @@ export function buildScreenshotDefinitions(options: BuzzQuestionOptionValues = {
 export const screenshotQuestionType: BuzzQuestionType = {
   id: 'screenshot',
   title: 'Screenshot response',
-  description: 'Students add screenshot files (up to 3 by default; set 1–6 below) with an Add screenshots button (no pasting, matching the AP PPR interface). Images are stored in Buzz with the attempt. Teachers grade in points from the submission view; screenshots print at full size.',
+  description: 'Students add screenshot files (up to 3 by default; set 1–6 below) with an Add screenshots button or drag and drop (no pasting, matching the AP PPR interface). Images are stored in Buzz with the attempt. Teachers grade in points from the submission view; screenshots print at full size.',
   presets: [
     {
       label: 'Single question',
