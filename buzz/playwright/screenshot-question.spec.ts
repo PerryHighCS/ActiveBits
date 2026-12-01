@@ -11,6 +11,15 @@ import { expect, test, type Page } from '@playwright/test'
 
 const QUESTION_ID = '12'
 
+/** JSON safe to embed in an inline `<script>`: no `<`, `>`, `/` or line separators survive. */
+function jsonForInlineScript(value: unknown): string {
+  return JSON.stringify(value).replace(/[<>/\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)
+}
+
+function capturedAnswers(page: Page): Promise<string[]> {
+  return page.evaluate(() => (window as unknown as { __answers: string[] }).__answers.slice())
+}
+
 async function fetchBody(page: Page, isTeacher: boolean): Promise<string> {
   const response = await page.request.post('/buzz/cq/screenshot', {
     headers: { 'Content-Type': 'text/xml' },
@@ -23,7 +32,7 @@ async function fetchBody(page: Page, isTeacher: boolean): Promise<string> {
 
 async function mountQuestion(page: Page, options: { body: string; mode: string; answer?: string; pointsPossible?: number }): Promise<void> {
   const info = { mode: options.mode, submission: { answer: options.answer }, response: { pointspossible: options.pointsPossible ?? 4 } }
-  const shim = `<script>window.CQ={getInfo:function(){return ${JSON.stringify(info)}},setAnswer:function(id,a){parent.postMessage({name:'CQ_setAnswer',uid:'agxCQ_${QUESTION_ID}',data:{id:id,answer:a}},'*')}};</script>`
+  const shim = `<script>window.CQ={getInfo:function(){return ${jsonForInlineScript(info)}},setAnswer:function(id,a){parent.postMessage({name:'CQ_setAnswer',uid:'agxCQ_${QUESTION_ID}',data:{id:id,answer:a}},'*')}};</script>`
   const srcdoc = `<!doctype html><html><head>${shim}</head><body><div id='${QUESTION_ID}'>${options.body}</div></body></html>`
   await page.setContent('<!doctype html><body><iframe id="q" sandbox="allow-scripts" style="width:900px;height:900px"></iframe></body>')
   await page.evaluate((doc) => {
@@ -72,8 +81,9 @@ test('student adds a screenshot in a sandboxed Buzz-style frame and it is saved 
   await expect(frame.getByRole('img', { name: 'Screenshot 1 of 1' })).toBeVisible()
   await expect(frame.getByRole('status')).toContainText('Screenshot added')
 
-  const answers = await page.evaluate(() => (window as unknown as { __answers: string[] }).__answers)
-  expect(answers).toHaveLength(1)
+  // CQ_setAnswer reaches the host page asynchronously (postMessage), after the frame's UI updates.
+  await expect.poll(async () => (await capturedAnswers(page)).length).toBe(1)
+  const answers = await capturedAnswers(page)
   const saved = answers[0] ?? ''
   expect(saved.startsWith('ABSHOT1:')).toBe(true)
   const payload = JSON.parse(saved.slice('ABSHOT1:'.length)) as { images: Array<{ src: string; width: number; height: number }> }
@@ -86,7 +96,7 @@ test('student adds a screenshot in a sandboxed Buzz-style frame and it is saved 
 
   await frame.getByRole('button', { name: 'Remove screenshot 1' }).click()
   await expect(frame.getByRole('img')).toHaveCount(0)
-  expect(await page.evaluate(() => (window as unknown as { __answers: string[] }).__answers.at(-1))).toBe('')
+  await expect.poll(async () => (await capturedAnswers(page)).at(-1)).toBe('')
 })
 
 test('print media hides controls and keeps screenshots at full column width', async ({ page }) => {
@@ -112,5 +122,5 @@ test('teacher sets a points grade from Review mode without changing the answer d
   await frame.getByLabel('Points').fill('3')
   await frame.getByRole('button', { name: 'Save grade' }).click()
   await expect(frame.getByText('Current grade: 3 / 4.')).toBeVisible()
-  expect(await page.evaluate(() => (window as unknown as { __answers: string[] }).__answers)).toEqual([`3|${data}`])
+  await expect.poll(() => capturedAnswers(page)).toEqual([`3|${data}`])
 })

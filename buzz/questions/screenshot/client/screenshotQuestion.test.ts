@@ -35,8 +35,13 @@ function runQuestion(options: {
   withHooks?: boolean
 }): QuestionRun {
   const body = bodyOf(options.role === 'teacher' ? definitions.teacher : definitions.student).split('$QUESTIONID$').join('5')
-  const script = /<script>([\s\S]*)<\/script>/.exec(body)?.[1] ?? ''
-  const dom = new JSDOM(`<!doctype html><body><div id="5">${body.replace(/<script>[\s\S]*<\/script>/, '')}</div></body>`, {
+  // The definition body ends with exactly one inline script; split it off by position.
+  const scriptStart = body.indexOf('<script>')
+  const scriptEnd = body.lastIndexOf('</script>')
+  assert.ok(scriptStart !== -1 && scriptEnd > scriptStart, 'definition body must contain its script')
+  const script = body.slice(scriptStart + '<script>'.length, scriptEnd)
+  const markup = body.slice(0, scriptStart) + body.slice(scriptEnd + '</script>'.length)
+  const dom = new JSDOM(`<!doctype html><body><div id="5">${markup}</div></body>`, {
     runScripts: 'outside-only',
   })
   const sent: string[] = []
