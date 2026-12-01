@@ -534,3 +534,17 @@ Track security-relevant boundaries, risks, and mitigation decisions.
 - Validation (test/review/path): `server/routes/buzzCustomQuestionProbeRoute.test.ts` asserts that a sentinel value placed in headers, query, XML, form, nested XML, JSON and text bodies never appears in logs.
 - Follow-up action: Remove the probe once the protocol is recorded (`.agent/plans/buzz-custom-question-probe.md`).
 - Owner: Buzz CQ protocol discovery
+
+## Buzz screenshot question: roles, answers and client-side scores
+
+- Date: 2026-12-01
+- Area: `ALL /buzz/cq/screenshot` (`server/routes/buzzCustomQuestionRoutes.ts`), `server/buzz-cq/screenshot/`
+- Threat or risk: (1) Buzz POSTs each student's saved answer (up to several MB of screenshots) to this endpoint on every render. (2) Grades come from a client-written `points|` prefix. (3) Saved answers are rendered back into teacher and student frames.
+- Control or mitigation:
+  - (1) Only the opening `<info>` tag (≤ 8 KiB) is read, the remainder is discarded unread via `req.resume()`, and logs carry only method, role and mode name.
+  - (2) Grade controls are served only when Buzz's own request says `isteacher="true"`.
+  - (3) Images are rendered only from `data:image/(png|jpeg|webp|gif);base64` URLs through `img.src` (no SVG, no HTML injection; all text uses `textContent`). The frame is Buzz's `sandbox="allow-scripts"` opaque-origin srcdoc.
+- Residual risk: Buzz custom-question scores are client-controlled by design. A student with DevTools can call `CQ.setAnswer` with any `points|` prefix. Teachers should review grades; signing grades server-side is possible future hardening, because the endpoint sees the answer on each render.
+- Validation (test/review/path): `server/routes/buzzCustomQuestionRoutes.test.ts` (role decision table, answer never logged), `server/buzz-cq/screenshot/screenshotQuestion.test.ts` (answer parsing, data-URL validation, grading), `playwright/buzz-screenshot-question.spec.ts` (real sandboxed frame).
+- Follow-up action: Verify in live Buzz that a Review-mode teacher save persists. Decide whether grade signing is needed.
+- Owner: Buzz custom questions

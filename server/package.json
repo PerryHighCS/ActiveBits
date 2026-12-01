@@ -10,7 +10,7 @@
     "lint": "eslint .",
     "test": "sh -c 'set -e; files=$(find . -not -path \"./node_modules/*\" -name \"*.test.ts\" -print); if [ -z \"$files\" ]; then echo \"No server tests found\"; exit 0; fi; node --import tsx --test $files'",
     "test:nonport": "npm run test",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p buzz-cq/tsconfig.json && tsc --noEmit -p buzz-cq/tsconfig.test.json",
     "test:valkey": "node --import tsx test-valkey.ts",
     "monitor:valkey": "node --import tsx monitor-valkey.ts"
   },
@@ -34,6 +34,7 @@
     "@eslint/js": "^10.0.1",
     "@types/cookie-parser": "^1.4.10",
     "@types/express": "^5.0.6",
+    "@types/jsdom": "^28.0.3",
     "@types/node": "^26.6.6",
     "@types/ws": "^8.18.2",
     "@typescript-eslint/eslint-plugin": "^8.73.0",
@@ -41,6 +42,7 @@
     "eslint": "^10.15.0",
     "eslint-plugin-jsdoc": "^63.3.3",
     "globals": "^17.14.0",
+    "jsdom": "^29.1.1",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3"
   }

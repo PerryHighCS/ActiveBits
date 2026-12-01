@@ -1,0 +1,368 @@
+/**
+ * Buzz screenshot-response custom question (browser script).
+ *
+ * Inlined into the `<custom>` definition body by `server/routes/buzzCustomQuestionRoutes.ts`
+ * after Node's `stripTypeScriptTypes`, so it must stay erasable-only TypeScript with no
+ * imports or exports. Buzz replaces `$QUESTIONID$` with the per-question div id and runs
+ * this inside a `sandbox="allow-scripts"` srcdoc frame that provides `window.CQ`.
+ *
+ * Answer format (see docs/buzz-custom-question/README.md and
+ * .agent/knowledge/data-contracts.md):
+ *   `[<points>|]ABSHOT1:{"v":1,"images":[{"src":"data:image/...;base64,...","width":W,"height":H}]}`
+ * Students never write a score prefix. Teachers (definition served with
+ * `data-grading="teacher"`) can set `<points>|` without changing the data.
+ */
+
+interface CqQuestionInfo {
+  mode?: string
+  submission?: { answer?: unknown }
+  response?: { pointspossible?: unknown; pointsassigned?: unknown }
+}
+
+interface CqApi {
+  getInfo(id: string): CqQuestionInfo | null | undefined
+  setAnswer(id: string, answer: string): void
+}
+
+interface ScreenshotImage {
+  src: string
+  width: number
+  height: number
+}
+
+interface ParsedScreenshotAnswer {
+  score: number | null
+  /** The answer text after any score prefix, preserved exactly for grading. */
+  data: string
+  images: ScreenshotImage[]
+  /** True when a non-empty answer is not in a format this component can display. */
+  unreadable: boolean
+}
+
+interface ScreenshotQuestionHooks {
+  parseAnswer: (raw: unknown) => ParsedScreenshotAnswer
+  serializeAnswer: (images: ScreenshotImage[], score: number | null) => string
+}
+
+;(function screenshotQuestion(): void {
+  const QUESTION_ID = '$QUESTIONID$'
+  const FORMAT_PREFIX = 'ABSHOT1:'
+  const MAX_IMAGES = 3
+  /** Buzz round-trips at least 2 MiB per answer (PROTOCOL §0.5); keep headroom. */
+  const MAX_ANSWER_CHARS = 1_900_000
+  const MAX_IMAGE_CHARS = Math.floor(MAX_ANSWER_CHARS / MAX_IMAGES) - 256
+  const MAX_DIMENSION = 1600
+  const SCORE_PREFIX = /^(\d+(?:\.\d+)?)\|/
+  const IMAGE_DATA_URL = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/
+  const ACCEPTED_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+
+  function isFiniteNumber(value: unknown): value is number {
+    return typeof value === 'number' && Number.isFinite(value)
+  }
+
+  function toImage(value: unknown): ScreenshotImage | null {
+    if (value === null || typeof value !== 'object') return null
+    const candidate = value as Record<string, unknown>
+    const { src, width, height } = candidate
+    if (typeof src !== 'string' || !IMAGE_DATA_URL.test(src)) return null
+    if (!isFiniteNumber(width) || !isFiniteNumber(height) || width <= 0 || height <= 0) return null
+    return { src, width, height }
+  }
+
+  function parseAnswer(raw: unknown): ParsedScreenshotAnswer {
+    if (typeof raw !== 'string' || raw.length === 0) return { score: null, data: '', images: [], unreadable: false }
+    const scoreMatch = SCORE_PREFIX.exec(raw)
+    const score = scoreMatch ? Number(scoreMatch[1]) : null
+    const data = scoreMatch ? raw.slice(scoreMatch[0].length) : raw
+    if (data.length === 0) return { score, data, images: [], unreadable: false }
+    if (!data.startsWith(FORMAT_PREFIX)) return { score, data, images: [], unreadable: true }
+    try {
+      const parsed: unknown = JSON.parse(data.slice(FORMAT_PREFIX.length))
+      const list = parsed !== null && typeof parsed === 'object' ? (parsed as { images?: unknown }).images : undefined
+      if (!Array.isArray(list)) return { score, data, images: [], unreadable: true }
+      const images: ScreenshotImage[] = []
+      for (const item of list.slice(0, MAX_IMAGES)) {
+        const image = toImage(item)
+        if (image) images.push(image)
+      }
+      return { score, data, images, unreadable: images.length !== list.length }
+    } catch {
+      return { score, data, images: [], unreadable: true }
+    }
+  }
+
+  function serializeData(images: ScreenshotImage[]): string {
+    return images.length === 0 ? '' : FORMAT_PREFIX + JSON.stringify({ v: 1, images })
+  }
+
+  function serializeAnswer(images: ScreenshotImage[], score: number | null): string {
+    return withScore(serializeData(images), score)
+  }
+
+  function withScore(data: string, score: number | null): string {
+    return score === null ? data : `${formatScore(score)}|${data}`
+  }
+
+  function formatScore(score: number): string {
+    return String(Math.round(score * 100) / 100)
+  }
+
+  // Expose the pure helpers for tests running this script in a simulated frame.
+  const hooksHost = window as unknown as { __abshotTestHooks?: ScreenshotQuestionHooks }
+  if (hooksHost.__abshotTestHooks === null) hooksHost.__abshotTestHooks = { parseAnswer, serializeAnswer }
+
+  const rootElement = document.getElementById(`abshot-${QUESTION_ID}`)
+  if (!rootElement) return
+  const root: HTMLElement = rootElement
+  const find = <T extends Element>(name: string): T | null => root.querySelector<T>(`[data-abshot="${name}"]`)
+
+  const cq = (window as unknown as { CQ?: CqApi }).CQ
+  const status = find<HTMLElement>('status')
+  const list = find<HTMLElement>('images')
+  const count = find<HTMLElement>('count')
+  const controls = find<HTMLElement>('controls')
+  const fileInput = find<HTMLInputElement>('file')
+  const dropZone = find<HTMLElement>('dropzone')
+  const gradePanel = find<HTMLElement>('grade')
+  const gradeInput = find<HTMLInputElement>('grade-points')
+  const gradeMax = find<HTMLElement>('grade-max')
+  const gradeSave = find<HTMLButtonElement>('grade-save')
+  const gradeClear = find<HTMLButtonElement>('grade-clear')
+  const gradeCurrent = find<HTMLElement>('grade-current')
+
+  function setStatus(message: string, isError = false): void {
+    if (!status) return
+    status.textContent = message
+    status.classList.toggle('abshot-error', isError)
+  }
+
+  let info: CqQuestionInfo | null = null
+  try {
+    info = cq ? cq.getInfo(QUESTION_ID) ?? null : null
+  } catch {
+    info = null
+  }
+  if (!cq || !info) setStatus('This question could not connect to Buzz. Reload the page and try again.', true)
+
+  const mode = typeof info?.mode === 'string' ? info.mode : 'Active'
+  const editable = mode === 'Active' && Boolean(cq)
+  const isTeacherView = root.dataset.grading === 'teacher'
+  const pointsPossible = isFiniteNumber(info?.response?.pointspossible) ? info.response.pointspossible : null
+
+  let current = parseAnswer(info?.submission?.answer)
+  let images = current.images.slice()
+  let busy = false
+
+  root.dataset.mode = mode
+  root.classList.toggle('abshot-readonly', !editable)
+  if (controls) controls.hidden = !editable
+
+  function save(answer: string): boolean {
+    if (!cq) return false
+    try {
+      cq.setAnswer(QUESTION_ID, answer)
+      current = parseAnswer(answer)
+      return true
+    } catch {
+      setStatus('Buzz did not accept the change. Reload the page and try again.', true)
+      return false
+    }
+  }
+
+  function render(): void {
+    if (list) {
+      list.replaceChildren()
+      images.forEach((image, index) => {
+        const figure = document.createElement('figure')
+        figure.className = 'abshot-figure'
+        const img = document.createElement('img')
+        img.src = image.src
+        img.alt = `Screenshot ${index + 1} of ${images.length}`
+        img.width = image.width
+        img.height = image.height
+        figure.append(img)
+        if (editable) {
+          const remove = document.createElement('button')
+          remove.type = 'button'
+          remove.className = 'abshot-remove'
+          remove.textContent = 'Remove'
+          remove.setAttribute('aria-label', `Remove screenshot ${index + 1}`)
+          remove.addEventListener('click', () => removeImage(index))
+          figure.append(remove)
+        }
+        list.append(figure)
+      })
+      if (images.length === 0 && !editable) {
+        const empty = document.createElement('p')
+        empty.className = 'abshot-empty'
+        empty.textContent = current.unreadable ? 'This answer could not be displayed.' : 'No screenshots were submitted.'
+        list.append(empty)
+      }
+    }
+    if (count) count.textContent = `${images.length} / ${MAX_IMAGES} screenshots`
+    const full = images.length >= MAX_IMAGES
+    if (fileInput) fileInput.disabled = full || busy
+    if (dropZone) dropZone.setAttribute('aria-disabled', String(full || busy))
+    root.setAttribute('aria-busy', String(busy))
+    renderGrade()
+  }
+
+  function removeImage(index: number): void {
+    if (!editable || busy) return
+    const next = images.filter((_image, i) => i !== index)
+    if (save(serializeAnswer(next, null))) {
+      images = next
+      setStatus(`Removed screenshot ${index + 1}. Remember to save your work in Buzz.`)
+      render()
+    }
+  }
+
+  function loadBitmap(file: Blob): Promise<ImageBitmap> {
+    if (typeof createImageBitmap !== 'function') return Promise.reject(new Error('Image decoding is not supported in this browser.'))
+    return createImageBitmap(file)
+  }
+
+  /** Downscale to MAX_DIMENSION, then try PNG, WebP and JPEG, shrinking until it fits the budget. */
+  async function encodeImage(file: Blob): Promise<ScreenshotImage> {
+    const bitmap = await loadBitmap(file)
+    try {
+      let scale = Math.min(1, MAX_DIMENSION / Math.max(bitmap.width, bitmap.height))
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        const width = Math.max(1, Math.round(bitmap.width * scale))
+        const height = Math.max(1, Math.round(bitmap.height * scale))
+        const canvas = document.createElement('canvas')
+        canvas.width = width
+        canvas.height = height
+        const context = canvas.getContext('2d')
+        if (!context) throw new Error('This browser cannot process images.')
+        context.fillStyle = '#ffffff'
+        context.fillRect(0, 0, width, height)
+        context.drawImage(bitmap, 0, 0, width, height)
+        const encodings: Array<[string, number | undefined]> = [
+          ['image/png', undefined],
+          ['image/webp', 0.92],
+          ['image/webp', 0.8],
+          ['image/jpeg', 0.9],
+          ['image/jpeg', 0.75],
+        ]
+        for (const [type, quality] of encodings) {
+          const src = canvas.toDataURL(type, quality)
+          // Browsers that cannot encode a type fall back to PNG; skip those duplicates.
+          if (!src.startsWith(`data:${type};`)) continue
+          if (src.length <= MAX_IMAGE_CHARS && IMAGE_DATA_URL.test(src)) return { src, width, height }
+        }
+        scale *= 0.75
+      }
+      throw new Error('This screenshot is too large even after shrinking it. Try cropping it.')
+    } finally {
+      bitmap.close()
+    }
+  }
+
+  function isAcceptedImage(file: File): boolean {
+    return ACCEPTED_TYPES.includes(file.type)
+  }
+
+  async function addFiles(files: File[]): Promise<void> {
+    if (!editable || busy) return
+    const accepted = files.filter(isAcceptedImage)
+    const rejected = files.length - accepted.length
+    const room = MAX_IMAGES - images.length
+    if (room <= 0) {
+      setStatus(`You already have ${MAX_IMAGES} screenshots. Remove one before adding another.`, true)
+      return
+    }
+    if (accepted.length === 0) {
+      setStatus('Only PNG, JPEG, WebP or GIF images can be added.', true)
+      return
+    }
+    busy = true
+    render()
+    const next = images.slice()
+    const problems: string[] = []
+    for (const file of accepted.slice(0, room)) {
+      setStatus(`Processing screenshot ${next.length + 1}...`)
+      try {
+        next.push(await encodeImage(file))
+      } catch (error) {
+        problems.push(error instanceof Error ? error.message : 'A screenshot could not be processed.')
+      }
+    }
+    busy = false
+    if (next.length !== images.length && save(serializeAnswer(next, null))) images = next
+    const notes: string[] = []
+    if (accepted.length > room) notes.push(`Only ${room} more screenshot${room === 1 ? '' : 's'} fit (limit ${MAX_IMAGES}).`)
+    if (rejected > 0) notes.push('Some files were skipped because they are not PNG, JPEG, WebP or GIF images.')
+    notes.push(...problems)
+    if (notes.length > 0) setStatus(notes.join(' '), true)
+    else setStatus('Screenshot added. Remember to save your work in Buzz.')
+    render()
+  }
+
+  function renderGrade(): void {
+    if (!gradePanel) return
+    gradePanel.hidden = !isTeacherView || !cq
+    if (gradeMax) gradeMax.textContent = pointsPossible === null ? '' : `/ ${formatScore(pointsPossible)}`
+    if (gradeInput && pointsPossible !== null) gradeInput.max = String(pointsPossible)
+    if (gradeCurrent) {
+      gradeCurrent.textContent = current.score === null
+        ? 'Not graded yet.'
+        : `Current grade: ${formatScore(current.score)}${pointsPossible === null ? '' : ` / ${formatScore(pointsPossible)}`}.`
+    }
+    if (gradeClear) gradeClear.disabled = current.score === null
+  }
+
+  function saveGrade(): void {
+    if (!gradeInput) return
+    const text = gradeInput.value.trim()
+    const points = Number(text)
+    if (text === '' || !Number.isFinite(points) || points < 0 || (pointsPossible !== null && points > pointsPossible)) {
+      setStatus(`Enter a score from 0 to ${pointsPossible === null ? 'the points possible' : formatScore(pointsPossible)}.`, true)
+      return
+    }
+    if (save(withScore(current.data, points))) {
+      setStatus(`Grade set to ${formatScore(points)}. Save the grading in Buzz if it asks.`)
+      render()
+    }
+  }
+
+  function clearGrade(): void {
+    if (save(current.data)) {
+      setStatus('Grade cleared.')
+      render()
+    }
+  }
+
+  if (editable) {
+    fileInput?.addEventListener('change', () => {
+      const files = Array.from(fileInput.files ?? [])
+      fileInput.value = ''
+      void addFiles(files)
+    })
+    dropZone?.addEventListener('dragover', (event) => {
+      event.preventDefault()
+      dropZone.classList.add('abshot-dragover')
+    })
+    dropZone?.addEventListener('dragleave', () => dropZone.classList.remove('abshot-dragover'))
+    dropZone?.addEventListener('drop', (event) => {
+      event.preventDefault()
+      dropZone.classList.remove('abshot-dragover')
+      void addFiles(Array.from(event.dataTransfer?.files ?? []))
+    })
+    document.addEventListener('paste', (event) => {
+      const files = Array.from(event.clipboardData?.files ?? [])
+      if (files.length === 0) return
+      event.preventDefault()
+      void addFiles(files)
+    })
+  }
+  if (isTeacherView) {
+    if (gradeInput && current.score !== null) gradeInput.value = formatScore(current.score)
+    gradeSave?.addEventListener('click', saveGrade)
+    gradeClear?.addEventListener('click', clearGrade)
+  }
+  if (current.unreadable && editable) {
+    setStatus('Your saved answer could not be displayed. Adding a screenshot will replace it.', true)
+  }
+  render()
+})()

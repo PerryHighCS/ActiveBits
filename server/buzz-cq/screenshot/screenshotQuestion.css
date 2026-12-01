@@ -1,0 +1,29 @@
+.abshot { font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1f2933; }
+.abshot [hidden] { display: none !important; }
+.abshot-dropzone { border: 2px dashed #9aa5b1; border-radius: 8px; padding: 12px; text-align: center; background: #f8fafc; }
+.abshot-dropzone.abshot-dragover { border-color: #2457c5; background: #eef3fd; }
+.abshot-dropzone[aria-disabled="true"] { opacity: 0.6; }
+.abshot-pick { display: inline-block; position: relative; padding: 6px 14px; border-radius: 6px; background: #2457c5; color: #fff; font-weight: 600; cursor: pointer; }
+.abshot-pick:focus-within { outline: 3px solid #f0b429; outline-offset: 2px; }
+.abshot-pick input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
+.abshot-pick input:disabled { cursor: not-allowed; }
+.abshot-help, .abshot-count { margin: 6px 0 0; font-size: 12px; color: #52606d; }
+.abshot-images { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+/* Full column width in every mode: Buzz's frame only grows, so print must not be taller than screen. */
+.abshot-figure { margin: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.abshot-figure img { display: block; max-width: 100%; height: auto; border: 1px solid #cbd2d9; }
+.abshot-remove { font: inherit; font-size: 12px; padding: 2px 10px; border: 1px solid #9aa5b1; border-radius: 4px; background: #fff; cursor: pointer; }
+.abshot-remove:focus-visible, .abshot-grade button:focus-visible, .abshot-grade input:focus-visible { outline: 3px solid #f0b429; outline-offset: 2px; }
+.abshot-empty { color: #52606d; font-style: italic; }
+.abshot-status { min-height: 1.4em; margin: 8px 0 0; font-size: 13px; }
+.abshot-status.abshot-error { color: #b42318; }
+.abshot-grade { margin-top: 12px; border: 1px solid #cbd2d9; border-radius: 6px; padding: 8px 12px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.abshot-grade legend { font-weight: 600; }
+.abshot-grade-current { flex-basis: 100%; margin: 0; }
+.abshot-grade input { width: 6em; }
+@media print {
+  .abshot-controls, .abshot-remove, .abshot-grade, .abshot-status { display: none !important; }
+  .abshot-images { gap: 8px; margin-top: 0; }
+  .abshot-figure { break-inside: avoid; page-break-inside: avoid; }
+  .abshot-figure img { max-width: 100%; border: 0; }
+}

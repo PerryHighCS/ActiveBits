@@ -61,9 +61,9 @@ Buzz shows no manual points box for an unscored custom answer (Test 12). The doc
 
 | Step | Answer sent | Score shown | `saved answer` in Review | Notes |
 |---|---|---|---|---|
-| 2 | probe A, prefix `1` | | | |
+| 2 | probe A, prefix `1` | Shown as the grade | | Scale reported as **points** (2026-12-01) |
 | 3 | probe A, prefix `0.5` | | | |
-| 5 | probe B, *Save grade* `0.75` (teacher, Review) | | | |
+| 5 | probe B, *Save grade* `0.75` (teacher, Review) | Not yet testable | | Instructor view reset after the quiz |
 
 ## Payload capacity
 

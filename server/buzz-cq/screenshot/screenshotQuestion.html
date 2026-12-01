@@ -1,0 +1,15 @@
+<div id="abshot-$QUESTIONID$" class="abshot"{{GRADING_ATTRIBUTE}}>
+  <div class="abshot-controls" data-abshot="controls">
+    <div class="abshot-dropzone" data-abshot="dropzone" aria-describedby="abshot-help-$QUESTIONID$">
+      <label class="abshot-pick">
+        <span>Add screenshots</span>
+        <input type="file" data-abshot="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple>
+      </label>
+      <p id="abshot-help-$QUESTIONID$" class="abshot-help">Choose images, drag and drop them here, or paste a screenshot (Ctrl+V / Cmd+V). Up to 3 screenshots.</p>
+      <p class="abshot-count" data-abshot="count" aria-live="polite"></p>
+    </div>
+  </div>
+  <div class="abshot-images" data-abshot="images"></div>
+{{GRADE_PANEL}}
+  <p class="abshot-status" data-abshot="status" role="status" aria-live="polite"></p>
+</div>

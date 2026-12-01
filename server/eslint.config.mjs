@@ -12,6 +12,7 @@ export default [
   { ignores: ['dist', 'node_modules'] },
   {
     files: ['**/*.ts'],
+    ignores: ['buzz-cq/**'],
     languageOptions: {
       ecmaVersion: 'latest',
       globals: globals.node,
@@ -53,6 +54,56 @@ export default [
       'jsdoc/require-jsdoc': 'off',
       'jsdoc/check-access': 'warn',
       'jsdoc/require-param-description': 'off',
+    },
+  },
+  {
+    // Browser scripts inlined into Buzz custom-question definitions (type-stripped at startup).
+    files: ['buzz-cq/**/*.ts'],
+    ignores: ['buzz-cq/**/*.test.ts'],
+    languageOptions: {
+      ecmaVersion: 'latest',
+      globals: globals.browser,
+      parser: tsParser,
+      parserOptions: {
+        sourceType: 'script',
+        project: './buzz-cq/tsconfig.json',
+        tsconfigRootDir,
+      },
+    },
+    plugins: {
+      '@typescript-eslint': tseslint,
+    },
+    rules: {
+      '@typescript-eslint/no-unused-vars': ['error', { varsIgnorePattern: '^_', argsIgnorePattern: '^_' }],
+      '@typescript-eslint/no-explicit-any': 'error',
+      '@typescript-eslint/no-floating-promises': 'error',
+      '@typescript-eslint/strict-boolean-expressions': [
+        'error',
+        { allowNullableString: true, allowNullableBoolean: true, allowNullableObject: true, allowAny: false },
+      ],
+      'prefer-const': 'error',
+    },
+  },
+  {
+    // jsdom tests for the Buzz browser scripts (DOM + Node types, kept out of the server project).
+    files: ['buzz-cq/**/*.test.ts'],
+    languageOptions: {
+      ecmaVersion: 'latest',
+      globals: globals.node,
+      parser: tsParser,
+      parserOptions: {
+        sourceType: 'module',
+        project: './buzz-cq/tsconfig.test.json',
+        tsconfigRootDir,
+      },
+    },
+    plugins: {
+      '@typescript-eslint': tseslint,
+    },
+    rules: {
+      '@typescript-eslint/no-unused-vars': ['error', { varsIgnorePattern: '^_', argsIgnorePattern: '^_' }],
+      '@typescript-eslint/no-explicit-any': 'error',
+      '@typescript-eslint/no-floating-promises': 'error',
     },
   },
 ]

@@ -87,10 +87,12 @@ Element and attribute names only. Values were never logged.
 - `CQ.setAnswer(id, answer)` followed by the normal attempt save **persists**, and the answer comes back in `submission.answer` on reload.
 - **A 2 MiB answer (2,097,152 chars) saved, submitted and restored intact**, in Review mode on the submission page. Its FNV-1a/32 `71f29e3f` matches the deterministic probe payload (see [TESTING.md](TESTING.md#payload-capacity)). Larger sizes are untested.
 
-### 0.6 Grading (open)
+### 0.6 Grading
 
-- On the submission page, **probe B (answered, no score prefix) showed no points box.** Probe A (no answer) showed `0/1`. Buzz gives no manual-grade box for an unscored custom answer, so the score has to come from the component.
-- The only documented way is the answer prefix `score|` (`[score|]data`, "client-graded", §2.2). Untested so far: the scale (fraction of possible points or points), whether the prefix shows up again in `CQ.getInfo()`, and whether a teacher's `CQ.setAnswer` in Review mode persists. Test procedure: [TESTING.md](TESTING.md#test-g-client-side-scoring). Probe A sends a student-side score prefix, and probe B has grade controls that rewrite the prefix from Review mode.
+- On the submission page, **an answered question with no score prefix shows no points box.** Probe A (no answer) showed `0/1`. Buzz gives no manual-grade box for an unscored custom answer, so the score has to come from the component.
+- **The answer prefix `score|` sets the grade** (`[score|]data`, "client-graded", §2.2). Verified 2026-12-01 with both probes. The user reports the score is in **points**, not a fraction.
+- Untested: whether a teacher's `CQ.setAnswer` from Review mode persists after the attempt is submitted. The instructor view reset during testing. Test procedure: [TESTING.md](TESTING.md#test-g-client-side-scoring).
+- **Trust:** the score is whatever the frame saves. A student who can run script in the frame (DevTools) can set their own score. Treat grades as teacher-reviewed, not tamper-proof.
 
 ---
 

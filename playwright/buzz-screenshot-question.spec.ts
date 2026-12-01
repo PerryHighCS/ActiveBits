@@ -1,0 +1,116 @@
+import { expect, test, type Page } from '@playwright/test'
+
+/**
+ * Real-browser coverage for the Buzz screenshot custom question
+ * (server/buzz-cq/screenshot, docs/buzz-custom-question/README.md).
+ *
+ * The page imitates Buzz's renderer (PROTOCOL §0a): the definition body runs inside a
+ * `sandbox="allow-scripts"` srcdoc frame with an opaque origin, `$QUESTIONID$` replaced,
+ * and a `window.CQ` whose `setAnswer` posts `CQ_setAnswer` to the parent.
+ */
+
+const QUESTION_ID = '12'
+
+async function fetchBody(page: Page, isTeacher: boolean): Promise<string> {
+  const response = await page.request.post('/buzz/cq/screenshot', {
+    headers: { 'Content-Type': 'text/xml' },
+    data: `<info id="1" mode="Active" isteacher="${String(isTeacher)}"><submission><answer/></submission></info>`,
+  })
+  expect(response.status()).toBe(200)
+  const xml = await response.text()
+  return xml.slice(xml.indexOf('<![CDATA[') + 9, xml.indexOf(']]>')).split('$QUESTIONID$').join(QUESTION_ID)
+}
+
+async function mountQuestion(page: Page, options: { body: string; mode: string; answer?: string; pointsPossible?: number }): Promise<void> {
+  const info = { mode: options.mode, submission: { answer: options.answer }, response: { pointspossible: options.pointsPossible ?? 4 } }
+  const shim = `<script>window.CQ={getInfo:function(){return ${JSON.stringify(info)}},setAnswer:function(id,a){parent.postMessage({name:'CQ_setAnswer',uid:'agxCQ_${QUESTION_ID}',data:{id:id,answer:a}},'*')}};</script>`
+  const srcdoc = `<!doctype html><html><head>${shim}</head><body><div id='${QUESTION_ID}'>${options.body}</div></body></html>`
+  await page.setContent('<!doctype html><body><iframe id="q" sandbox="allow-scripts" style="width:900px;height:900px"></iframe></body>')
+  await page.evaluate((doc) => {
+    const host = window as unknown as { __answers: string[]; __origins: string[] }
+    host.__answers = []
+    host.__origins = []
+    window.addEventListener('message', (event: MessageEvent<{ name?: string; data?: { answer?: string } }>) => {
+      if (event.data?.name === 'CQ_setAnswer' && typeof event.data.data?.answer === 'string') {
+        host.__answers.push(event.data.data.answer)
+        host.__origins.push(event.origin)
+      }
+    })
+    const frame = document.getElementById('q') as HTMLIFrameElement
+    frame.srcdoc = doc
+  }, srcdoc)
+}
+
+async function makePng(page: Page, width: number, height: number): Promise<Buffer> {
+  const base64 = await page.evaluate(async ([w, h]) => {
+    const canvas = new OffscreenCanvas(w, h)
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('no 2d context')
+    context.fillStyle = '#ffffff'
+    context.fillRect(0, 0, w, h)
+    context.fillStyle = '#1f2933'
+    context.font = '32px monospace'
+    for (let y = 40; y < h; y += 40) context.fillText(`for (int i = 0; i < ${y}; i++) { total += list.get(i); }`, 20, y)
+    const blob = await canvas.convertToBlob({ type: 'image/png' })
+    const bytes = new Uint8Array(await blob.arrayBuffer())
+    let binary = ''
+    for (const byte of bytes) binary += String.fromCharCode(byte)
+    return btoa(binary)
+  }, [width, height] as const)
+  return Buffer.from(base64, 'base64')
+}
+
+test('student adds a screenshot in a sandboxed Buzz-style frame and it is saved downscaled without a score', async ({ page }) => {
+  const body = await fetchBody(page, false)
+  await mountQuestion(page, { body, mode: 'Active' })
+  const frame = page.frameLocator('#q')
+  await expect(frame.getByText('Add screenshots')).toBeVisible()
+  await expect(frame.locator('[data-abshot="grade"]')).toHaveCount(0)
+
+  const png = await makePng(page, 2400, 900)
+  await frame.locator('input[type="file"]').setInputFiles({ name: 'code.png', mimeType: 'image/png', buffer: png })
+  await expect(frame.getByRole('img', { name: 'Screenshot 1 of 1' })).toBeVisible()
+  await expect(frame.getByRole('status')).toContainText('Screenshot added')
+
+  const answers = await page.evaluate(() => (window as unknown as { __answers: string[] }).__answers)
+  expect(answers).toHaveLength(1)
+  const saved = answers[0] ?? ''
+  expect(saved.startsWith('ABSHOT1:')).toBe(true)
+  const payload = JSON.parse(saved.slice('ABSHOT1:'.length)) as { images: Array<{ src: string; width: number; height: number }> }
+  expect(payload.images).toHaveLength(1)
+  expect(payload.images[0]).toMatchObject({ width: 1600, height: 600 })
+  expect(payload.images[0]?.src).toMatch(/^data:image\/(?:png|webp|jpeg);base64,/)
+  expect(saved.length).toBeLessThan(1_900_000)
+  const origins = await page.evaluate(() => (window as unknown as { __origins: string[] }).__origins)
+  expect(origins).toEqual(['null'])
+
+  await frame.getByRole('button', { name: 'Remove screenshot 1' }).click()
+  await expect(frame.getByRole('img')).toHaveCount(0)
+  expect(await page.evaluate(() => (window as unknown as { __answers: string[] }).__answers.at(-1))).toBe('')
+})
+
+test('print media hides controls and keeps screenshots at full column width', async ({ page }) => {
+  const body = await fetchBody(page, true)
+  const png = await makePng(page, 1200, 400)
+  const answer = `2|ABSHOT1:${JSON.stringify({ v: 1, images: [{ src: `data:image/png;base64,${png.toString('base64')}`, width: 1200, height: 400 }] })}`
+  await mountQuestion(page, { body, mode: 'Review', answer })
+  const frame = page.frameLocator('#q')
+  await expect(frame.getByRole('group', { name: 'Teacher grading' })).toBeVisible()
+  await page.emulateMedia({ media: 'print' })
+  await expect(frame.getByRole('group', { name: 'Teacher grading' })).toBeHidden()
+  await expect(frame.getByRole('status')).toBeHidden()
+  const imageWidth = await frame.getByRole('img', { name: 'Screenshot 1 of 1' }).evaluate((img) => img.getBoundingClientRect().width)
+  const columnWidth = await frame.locator('.abshot-images').evaluate((el) => el.getBoundingClientRect().width)
+  expect(imageWidth).toBeGreaterThan(columnWidth * 0.95)
+})
+
+test('teacher sets a points grade from Review mode without changing the answer data', async ({ page }) => {
+  const body = await fetchBody(page, true)
+  const data = `ABSHOT1:${JSON.stringify({ v: 1, images: [] })}`
+  await mountQuestion(page, { body, mode: 'Review', answer: data, pointsPossible: 4 })
+  const frame = page.frameLocator('#q')
+  await frame.getByLabel('Points').fill('3')
+  await frame.getByRole('button', { name: 'Save grade' }).click()
+  await expect(frame.getByText('Current grade: 3 / 4.')).toBeVisible()
+  expect(await page.evaluate(() => (window as unknown as { __answers: string[] }).__answers)).toEqual([`3|${data}`])
+})
