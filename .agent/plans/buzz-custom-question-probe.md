@@ -1,6 +1,6 @@
 # Buzz Custom Question (Type C) Probe Plan
 
-## Status: Diagnostic endpoint implemented; awaiting live Buzz test
+## Status: Protocol confirmed in live Buzz; size and review-mode tests pending
 
 ## Goal
 
@@ -39,6 +39,47 @@ which answers POST with 405.
   Buzz request/response contract is recorded and a production custom-question endpoint
   (or another resolution) replaces it.
 
+## Findings (live Buzz, 2026-12-01, PR #399 Render preview)
+
+- Buzz's server **does** fetch an external `Custom:` URL and turns the `<custom>` response
+  into `question.custom`. It uses **`POST`, `Content-Type: text/xml`**, no query string
+  (seen through Render/Cloudflare; Buzz itself added no custom headers). GitHub Pages
+  answers POST with 405, which explains the earlier failure. **A static host cannot serve
+  the definition; a POST-capable endpoint is required.**
+- Request body (structure only, from the redacted log): root `<info id mode isteacher>` with
+  - `question` (attrs `questionid version flags schema partial actualentityid
+    resourceentityid creation*/modified*`) → `body`, `customurl`, `interaction type`
+  - `item` (attrs `id version actualentityid resourceentityid derivativedepth origindepth
+    creation*/modified*`) → `data` with `type parent sequence title href timetocomplete
+    category categorysequence period groupsetid projectgroupsetid gradable weight
+    gradeentry gradeentry2 inputtable dropbox2 completiontrigger xapi flags
+    questions/question[id] examflags attemptlimit meta-proctor`
+  - `submission partid type` → **`answer`** (the student's saved answer; empty in this
+    request) and `attemptquestion id version` → `attemptpossible`
+  - `response foreignid pointspossible type`
+- **Privacy consequence:** Buzz POSTs the student's saved answer to the custom URL on
+  every render. With a screenshot answer that is student work of up to several MB per
+  load. The production endpoint must not parse, log or store the body; it should
+  discard it and return the static definition.
+- **Save/restore works** through `CQ.setAnswer` + the normal attempt save (instructor
+  preview). **A nested iframe** (`https://print.mycode.run/buzz/sandbox/`) loads inside
+  the custom body, so the UI can stay on GitHub Pages behind a postMessage bridge.
+- **Probe B (body as CDATA) renders as a live page.** Probe A (body as inline XHTML)
+  renders as plain text: every child element is dropped and only the concatenated text
+  nodes remain (the `<script>` source appears as text, and its `//<![CDATA[ … //]]>`
+  wrappers were unwrapped to bare `//`). Buzz XML-parses the response and uses the
+  **text content of `<body>`** as the HTML string. **Required body format: one CDATA
+  section (or entity-escaped HTML).** The body must not contain `]]>`.
+- `$QUESTIONID$` substitution works inside the body and inside script text (probe A text
+  showed `var qid = '9'`).
+- Probe B frame environment (Active mode, instructor preview): `location.origin` `null`,
+  in an iframe, `typeof CQ === 'object'`, `CQ.getInfo` returned `mode: "Active"`,
+  `version: ""` (the `<custom version="…">` attribute is **not** used), `divId: 10`,
+  `question.data: ""`, `publicdata` undefined, `response: {"pointspossible":1}`, no saved
+  answer.
+- Pending: size ceiling (64 KiB–2 MiB), Review-mode and grader rendering, test-student
+  (non-teacher) run.
+
 ## Checklist
 
 - [x] Branch `feat-buzz-cq-probe`
@@ -47,11 +88,14 @@ which answers POST with 405.
 - [x] `ALL /buzz/cq/:probe` route + HTTP tests (GET/POST bytes, redaction, oversize,
       OPTIONS, 503, 429)
 - [x] Smoke test against real `server.ts` (route precedes SPA fallback; no values logged)
-- [ ] Deploy and point a Buzz test question at `https://<activebits-host>/buzz/cq/probe-a`
+- [x] Deploy and point a Buzz test question at `https://<activebits-host>/buzz/cq/probe-a`
       (instructor preview or test student only)
-- [ ] Record outcome: no request / request + render / request but no `custom` object
-- [ ] If a request arrives: write the request format into codeprinter `PROTOCOL.md` and
-      iterate on the `<custom>` response as needed
-- [ ] If rendering works: run TESTING.md save/restore/size tests
-- [ ] If no request arrives: contact Agilix support (PROTOCOL.md §6)
+- [x] Record outcome: request + render (2026-12-01, PR #399 Render preview)
+- [x] Body format: CDATA works, inline XHTML does not
+- [x] Request format recorded (POST text/xml `<info>`; see Findings)
+- [ ] Copy findings into codeprinter `PROTOCOL.md` §0
+- [x] Save/restore works; nested iframe loads
+- [ ] Size ceiling tests (64 KiB, 256 KiB, 1 MiB, 2 MiB) and Review mode
+- [ ] Design production endpoint: POST-capable, body discarded unread, CDATA body,
+      nested GitHub Pages UI with `CQ.setAnswer` bridge
 - [ ] Remove the probe (cleanup condition above)
