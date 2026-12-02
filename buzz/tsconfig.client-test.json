@@ -19,8 +19,7 @@
   },
   "include": [
     "questions/*/client/**/*.test.ts",
-    "playwright/**/*.ts",
-    "server/probe/**/*.dom.test.ts"
+    "playwright/**/*.ts"
   ],
   "exclude": [
     "node_modules"

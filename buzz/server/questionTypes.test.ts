@@ -27,9 +27,8 @@ void test('validateQuestionTypes decision table', () => {
   }
 })
 
-void test('the registered question types are valid and do not shadow the probe names', () => {
+void test('the registered question types are valid', () => {
   validateQuestionTypes(BUZZ_QUESTION_TYPES)
-  for (const type of BUZZ_QUESTION_TYPES) assert.ok(!/^probe-/.test(type.id), type.id)
 })
 
 const withMax = (overrides: Partial<{ name: string; default: number; min: number; max: number }> = {}): BuzzQuestionType => ({

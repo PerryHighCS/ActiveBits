@@ -5,7 +5,7 @@
 A reusable Agilix Buzz Type C screenshot-response question, served by ActiveBits, for the AP
 CSP Personalized Project Reference (four questions, one per code section). Buzz stores,
 reviews and grades the answers; ActiveBits stores nothing. Protocol:
-`buzz/docs/PROTOCOL.md` §0. Probe work: `buzz-custom-question-probe.md`.
+`buzz/docs/PROTOCOL.md` §0. Probe work: `complete/buzz-custom-question-probe.md`.
 
 ## Decisions (2026-12-01)
 
@@ -49,7 +49,7 @@ reviews and grades the answers; ActiveBits stores nothing. Protocol:
 
 ## Checklist
 
-- [x] Endpoint `ALL /buzz/cq/screenshot` before body parsers and the probe route
+- [x] Endpoint `ALL /buzz/cq/screenshot` before body parsers
 - [x] Student/teacher definitions from `isteacher`; body discarded after the `<info>` tag
 - [x] Answering view is a fixed 500px (screen only) and the lightbox covers the whole frame with a
       full-size scrollable image, so opening it never grows the frame
@@ -68,4 +68,4 @@ reviews and grades the answers; ActiveBits stores nothing. Protocol:
 - [ ] Live Buzz: Review-mode *Save grade* persists and shows as the grade
 - [ ] Live Buzz: print the submission and check screenshots print at natural size with no frame scrollbars
 - [ ] Decide whether to sign grades server-side (see security notes)
-- [ ] Remove the probe once the screenshot question is confirmed in Buzz
+- [x] Remove the probe once the screenshot question is confirmed in Buzz (2026-12-02)

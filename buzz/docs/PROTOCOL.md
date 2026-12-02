@@ -1,8 +1,10 @@
 # Buzz Custom Question Protocol: Findings
 
+> **Probe removed (2026-12-02).** The `/buzz/cq/probe-a` and `probe-b` endpoints described here were a temporary discovery tool and have been removed; their code is in the git history (`buzz/server/probe/`, last present at commit `45af3a11`). References to them below are a record of how the findings were made.
+
 Status as of **2026-12-01**: **A custom question definition served by ActiveBits renders, saves and restores in live Buzz.** Section 0 is the current, authoritative contract. Sections 1–7 are the earlier research and are kept for their sources and reasoning. Where they disagree with section 0, section 0 wins. This file separates what Agilix documents, what we have checked ourselves, and what is still a guess.
 
-Moved here from PerryHighCS/codeprinter `public/buzz/sandbox/` on 2026-12-01. ActiveBits now hosts all custom-question work; print.mycode.run / GitHub Pages is no longer part of the design. Related: [TESTING.md](TESTING.md) (results), [README.md](../README.md) (probe endpoint and test procedure), and the working plan in [`.agent/plans/buzz-custom-question-probe.md`](../../.agent/plans/buzz-custom-question-probe.md).
+Moved here from PerryHighCS/codeprinter `public/buzz/sandbox/` on 2026-12-01. ActiveBits now hosts all custom-question work; print.mycode.run / GitHub Pages is no longer part of the design. Related: [TESTING.md](TESTING.md) (results), [README.md](../README.md) (question catalog and test procedure), and the probe plan in [`.agent/plans/complete/buzz-custom-question-probe.md`](../../.agent/plans/complete/buzz-custom-question-probe.md).
 
 ## Evidence labels
 

@@ -1,5 +1,7 @@
 # Buzz Custom Question: Test Matrix
 
+> **Probe removed (2026-12-02).** The `/buzz/cq/probe-a` and `probe-b` endpoints described here were a temporary discovery tool and have been removed; their code is in the git history (`buzz/server/probe/`, last present at commit `45af3a11`). References to them below are a record of how the findings were made.
+
 Record every run. Leave a cell blank until you have actually tested it.
 
 Moved here from PerryHighCS/codeprinter `public/buzz/sandbox/TESTING.md` on 2026-12-01 and rewritten around the ActiveBits probe endpoint (see [README.md](../README.md)). The original matrix targeted codeprinter's `index.html` sandbox page, which is not used any more. Findings go into [PROTOCOL.md §0](PROTOCOL.md#0-verified-end-to-end-in-live-buzz-2026-12-01--authoritative).

@@ -1,7 +1,7 @@
 /**
  * Value-free structure of XML documents: element paths, attribute names, counts and text
- * lengths, never values. Shared by the protocol probe (request logging) and by tests that
- * check `<custom>` definitions. Linear in input size and tolerant of malformed input.
+ * lengths, never values. Used by tests that check `<custom>` definitions (it was first written
+ * for the protocol probe's redacted request logging, removed 2026-12-02). Linear in input size and tolerant of malformed input.
  */
 
 export const MAX_DESCRIBED_ENTRIES = 200

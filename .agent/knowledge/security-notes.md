@@ -532,7 +532,7 @@ Track security-relevant boundaries, risks, and mitigation decisions.
 - Control or mitigation: The route is stateless. It logs only names and lengths: header names, query-parameter names, XML element paths and attribute names, form field names, JSON key paths, multipart part names. Values are never logged, and identifier-like names become `#digits` or `#id`. Output is capped at 200 entries, bodies at 4 MB, and requests at 120/min per client. Responses are static public XML.
 - Residual risk: Element and key *names* are logged, and a payload that encodes data in names could leak a fragment (mitigated by identifier redaction and character masking). Header and query names are visible.
 - Validation (test/review/path): `buzz/server/probe/probeRoute.test.ts` asserts that a sentinel value placed in headers, query, XML, form, nested XML, JSON and text bodies never appears in logs.
-- Follow-up action: Remove the probe once the protocol is recorded (`.agent/plans/buzz-custom-question-probe.md`).
+- Follow-up action: Done 2026-12-02: the probe endpoint and its request logging were removed (`.agent/plans/complete/buzz-custom-question-probe.md`). `describeXml`/`redactName` remain in `buzz/server/xmlShape.ts` for definition tests only.
 - Owner: Buzz CQ protocol discovery
 
 ## Buzz screenshot question: roles, answers and client-side scores

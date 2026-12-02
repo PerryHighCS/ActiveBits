@@ -1,6 +1,6 @@
 # Buzz Custom Question (Type C) Probe Plan
 
-## Status: Protocol confirmed in live Buzz; size and review-mode tests pending
+## Status: Complete (probe removed 2026-12-02)
 
 ## Goal
 
@@ -47,8 +47,8 @@ which answers POST with 405.
 
 ## Findings
 
-Recorded in [buzz/docs/PROTOCOL.md §0](../../buzz/docs/PROTOCOL.md)
-(authoritative), with results in [TESTING.md](../../buzz/docs/TESTING.md).
+Recorded in [buzz/docs/PROTOCOL.md §0](../../../buzz/docs/PROTOCOL.md)
+(authoritative), with results in [TESTING.md](../../../buzz/docs/TESTING.md).
 Summary: Buzz's server POSTs `text/xml` `<info>` (including the saved answer) to the
 custom URL; `<body>` must be CDATA; `CQ` save/restore works up to at least 2 MiB; there
 is no manual points box for an unscored answer, so `score|` client grading is next.
@@ -77,4 +77,5 @@ Decision: everything is hosted on ActiveBits (no print.mycode.run).
 - [ ] Grading: `1|` / `0.5|` prefix with 4-point question; teacher `setAnswer` in Review
 - [ ] Design production endpoint: POST-capable, body discarded unread, CDATA body,
       UI hosted by ActiveBits (inline or nested frame) with `CQ.setAnswer` bridge
-- [ ] Remove the probe (cleanup condition above)
+- [x] Remove the probe (cleanup condition above): done 2026-12-02 after the screenshot question was
+      confirmed in Buzz; code last present at commit `45af3a11`

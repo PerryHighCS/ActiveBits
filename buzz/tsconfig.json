@@ -21,7 +21,6 @@
   ],
   "exclude": [
     "node_modules",
-    "questions/*/client/**",
-    "server/**/*.dom.test.ts"
+    "questions/*/client/**"
   ]
 }
