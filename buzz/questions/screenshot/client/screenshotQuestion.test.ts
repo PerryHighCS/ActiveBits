@@ -114,8 +114,8 @@ void test('active student view shows saved screenshots and removing one saves wi
   assert.equal(run.root.querySelectorAll('button.abshot-thumb').length, 2, 'answering shows thumbnail buttons')
   assert.equal(run.el('controls')?.hidden, false)
   assert.equal(run.el('grade'), null)
-  assert.equal(run.el('count')?.textContent, '2 of 3 screenshots added.')
-  const remove = run.root.querySelector<HTMLButtonElement>('button[aria-label="Remove screenshot 1"]')
+  assert.equal(run.el('count')?.textContent, '2 of 3 images added.')
+  const remove = run.root.querySelector<HTMLButtonElement>('button[aria-label="Remove image 1"]')
   assert.ok(remove)
   remove.click()
   assert.deepEqual(run.sent, [answerOf([images[1] as { src: string; width: number; height: number }])])
@@ -155,7 +155,7 @@ void test('review and print views are read-only for students, with an empty-stat
     assert.equal(run.el('grade'), null, mode)
     assert.equal(run.root.querySelectorAll('.abshot-images button').length, 0, mode)
     assert.equal(run.el('images')?.classList.contains('abshot-thumbnails'), false, `${mode} shows full-size images`)
-    assert.match(run.root.textContent ?? '', /No screenshots were submitted/, mode)
+    assert.match(run.root.textContent ?? '', /No images were submitted/, mode)
   }
 })
 
@@ -206,19 +206,19 @@ void test('answering view opens a lightbox from a thumbnail, cycles screenshots 
   assert.ok(dialog && title && image)
   assert.equal(dialog.open, false)
 
-  const second = run.root.querySelector<HTMLButtonElement>('button[aria-label="View screenshot 2 of 2 full size"]')
+  const second = run.root.querySelector<HTMLButtonElement>('button[aria-label="View image 2 of 2 full size"]')
   assert.ok(second)
   assert.equal(second.getAttribute('aria-haspopup'), 'dialog')
   second.click()
   assert.equal(dialog.open, true)
-  assert.equal(title.textContent, 'Screenshot 2 of 2')
+  assert.equal(title.textContent, 'Image 2 of 2')
   assert.equal(image.getAttribute('src'), images[1]?.src)
   assert.equal(run.el('lightbox-prev')?.hidden, false)
 
   run.el<HTMLButtonElement>('lightbox-next')?.click()
-  assert.equal(title.textContent, 'Screenshot 1 of 2', 'next wraps around')
+  assert.equal(title.textContent, 'Image 1 of 2', 'next wraps around')
   dialog.dispatchEvent(new run.window.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
-  assert.equal(title.textContent, 'Screenshot 2 of 2')
+  assert.equal(title.textContent, 'Image 2 of 2')
 
   run.el<HTMLButtonElement>('lightbox-close')?.click()
   if (!dialog.open) dialog.dispatchEvent(new run.window.Event('close'))
@@ -285,8 +285,8 @@ void test('review mode cancels file drops without adding them', async () => {
 void test('a one-screenshot question disables adding once it has one, but still shows more saved ones', () => {
   const one = runQuestion({ max: 1, answer: answerOf([{ src: PNG_1PX, width: 1, height: 1 }]) })
   assert.equal(one.el<HTMLInputElement>('file')?.disabled, true)
-  assert.equal(one.el('count')?.textContent, '1 of 1 screenshot added.')
-  assert.match(one.el('controls')?.textContent ?? '', /One screenshot\./)
+  assert.equal(one.el('count')?.textContent, '1 of 1 image added.')
+  assert.match(one.el('controls')?.textContent ?? '', /One image\./)
 
   const lowered = runQuestion({ max: 1, answer: answerOf([{ src: PNG_1PX, width: 1, height: 1 }, { src: PNG_1PX, width: 2, height: 2 }]) })
   assert.equal(lowered.root.querySelectorAll('.abshot-images img').length, 2, 'lowering max never hides submitted screenshots')

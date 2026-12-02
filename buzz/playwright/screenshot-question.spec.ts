@@ -73,7 +73,7 @@ test('student adds a screenshot in a sandboxed Buzz-style frame and it is saved 
   const body = await fetchBody(page, false)
   await mountQuestion(page, { body, mode: 'Active' })
   const frame = page.frameLocator('#q')
-  await expect(frame.getByText('Add screenshots')).toBeVisible()
+  await expect(frame.getByText('Add Image')).toBeVisible()
   // No drop zone and no blank space: the empty answering view is just the button row.
   const heights = await frame.locator('.abshot').evaluate((root) => ({
     root: root.getBoundingClientRect().height,
@@ -96,7 +96,7 @@ test('student adds a screenshot in a sandboxed Buzz-style frame and it is saved 
 
   const png = await makePng(page, 2400, 900)
   await frame.locator('input[type="file"]').setInputFiles({ name: 'code.png', mimeType: 'image/png', buffer: png })
-  const thumbnail = frame.getByRole('button', { name: 'View screenshot 1 of 1 full size' })
+  const thumbnail = frame.getByRole('button', { name: 'View image 1 of 1 full size' })
   await expect(thumbnail).toBeVisible()
   await expect(frame.getByRole('status')).toHaveText('')
 
@@ -113,7 +113,7 @@ test('student adds a screenshot in a sandboxed Buzz-style frame and it is saved 
   const origins = await page.evaluate(() => (window as unknown as { __origins: string[] }).__origins)
   expect(origins).toEqual(['null'])
 
-  await frame.getByRole('button', { name: 'Remove screenshot 1' }).click()
+  await frame.getByRole('button', { name: 'Remove image 1' }).click()
   await expect(frame.locator('.abshot-images img')).toHaveCount(0)
   await expect.poll(async () => (await capturedAnswers(page)).at(-1)).toBe('')
 })
@@ -127,7 +127,7 @@ test('print keeps screen size (no blank tail), hides controls and keeps the teac
   await expect(frame.getByRole('group', { name: 'Teacher grading' })).toBeVisible()
   const contentHeight = () => frame.locator('.abshot-images').evaluate((el) => el.getBoundingClientRect().height)
   const screenImagesHeight = await contentHeight()
-  const screenImageWidth = await frame.getByRole('img', { name: 'Screenshot 1 of 1' }).evaluate((img) => img.getBoundingClientRect().width)
+  const screenImageWidth = await frame.getByRole('img', { name: 'Image 1 of 1' }).evaluate((img) => img.getBoundingClientRect().width)
   // Natural size (1200 px), never stretched, capped at the printable width (6.5in = 624 CSS px).
   expect(screenImageWidth).toBeCloseTo(624, 0)
 
@@ -170,24 +170,47 @@ test('answering view shows thumbnails that open an anchored lightbox', async ({ 
   await mountQuestion(page, { body, mode: 'Active', answer })
   const frame = page.frameLocator('#q')
 
-  const thumbnail = frame.getByRole('button', { name: 'View screenshot 2 of 2 full size' })
+  const thumbnail = frame.getByRole('button', { name: 'View image 2 of 2 full size' })
   const thumbBox = await thumbnail.evaluate((el) => el.getBoundingClientRect().toJSON() as DOMRect)
   expect(thumbBox.height).toBeLessThan(200)
 
+  // Remove control: a red circle × inside the thumbnail's top-right corner.
+  const remove = frame.getByRole('button', { name: 'Remove image 2' })
+  await expect(remove).toHaveText('×')
+  await expect(remove).toHaveCSS('border-radius', '50%')
+  await expect(remove).toHaveCSS('background-color', 'rgb(198, 40, 40)')
+  const removeBox = await remove.evaluate((el) => el.getBoundingClientRect().toJSON() as DOMRect)
+  expect(removeBox.right).toBeLessThanOrEqual(thumbBox.right)
+  expect(thumbBox.right - removeBox.right).toBeLessThan(10)
+  expect(removeBox.top - thumbBox.top).toBeLessThan(10)
+
+  // Thumbnails are centered while answering, left-aligned when printed.
+  const rowOffsets = () => frame.locator('.abshot-images').evaluate((row) => {
+    const box = row.getBoundingClientRect()
+    const figures = [...row.querySelectorAll('.abshot-figure')].map((figure) => figure.getBoundingClientRect())
+    return { left: Math.round(Math.min(...figures.map((f) => f.left)) - box.left), right: Math.round(box.right - Math.max(...figures.map((f) => f.right))) }
+  })
+  const centered = await rowOffsets()
+  expect(Math.abs(centered.left - centered.right)).toBeLessThanOrEqual(1)
+  expect(centered.left).toBeGreaterThan(100)
+  await page.emulateMedia({ media: 'print' })
+  expect((await rowOffsets()).left).toBe(0)
+  await page.emulateMedia({ media: 'screen' })
+
   await thumbnail.click()
-  const dialog = frame.getByRole('dialog', { name: 'Screenshot 2 of 2' })
+  const dialog = frame.getByRole('dialog', { name: 'Image 2 of 2' })
   await expect(dialog).toBeVisible()
   const dialogTop = await dialog.evaluate((el) => el.getBoundingClientRect().top + window.scrollY)
   expect(Math.abs(dialogTop - (thumbBox.top - 8))).toBeLessThan(4)
-  const shownWidth = await dialog.getByRole('img', { name: 'Screenshot 2 of 2' }).evaluate((img) => img.getBoundingClientRect().width)
+  const shownWidth = await dialog.getByRole('img', { name: 'Image 2 of 2' }).evaluate((img) => img.getBoundingClientRect().width)
   expect(shownWidth).toBeGreaterThan(thumbBox.width * 3)
   await expect(dialog.getByRole('button', { name: 'Close' })).toBeFocused()
 
   await page.keyboard.press('ArrowRight')
-  await expect(frame.getByRole('dialog', { name: 'Screenshot 1 of 2' })).toBeVisible()
+  await expect(frame.getByRole('dialog', { name: 'Image 1 of 2' })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(frame.getByRole('dialog')).toBeHidden()
-  await expect(frame.getByRole('button', { name: 'View screenshot 1 of 2 full size' })).toBeFocused()
+  await expect(frame.getByRole('button', { name: 'View image 1 of 2 full size' })).toBeFocused()
   expect(await capturedAnswers(page)).toEqual([])
 })
 
@@ -195,15 +218,15 @@ test('a ?max=1 question accepts one screenshot and then disables the picker', as
   const body = await fetchBody(page, false, '?max=1')
   await mountQuestion(page, { body, mode: 'Active' })
   const frame = page.frameLocator('#q')
-  await expect(frame.getByText('One screenshot.')).toBeVisible()
+  await expect(frame.getByText('One image.')).toBeVisible()
   const png = await makePng(page, 800, 300)
   const picker = frame.locator('input[type="file"]')
   await picker.setInputFiles([
     { name: 'a.png', mimeType: 'image/png', buffer: png },
     { name: 'b.png', mimeType: 'image/png', buffer: png },
   ])
-  await expect(frame.getByRole('button', { name: 'View screenshot 1 of 1 full size' })).toBeVisible()
-  await expect(frame.getByRole('status')).toContainText('Only 1 screenshot more fit')
+  await expect(frame.getByRole('button', { name: 'View image 1 of 1 full size' })).toBeVisible()
+  await expect(frame.getByRole('status')).toContainText('Only 1 image more fit')
   await expect(picker).toBeDisabled()
   await expect.poll(async () => (await capturedAnswers(page)).length).toBe(1)
 })
@@ -225,7 +248,7 @@ test('dragging a file onto the question shows the outline and adds it on drop', 
   await expect(frame.locator('.abshot')).toHaveCSS('outline-style', 'dashed')
   await target.dispatchEvent('drop', { dataTransfer })
   await expect(frame.locator('.abshot')).not.toHaveClass(/abshot-dragover/)
-  await expect(frame.getByRole('button', { name: 'View screenshot 1 of 1 full size' })).toBeVisible()
+  await expect(frame.getByRole('button', { name: 'View image 1 of 1 full size' })).toBeVisible()
   await expect.poll(async () => (await capturedAnswers(page)).length).toBe(1)
 })
 

@@ -34,7 +34,7 @@ test('catalog copies Buzz question text for the PPR preset to the clipboard', as
 test('catalog settings rewrite the Custom URL in every preset and ignore out-of-range values', async ({ page, baseURL }) => {
   await page.goto('/buzz')
   const base = `${baseURL ?? ''}/buzz/cq/screenshot`
-  const setting = page.getByLabel('Screenshots allowed')
+  const setting = page.getByLabel('Images allowed')
   await expect(setting).toHaveValue('3')
   const specs = page.locator('section', { has: page.getByRole('heading', { name: 'Screenshot response' }) }).locator('pre')
   await expect(specs.first()).toContainText(`Custom: ${base}\n`)

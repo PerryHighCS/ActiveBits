@@ -58,7 +58,7 @@ interface ScreenshotQuestionHooks {
   /** Buzz round-trips at least 2 MiB per answer (PROTOCOL §0.5); keep headroom. */
   const MAX_ANSWER_CHARS = 1_900_000
   const MAX_IMAGE_CHARS = Math.floor(MAX_ANSWER_CHARS / MAX_IMAGES) - 256
-  const screenshots = (n: number): string => `${n} screenshot${n === 1 ? '' : 's'}`
+  const imageCount = (n: number): string => `${n} image${n === 1 ? '' : 's'}`
   const MAX_DIMENSION = 1600
   const SCORE_PREFIX = /^(\d+(?:\.\d+)?)\|/
   const IMAGE_DATA_URL = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/
@@ -212,7 +212,7 @@ interface ScreenshotQuestionHooks {
         figure.className = 'abshot-figure'
         const img = document.createElement('img')
         img.src = image.src
-        img.alt = `Screenshot ${index + 1} of ${images.length}`
+        img.alt = `Image ${index + 1} of ${images.length}`
         img.width = image.width
         img.height = image.height
         if (editable) {
@@ -221,7 +221,7 @@ interface ScreenshotQuestionHooks {
           view.type = 'button'
           view.className = 'abshot-thumb'
           view.dataset.index = String(index)
-          view.setAttribute('aria-label', `View screenshot ${index + 1} of ${images.length} full size`)
+          view.setAttribute('aria-label', `View image ${index + 1} of ${images.length} full size`)
           view.setAttribute('aria-haspopup', 'dialog')
           view.addEventListener('click', () => openLightbox(index, view))
           view.append(img)
@@ -231,11 +231,13 @@ interface ScreenshotQuestionHooks {
           figure.append(img)
         }
         if (editable) {
+          // Red circle × in the thumbnail's top-right corner.
           const remove = document.createElement('button')
           remove.type = 'button'
           remove.className = 'abshot-remove'
-          remove.textContent = 'Remove'
-          remove.setAttribute('aria-label', `Remove screenshot ${index + 1}`)
+          remove.textContent = '×'
+          remove.setAttribute('aria-label', `Remove image ${index + 1}`)
+          remove.title = `Remove image ${index + 1}`
           remove.addEventListener('click', () => removeImage(index))
           figure.append(remove)
         }
@@ -244,11 +246,11 @@ interface ScreenshotQuestionHooks {
       if (images.length === 0 && !editable) {
         const empty = document.createElement('p')
         empty.className = 'abshot-empty'
-        empty.textContent = current.unreadable ? 'This answer could not be displayed.' : 'No screenshots were submitted.'
+        empty.textContent = current.unreadable ? 'This answer could not be displayed.' : 'No images were submitted.'
         list.append(empty)
       }
     }
-    if (count) count.textContent = `${images.length} of ${screenshots(MAX_IMAGES)} added.`
+    if (count) count.textContent = `${images.length} of ${imageCount(MAX_IMAGES)} added.`
     const full = images.length >= MAX_IMAGES
     if (fileInput) fileInput.disabled = full || busy
     root.setAttribute('aria-busy', String(busy))
@@ -260,10 +262,10 @@ interface ScreenshotQuestionHooks {
     if (!image || !lightboxImage) return
     lightboxIndex = index
     lightboxImage.src = image.src
-    lightboxImage.alt = `Screenshot ${index + 1} of ${images.length}`
+    lightboxImage.alt = `Image ${index + 1} of ${images.length}`
     lightboxImage.width = image.width
     lightboxImage.height = image.height
-    if (lightboxTitle) lightboxTitle.textContent = `Screenshot ${index + 1} of ${images.length}`
+    if (lightboxTitle) lightboxTitle.textContent = `Image ${index + 1} of ${images.length}`
     const single = images.length < 2
     if (lightboxPrev) lightboxPrev.hidden = single
     if (lightboxNext) lightboxNext.hidden = single
@@ -341,7 +343,7 @@ interface ScreenshotQuestionHooks {
         }
         scale *= 0.75
       }
-      throw new Error('This screenshot is too large even after shrinking it. Try cropping it.')
+      throw new Error('This image is too large even after shrinking it. Try cropping it.')
     } finally {
       bitmap.close()
     }
@@ -357,7 +359,7 @@ interface ScreenshotQuestionHooks {
     const rejected = files.length - accepted.length
     const room = MAX_IMAGES - images.length
     if (room <= 0) {
-      setStatus(`This question allows ${screenshots(MAX_IMAGES)}. Remove one before adding another.`, true)
+      setStatus(`This question allows ${imageCount(MAX_IMAGES)}. Remove one before adding another.`, true)
       return
     }
     if (accepted.length === 0) {
@@ -369,11 +371,11 @@ interface ScreenshotQuestionHooks {
     const next = images.slice()
     const problems: string[] = []
     for (const file of accepted.slice(0, room)) {
-      setStatus(`Processing screenshot ${next.length + 1}...`)
+      setStatus(`Processing image ${next.length + 1}...`)
       try {
         next.push(await encodeImage(file))
       } catch (error) {
-        problems.push(error instanceof Error ? error.message : 'A screenshot could not be processed.')
+        problems.push(error instanceof Error ? error.message : 'An image could not be processed.')
       }
     }
     busy = false
@@ -386,7 +388,7 @@ interface ScreenshotQuestionHooks {
       images = next
     }
     const notes: string[] = []
-    if (accepted.length > room) notes.push(`Only ${screenshots(room)} more fit (this question allows ${screenshots(MAX_IMAGES)}).`)
+    if (accepted.length > room) notes.push(`Only ${imageCount(room)} more fit (this question allows ${imageCount(MAX_IMAGES)}).`)
     if (rejected > 0) notes.push('Some files were skipped because they are not PNG, JPEG, WebP or GIF images.')
     notes.push(...problems)
     if (notes.length > 0) setStatus(notes.join(' '), true)
@@ -493,7 +495,7 @@ interface ScreenshotQuestionHooks {
     gradeClear?.addEventListener('click', clearGrade)
   }
   if (current.unreadable && editable) {
-    setStatus('Your saved answer could not be displayed. Adding a screenshot will replace it.', true)
+    setStatus('Your saved answer could not be displayed. Adding an image will replace it.', true)
   }
   render()
   recordScreenWidths()

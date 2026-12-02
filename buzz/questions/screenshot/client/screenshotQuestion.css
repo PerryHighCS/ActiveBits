@@ -23,9 +23,13 @@ html, body { margin: 0; padding: 0; }
    that shrank on paper would leave its lost height as blank space at the bottom of the frame. */
 .abshot-figure { margin: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .abshot-figure img { display: block; width: auto; height: auto; max-width: min(100%, 6.5in); max-height: 9in; }
-.abshot-remove { font: inherit; font-size: 12px; padding: 2px 10px; border: 1px solid #9aa5b1; border-radius: 4px; background: #fff; cursor: pointer; }
+/* Remove: red circle × over the thumbnail's top-right corner. */
+.abshot-thumbnails .abshot-figure { position: relative; }
+.abshot-remove { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; padding: 0; border: 2px solid #fff; border-radius: 50%; background: #c62828; color: #fff; font: 700 16px/1 system-ui, sans-serif; display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); }
+.abshot-remove:hover { background: #a61b1b; }
 /* Focus outlines are inset: the question has no padding, so outside outlines would be clipped at the frame edge. */
-.abshot-remove:focus-visible, .abshot-grade button:focus-visible, .abshot-grade input:focus-visible { outline: 3px solid #f0b429; outline-offset: -3px; }
+.abshot-grade button:focus-visible, .abshot-grade input:focus-visible { outline: 3px solid #f0b429; outline-offset: -3px; }
+.abshot-remove:focus-visible { outline: 3px solid #f0b429; outline-offset: 1px; }
 .abshot-empty { color: #52606d; font-style: italic; }
 .abshot-status { margin: 8px 0 0; font-size: 13px; }
 .abshot-status:empty { margin: 0; }
@@ -34,10 +38,11 @@ html, body { margin: 0; padding: 0; }
 .abshot-grade legend { font-weight: 600; }
 .abshot-grade-current { flex-basis: 100%; margin: 0; }
 .abshot-grade input { width: 6em; }
-.abshot-images.abshot-thumbnails { flex-direction: row; flex-wrap: wrap; }
-.abshot-thumbnails .abshot-figure { width: 180px; }
-.abshot-thumb { display: block; width: 100%; padding: 0; border: 0; border-radius: 6px; background: transparent; cursor: zoom-in; overflow: hidden; }
-.abshot-thumb img { display: block; width: 100%; height: 120px; object-fit: contain; border: 0; }
+.abshot-images.abshot-thumbnails { flex-direction: row; flex-wrap: wrap; justify-content: center; }
+.abshot-thumbnails .abshot-figure { width: auto; }
+.abshot-thumb { display: block; width: auto; padding: 0; border: 0; border-radius: 6px; background: transparent; cursor: zoom-in; overflow: hidden; }
+/* Thumbnails fit the image itself (no letterboxing), so the remove × sits on the image's corner. */
+.abshot-thumb img { display: block; width: auto; height: auto; max-width: 240px; max-height: 120px; border: 0; }
 .abshot-thumb:hover { box-shadow: inset 0 0 0 2px #2457c5; }
 .abshot-thumb:focus-visible { outline: 3px solid #f0b429; outline-offset: -3px; }
 /* Anchored at the clicked thumbnail (top set by script): the frame grows to fit, never scrolls. */
@@ -59,6 +64,8 @@ html, body { margin: 0; padding: 0; }
   .abshot-grade { display: block; border: 0; padding: 0; margin-top: 12px; }
   .abshot-grade > :not(.abshot-grade-current) { display: none !important; }
   .abshot-images { margin-top: 0 !important; }
+  /* Centering is for answering on screen only; printed thumbnails start at the left. */
+  .abshot-images.abshot-thumbnails { justify-content: flex-start; }
   /* Never larger than on screen (width recorded by the script); see recordScreenWidths. */
   .abshot-images:not(.abshot-thumbnails) .abshot-figure img { max-width: min(100%, 6.5in, var(--abshot-screen-width, 6.5in)); }
 }

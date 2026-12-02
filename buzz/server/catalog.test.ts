@@ -77,7 +77,7 @@ void test('GET /buzz serves the catalog using the request host', async (t: TestC
 
 void test('catalog renders labelled settings for type options and uses defaults in the initial URL', () => {
   const html = renderCatalogPage('https://ab.example', BUZZ_QUESTION_TYPES)
-  assert.match(html, /<label for="option-screenshot-max">Screenshots allowed<\/label>/)
+  assert.match(html, /<label for="option-screenshot-max">Images allowed<\/label>/)
   assert.match(html, /<input id="option-screenshot-max" type="number"[^>]* min="1" max="6" value="3" data-default="3" data-option-name="max" aria-describedby="option-screenshot-max-note">/)
   assert.match(html, /data-custom-url="https:\/\/ab\.example\/buzz\/cq\/screenshot"/)
   assert.ok(!html.includes('screenshot?max'), 'default options add no query')

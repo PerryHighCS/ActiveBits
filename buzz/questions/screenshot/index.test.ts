@@ -31,10 +31,10 @@ void test('student and teacher definitions are single-CDATA <custom> documents; 
 
 void test('the max option sets the root data attribute and help text', () => {
   const cases: Array<[Record<string, number>, string, string]> = [
-    [{}, '3', 'Up to 3 screenshots.'],
-    [{ max: 1 }, '1', 'One screenshot.'],
-    [{ max: 6 }, '6', 'Up to 6 screenshots.'],
-    [{ max: 99 }, '3', 'Up to 3 screenshots.'],
+    [{}, '3', 'Up to 3 images.'],
+    [{ max: 1 }, '1', 'One image.'],
+    [{ max: 6 }, '6', 'Up to 6 images.'],
+    [{ max: 99 }, '3', 'Up to 3 images.'],
   ]
   for (const [options, attribute, help] of cases) {
     const body = bodyOf(buildScreenshotDefinitions(options).student)

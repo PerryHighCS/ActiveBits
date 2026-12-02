@@ -21,8 +21,8 @@ const clientFile = (name: string): string => fileURLToPath(new URL(`./client/${n
  */
 export const SCREENSHOT_MAX_OPTION: BuzzQuestionOption = {
   name: 'max',
-  label: 'Screenshots allowed',
-  description: 'How many screenshots a student can add to this question.',
+  label: 'Images allowed',
+  description: 'How many images a student can add to this question.',
   default: 3,
   min: 1,
   max: 6,
@@ -45,7 +45,7 @@ export function buildScreenshotDefinitions(options: BuzzQuestionOptionValues = {
       .replace('{{GRADING_ATTRIBUTE}}', role === 'teacher' ? ' data-grading="teacher"' : '')
       .replace('{{GRADE_PANEL}}', role === 'teacher' ? gradePanel.trimEnd() : '')
       .replace('{{MAX_IMAGES}}', String(maxImages))
-      .replace('{{MAX_IMAGES_TEXT}}', maxImages === 1 ? 'One screenshot.' : `Up to ${maxImages} screenshots.`)
+      .replace('{{MAX_IMAGES_TEXT}}', maxImages === 1 ? 'One image.' : `Up to ${maxImages} images.`)
     return buildCustomDefinition(`<style>\n${css}</style>\n${html}<script>\n${script}</script>`)
   }
   return { student: build('student'), teacher: build('teacher') }
@@ -54,7 +54,7 @@ export function buildScreenshotDefinitions(options: BuzzQuestionOptionValues = {
 export const screenshotQuestionType: BuzzQuestionType = {
   id: 'screenshot',
   title: 'Screenshot response',
-  description: 'Students add screenshot files (up to 3 by default; set 1–6 below) with an Add screenshots button or drag and drop (no pasting, matching the AP PPR interface). Images are stored in Buzz with the attempt. Teachers grade in points from the submission view; screenshots print at full size.',
+  description: 'Students add screenshot files (up to 3 by default; set 1–6 below) with an Add Image button or drag and drop (no pasting, matching the AP PPR interface). Images are stored in Buzz with the attempt. Teachers grade in points from the submission view; images print at their on-screen size.',
   presets: [
     {
       label: 'Single question',
