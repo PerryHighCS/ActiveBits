@@ -58,7 +58,7 @@ async function mountTemplate(page: Page, questions: SlotQuestion[]): Promise<voi
   // questions follow in frames numbered from 0.
   template = template.replace(/<a:question \/>/g, () => {
     seen += 1
-    if (seen === 1) return '<div class="buzz-question buzz-name" style="break-inside:avoid"><div class="buzz-title">Name</div><input aria-label="Name" value="Ada Lovelace"><div class="question-score">Points: <input aria-label="Points" size="3"> / 0</div></div>'
+    if (seen === 1) return '<div class="buzz-question buzz-name" style="break-inside:avoid"><div class="buzz-title">Name</div><div class="mat-mdc-form-field" style="display:inline-block;width:180px"><div class="mdc-text-field mdc-text-field--filled mdc-text-field--disabled" style="background:#f0f0f0;width:180px"><input class="mat-mdc-input-element" aria-label="Name" value="Ada Lovelace" disabled style="width:150px;color:rgba(0,0,0,0.38);-webkit-text-fill-color:rgba(0,0,0,0.38)"></div></div><div class="question-score">Points: <input aria-label="Points" size="3"> / 0</div></div>'
     const index = slot++
     return `<div class="buzz-question" style="break-inside:avoid"><div class="buzz-title">Q${index + 1}</div><div class="question-score">Points: <input aria-label="Points" size="3"> / 4</div><iframe class="q" data-slot="${index}" sandbox="allow-scripts" style="width:700px;height:900px;border:0"></iframe></div>`
   })
@@ -119,6 +119,12 @@ test('in print the template hides prompts and frames and prints each screenshot 
   // The Name question prints first; Buzz's points boxes stay off the printout.
   await expect(page.getByRole('textbox', { name: 'Name' })).toBeVisible()
   await expect(page.locator('.ppr-item').first()).toContainText('Name')
+  // Buzz's disabled Material input prints in full contrast (black on no background).
+  const name = page.getByRole('textbox', { name: 'Name' })
+  await expect(name).toHaveCSS('color', 'rgb(0, 0, 0)')
+  await expect(name).toHaveCSS('-webkit-text-fill-color', 'rgb(0, 0, 0)')
+  await expect(name).toHaveCSS('opacity', '1')
+  await expect(page.locator('.ppr-name .mdc-text-field')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   await expect(page.locator('.question-score')).toHaveCount(5)
   for (const score of await page.locator('.question-score').all()) await expect(score).toBeHidden()
   await expect(page.locator('.ppr-item').first()).toHaveCSS('padding-left', '0px')
@@ -247,20 +253,32 @@ test('read-only views get a print button that prints once every question has han
     { mode: 'Review', answer: 'not a screenshot answer' },
     { mode: 'Review', answer: answerOf([{ src: png, width: 200, height: 100 }]) },
   ])
+  // Every readable question has handed over once before the click.
+  await expect(page.locator('iframe.ppr-replaced')).toHaveCount(3)
   // Record each print with the handoff state at that moment, instead of opening the dialog.
   await page.evaluate(() => {
-    const prints: string[][] = []
-    ;(window as unknown as { __prints: string[][] }).__prints = prints
-    window.print = () => { prints.push(Array.from(document.querySelectorAll('iframe.q'), (frame) => frame.getAttribute('data-ppr-handoff') ?? '')) }
+    const prints: Array<{ outcomes: string[]; counts: number[] }> = []
+    ;(window as unknown as { __prints: typeof prints }).__prints = prints
+    window.print = () => {
+      const frames = Array.from(document.querySelectorAll('iframe.q'))
+      prints.push({
+        outcomes: frames.map((frame) => frame.getAttribute('data-ppr-handoff') ?? ''),
+        counts: frames.map((frame) => Number(frame.getAttribute('data-ppr-handoff-count') ?? 0)),
+      })
+    }
   })
+  const countsBefore = await page.locator('iframe.q').evaluateAll((frames) => frames.map((frame) => Number(frame.getAttribute('data-ppr-handoff-count') ?? 0)))
   const button = page.getByRole('button', { name: 'Print submission' })
   await expect(button).toBeVisible()
   await button.click()
   // An unreadable answer is never handed over (its frame prints its own note), so the button
   // prints after its 3-second wait at the latest, with every readable question copied.
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __prints: string[][] }).__prints), { timeout: 6000 }).toEqual([
-    ['copied', 'copied', '', 'copied'],
-  ])
+  const prints = () => page.evaluate(() => (window as unknown as { __prints: Array<{ outcomes: string[]; counts: number[] }> }).__prints)
+  await expect.poll(prints, { timeout: 6000 }).toHaveLength(1)
+  const [printed] = await prints()
+  expect(printed?.outcomes).toEqual(['copied', 'copied', '', 'copied'])
+  // Questions that already had a copy were asked again and handed over after the click.
+  for (const slot of [0, 1, 3]) expect(printed?.counts[slot]).toBeGreaterThan(countsBefore[slot] ?? 0)
   await expect(button).toBeEnabled()
   await expect(page.getByRole('status')).toHaveText('')
   // The button itself never prints.

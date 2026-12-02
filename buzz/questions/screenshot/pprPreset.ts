@@ -16,7 +16,9 @@ export const PPR_PRESET: BuzzQuestionPreset = {
   label: 'AP CSP Personalized Project Reference (full assessment)',
   description: 'A Name question, then four screenshot questions: Procedure (i)/(ii) and List (i)/(ii). Paste them into an empty assessment, then upload the assessment template (Settings > Advanced assessment options > Upload resource). The template shows the College Board instructions while students answer; printouts show only the name, the question titles and full-size screenshots.',
   items: [
-    { type: 'F', text: 'Name' },
+    // Buzz sizes a fill-in-the-blank answer box from the underscores in its prompt (40 here);
+    // `a.` is the answer line, left empty: any name is accepted and nothing is auto-graded.
+    { type: 'F', text: `Name: ${'_'.repeat(40)}\na.` },
     { type: 'C', options: ['MaintainQuestionOrder'], text: 'Procedure (i)' },
     { type: 'C', text: 'Procedure (ii)' },
     { type: 'C', text: 'List (i)' },

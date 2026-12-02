@@ -23,6 +23,15 @@
   .ppr-checklist label { display: flex; gap: 8px; align-items: flex-start; padding-left: 10px; }
   .ppr-checklist input { margin-top: 3px; width: 18px; height: 18px; flex: none; }
   .ppr-print-copy { display: none; }
+  /* Buzz shows the saved Name answer in a disabled Material input (light gray on gray) in
+     read-only views and print; show it in full contrast so the printout says whose it is. */
+  .ppr-name input:disabled {
+    color: #000 !important;
+    -webkit-text-fill-color: #000 !important;
+    opacity: 1 !important;
+    background: transparent !important;
+  }
+  .ppr-name .mdc-text-field--disabled { background: transparent !important; }
   /* Shown by the script once a question hands over its images (read-only views only). */
   .ppr-toolbar { display: flex; align-items: center; gap: 12px; margin: 0; padding: 12px 16px 0; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
   .ppr-toolbar[hidden] { display: none; }
@@ -123,14 +132,15 @@
 
     // Greet every question (it then stays compact and uses the page lightbox) and ask read-only
     // ones for their print images; questions ignore what does not apply to their mode.
-    function greet(frame) {
+    // Background polling skips frames that already have a copy; printing (refresh) asks them all.
+    function greet(frame, refresh) {
       if (!frame.contentWindow) return;
       frame.contentWindow.postMessage({ type: HOST, v: 1 }, '*');
-      if (!frame.classList.contains('ppr-replaced')) frame.contentWindow.postMessage({ type: REQUEST, v: 1 }, '*');
+      if (refresh || !frame.classList.contains('ppr-replaced')) frame.contentWindow.postMessage({ type: REQUEST, v: 1 }, '*');
     }
 
-    function askFrames() {
-      questionFrames().forEach(greet);
+    function askFrames(refresh) {
+      questionFrames().forEach(function (frame) { greet(frame, refresh === true); });
     }
 
     // A blob: URL built from the validated bytes, so no string from a message is ever used as a URL.
@@ -154,7 +164,9 @@
       // A question announces itself when it loads (including late ones and reloads); greet it right
       // away. A reloaded frame starts over, so any copy from its previous load is dropped first.
       if (reply.type === READY && reply.v === 1) {
+        // The outcome belonged to the previous load; the new load must hand over again.
         removeCopy(frame);
+        delete frame.dataset.pprHandoff;
         greet(frame);
         return;
       }
@@ -242,10 +254,19 @@
       if (toolbar) toolbar.hidden = false;
     }
 
-    // Every question has answered a print request (copied or rejected; a rejected one prints its frame).
-    // A question with an unreadable answer never replies, so printing then waits out PRINT_WAIT_MS.
-    function allHandedOver() {
-      return questionFrames().every(function (frame) { return Boolean(frame.dataset.pprHandoff); });
+    function handoffCount(frame) {
+      return Number(frame.dataset.pprHandoffCount) || 0;
+    }
+
+    // Every question has answered this print's request (copied or rejected; a rejected one prints
+    // its frame): its handoff count passed the one recorded at the click, so an outcome from before
+    // the click (or from a load that has since reloaded) does not count. A question with an
+    // unreadable answer never replies, so printing then waits out PRINT_WAIT_MS.
+    function allHandedOverSince(before) {
+      return questionFrames().every(function (frame) {
+        var index = before.frames.indexOf(frame);
+        return handoffCount(frame) > (index < 0 ? 0 : before.counts[index]);
+      });
     }
 
     if (printButton) {
@@ -262,10 +283,11 @@
           printStatus.textContent = '';
           window.print();
         }
-        waiting = function () { if (allHandedOver()) finish(); };
+        var frames = questionFrames();
+        var before = { frames: frames, counts: frames.map(handoffCount) };
+        waiting = function () { if (allHandedOverSince(before)) finish(); };
         timer = setTimeout(finish, PRINT_WAIT_MS);
-        askFrames();
-        waiting();
+        askFrames(true);
       });
     }
 
