@@ -56,7 +56,42 @@ function findTagEnd(text: string, from: number): number {
 }
 
 const TAG_NAME_PATTERN = /^[^\s/>]+/
-const ATTRIBUTE_PATTERN = /([^\s="'/]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?/g
+const isSpace = (ch: string): boolean => ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f'
+
+/**
+ * Attribute names in a tag body (after the element name). Linear scanner: quoted text is
+ * always skipped, and only a name *before* `=` or whitespace is reported. A quoted fragment
+ * in malformed input (e.g. `<r ="value"/>`) can never be read as a name.
+ */
+export function scanAttributeNames(source: string): string[] {
+  const names: string[] = []
+  let i = 0
+  const skipQuoted = (): void => {
+    const quote = source[i] as string
+    const end = source.indexOf(quote, i + 1)
+    i = end === -1 ? source.length : end + 1
+  }
+  while (i < source.length) {
+    const ch = source[i] as string
+    if (isSpace(ch) || ch === '/' || ch === '=') {
+      i += 1
+    } else if (ch === '"' || ch === "'") {
+      skipQuoted()
+    } else {
+      const start = i
+      while (i < source.length && !isSpace(source[i] as string) && !'="\'/'.includes(source[i] as string)) i += 1
+      names.push(source.slice(start, i))
+      while (i < source.length && isSpace(source[i] as string)) i += 1
+      if (source[i] === '=') {
+        i += 1
+        while (i < source.length && isSpace(source[i] as string)) i += 1
+        if (source[i] === '"' || source[i] === "'") skipQuoted()
+        else while (i < source.length && !isSpace(source[i] as string)) i += 1
+      }
+    }
+  }
+  return names
+}
 
 /**
  * Describe the element structure of an XML (or XML-ish) document: unique element
@@ -107,7 +142,13 @@ export function describeXml(text: string): XmlShape {
       i = end === -1 ? text.length : end + 3
       continue
     }
-    if (text.startsWith('<?', lt) || text.startsWith('<!', lt)) {
+    if (text.startsWith('<?', lt)) {
+      // Processing instructions end only at `?>`; their data may contain `>` or `<`.
+      const end = text.indexOf('?>', lt + 2)
+      i = end === -1 ? text.length : end + 2
+      continue
+    }
+    if (text.startsWith('<!', lt)) {
       const end = text.indexOf('>', lt + 2)
       i = end === -1 ? text.length : end + 1
       continue
@@ -148,12 +189,12 @@ export function describeXml(text: string): XmlShape {
     if (entry) {
       entry.count += 1
       const attributeSource = tagBody.slice(nameMatch[0].length)
-      for (const match of attributeSource.matchAll(ATTRIBUTE_PATTERN)) {
+      for (const attributeName of scanAttributeNames(attributeSource)) {
         if (entry.attributes.size >= MAX_DESCRIBED_ENTRIES) {
           truncated = true
           break
         }
-        entry.attributes.add(redactName(match[1] ?? ''))
+        entry.attributes.add(redactName(attributeName))
       }
     }
     if (selfClosing) {

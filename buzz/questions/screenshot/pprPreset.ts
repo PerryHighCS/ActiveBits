@@ -23,9 +23,9 @@ export const PPR_PRESET: BuzzQuestionPreset = {
     {
       type: 'C',
       text: String.raw`[HTML]<p style="line-height: 1.6; margin: 0px 0px 10px; font-size: 15px; font-family: &quot;Segoe UI&quot;, Tahoma, Geneva, Verdana, sans-serif; font-weight: 400; text-align: start; text-transform: none;" data-pasted="true">The first program code segment must be a student-developed procedure that:</p>
-   <div style="font-family: &quot;Segoe UI&quot;, Tahoma, Geneva, Verdana, sans-serif; font-size: medium; font-weight: 400; text-align: start; text-transform: none;"><label for="requirement-name-type" style=" padding-left: 10px; border-radius: 6px;"><input type="checkbox" style=" margin-top: 3px; width: 18px; height: 18px;"><span style="font-size: 15px; line-height: 1.5;">Defines the procedure's name and return type (if necessary)<br>
-   </span></label><label for="requirement-parameters" style=" padding-left: 10px; border-radius: 6px;"><input type="checkbox" style=" margin-top: 3px; width: 18px; height: 18px;"><span style="font-size: 15px; line-height: 1.5;">Contains and uses one or more parameters that have an effect on the functionality of the procedure<br>
-   </span></label><label for="requirement-algorithm" style=" padding-left: 10px; border-radius: 6px;"><input type="checkbox" style=" margin-top: 3px; width: 18px; height: 18px;"><span style="font-size: 15px; line-height: 1.5;">Implements an algorithm that includes sequencing, selection, and iteration</span></label>
+   <div style="font-family: &quot;Segoe UI&quot;, Tahoma, Geneva, Verdana, sans-serif; font-size: medium; font-weight: 400; text-align: start; text-transform: none;"><label style=" padding-left: 10px; border-radius: 6px;"><input type="checkbox" style=" margin-top: 3px; width: 18px; height: 18px;"><span style="font-size: 15px; line-height: 1.5;">Defines the procedure's name and return type (if necessary)<br>
+   </span></label><label style=" padding-left: 10px; border-radius: 6px;"><input type="checkbox" style=" margin-top: 3px; width: 18px; height: 18px;"><span style="font-size: 15px; line-height: 1.5;">Contains and uses one or more parameters that have an effect on the functionality of the procedure<br>
+   </span></label><label style=" padding-left: 10px; border-radius: 6px;"><input type="checkbox" style=" margin-top: 3px; width: 18px; height: 18px;"><span style="font-size: 15px; line-height: 1.5;">Implements an algorithm that includes sequencing, selection, and iteration</span></label>
    </div><p></p>[/HTML]`,
     },
     {

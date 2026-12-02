@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { describeXml, MAX_DESCRIBED_DEPTH, MAX_DESCRIBED_ENTRIES, redactName } from './xmlShape.ts'
+import { describeXml, MAX_DESCRIBED_DEPTH, MAX_DESCRIBED_ENTRIES, redactName, scanAttributeNames } from './xmlShape.ts'
 
 const SECRET = 'SECRET-STUDENT-VALUE'
 
@@ -73,4 +73,27 @@ void test('describeXml closes the right element after unmatched and nested closi
   assert.deepEqual(shape.elements.map((e) => [e.path, e.count]), [
     ['r', 1], ['r/a', 2], ['r/a/b', 1], ['r/c', 1], ['s', 1],
   ])
+})
+
+void test('scanAttributeNames decision table: names only, quoted text never read as a name', () => {
+  const cases: Array<[string, string[]]> = [
+    [' a="1" b=\'2\' c=3 d', ['a', 'b', 'c', 'd']],
+    [' a = "x > y" /', ['a']],
+    [` ="${SECRET}"`, []],
+    [` '${SECRET}' a="1"`, ['a']],
+    [` a="unterminated ${SECRET}`, ['a']],
+    ['', []],
+  ]
+  for (const [input, expected] of cases) assert.deepEqual(scanAttributeNames(input), expected, input)
+})
+
+void test('describeXml never reports values from malformed attributes or processing instructions', () => {
+  const malformed = describeXml(`<r ="${SECRET}"/>`)
+  assert.deepEqual(malformed.elements, [{ path: 'r', count: 1, attributes: [], textLength: 0 }])
+  assert.deepEqual(describeXml('<r a="value"/>').elements[0]?.attributes, ['a'])
+
+  const pi = describeXml(`<?probe > <${SECRET}/> ?><r/>`)
+  assert.equal(pi.rootElement, 'r')
+  assert.deepEqual(pi.elements.map((e) => e.path), ['r'])
+  assert.ok(!JSON.stringify([malformed, pi]).includes(SECRET))
 })

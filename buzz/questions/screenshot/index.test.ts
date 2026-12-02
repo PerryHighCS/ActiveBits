@@ -53,3 +53,11 @@ void test('the PPR preset reproduces the authored Buzz assessment exactly, with 
   const fixture = readFileSync(new URL('./pprPreset.fixture.txt', import.meta.url), 'utf8').trimEnd()
   assert.equal(formatBuzzQuestionSpec('https://activebits-pr-399.onrender.com/buzz/cq/screenshot', PPR_PRESET.items), fixture)
 })
+
+void test('PPR checklist labels wrap their checkboxes without dangling for= attributes', () => {
+  const html = PPR_PRESET.items.map((item) => item.text).join('\n')
+  const labels = [...html.matchAll(/<label\b[^>]*>/g)].map((match) => match[0])
+  assert.equal(labels.length, 3)
+  for (const label of labels) assert.ok(!/\bfor=/.test(label), label)
+  assert.equal([...html.matchAll(/<label\b[^>]*><input type="checkbox"/g)].length, 3, 'each checkbox is nested in its label')
+})

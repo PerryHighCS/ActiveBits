@@ -1184,7 +1184,7 @@ Owner: `buzz/questions/screenshot/client/screenshotQuestion.ts` (browser) and `b
 - **Viewer role:** `parseBuzzViewer` reads only the opening `<info …>` tag (at most 8 KiB). `isteacher` matching `true|1|yes` (case-insensitive) gets the teacher definition (`data-grading="teacher"` plus the grade panel). Anything else, including a missing tag, gets the student definition. The rest of the body (which holds the saved answer) is discarded unread.
 - **Answer string** (`submission.answer`, written only through `CQ.setAnswer`): `[<points>|]ABSHOT1:<json>`, where `<json>` is `{"v":1,"images":[{"src","width","height"}]}`.
   - `src` must match `data:image/(png|jpeg|webp|gif);base64,…`. SVG is never accepted.
-  - New images are limited to the question's `max` option (`?max=N` on the `Custom:` URL, 1–6, default 3; resolved by `resolveQuestionOptions`; a missing or invalid value uses the default). Each new data URL is at most `floor(1_900_000/max) - 256` characters.
+  - New images are limited to the question's `max` option (`?max=N` on the `Custom:` URL, 1–6, default 3; resolved by `resolveQuestionOptions`; a missing or invalid value uses the default). Each new data URL is at most `floor(1_900_000/max) - 256` characters, and never more than the room left in the serialized answer. A new image is refused (existing images kept) when less than 20,000 characters remain, and the whole answer is never saved past 1,900,000 characters.
   - Readers accept up to 6 images (`ABSOLUTE_MAX_IMAGES`, equal to the option's max), so lowering `max` never hides or drops submitted screenshots.
   - Empty answer: `''`.
   - Student saves never carry a score prefix, and the data part never starts with a digit, so Buzz cannot misread it as a score.

@@ -58,6 +58,10 @@ interface ScreenshotQuestionHooks {
   /** Buzz round-trips at least 2 MiB per answer (PROTOCOL §0.5); keep headroom. */
   const MAX_ANSWER_CHARS = 1_900_000
   const MAX_IMAGE_CHARS = Math.floor(MAX_ANSWER_CHARS / MAX_IMAGES) - 256
+  /** JSON around one image entry (`{"src":"","width":…,"height":…},`), with headroom. */
+  const IMAGE_JSON_OVERHEAD = 96
+  /** Below this, no useful screenshot fits; refuse instead of shrinking to a smudge. */
+  const MIN_IMAGE_CHARS = 20_000
   const imageCount = (n: number): string => `${n} image${n === 1 ? '' : 's'}`
   const MAX_DIMENSION = 1600
   const SCORE_PREFIX = /^(\d+(?:\.\d+)?)\|/
@@ -313,7 +317,7 @@ interface ScreenshotQuestionHooks {
   }
 
   /** Downscale to MAX_DIMENSION, then try PNG, WebP and JPEG, shrinking until it fits the budget. */
-  async function encodeImage(file: Blob): Promise<ScreenshotImage> {
+  async function encodeImage(file: Blob, budgetChars: number): Promise<ScreenshotImage> {
     const bitmap = await loadBitmap(file)
     try {
       let scale = Math.min(1, MAX_DIMENSION / Math.max(bitmap.width, bitmap.height))
@@ -339,7 +343,7 @@ interface ScreenshotQuestionHooks {
           const src = canvas.toDataURL(type, quality)
           // Browsers that cannot encode a type fall back to PNG; skip those duplicates.
           if (!src.startsWith(`data:${type};`)) continue
-          if (src.length <= MAX_IMAGE_CHARS && IMAGE_DATA_URL.test(src)) return { src, width, height }
+          if (src.length <= budgetChars && IMAGE_DATA_URL.test(src)) return { src, width, height }
         }
         scale *= 0.75
       }
@@ -371,14 +375,28 @@ interface ScreenshotQuestionHooks {
     const next = images.slice()
     const problems: string[] = []
     for (const file of accepted.slice(0, room)) {
+      // Each image gets its share of the budget, but never more than the answer has left:
+      // saved images may have been encoded under a different `max`.
+      const remaining = MAX_ANSWER_CHARS - serializeAnswer(next, null).length - IMAGE_JSON_OVERHEAD
+      const budget = Math.min(MAX_IMAGE_CHARS, remaining)
+      if (budget < MIN_IMAGE_CHARS) {
+        problems.push('There is no room left in this answer for another image. Remove an image first.')
+        break
+      }
       setStatus(`Processing image ${next.length + 1}...`)
       try {
-        next.push(await encodeImage(file))
+        next.push(await encodeImage(file, budget))
       } catch (error) {
         problems.push(error instanceof Error ? error.message : 'An image could not be processed.')
       }
     }
     busy = false
+    if (next.length !== images.length && serializeAnswer(next, null).length > MAX_ANSWER_CHARS) {
+      // Defensive: never save past the answer budget; keep the existing images.
+      setStatus('These images are too large to save together. Remove an image or add a smaller one.', true)
+      render()
+      return
+    }
     if (next.length !== images.length) {
       if (!save(serializeAnswer(next, null))) {
         // save() already reported the error; keep the previous images and that message.

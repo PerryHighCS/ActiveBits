@@ -318,3 +318,43 @@ void test('a save Buzz rejects keeps the previous screenshots and the error mess
   assert.match(run.el('status')?.textContent ?? '', /did not accept/)
   assert.equal(run.root.querySelectorAll('.abshot-images img').length, 1, 'previous screenshots are kept')
 })
+
+void test('a new image never pushes the whole answer past the budget, even when saved images used a lower max', async () => {
+  // Saved under max=1: one image using almost the whole 1.9M-character answer budget.
+  const big = { src: `data:image/png;base64,${'A'.repeat(1_880_000)}`, width: 1600, height: 1000 }
+  const run = runQuestion({ max: 3, answer: answerOf([big]) })
+  const win = run.window as unknown as Record<string, unknown> & { HTMLCanvasElement: { prototype: Record<string, unknown> } }
+  let decoded = 0
+  win.createImageBitmap = () => { decoded += 1; return Promise.resolve({ width: 10, height: 10, close: () => undefined }) }
+  win.HTMLCanvasElement.prototype.getContext = () => ({ fillRect: () => undefined, drawImage: () => undefined, fillStyle: '' })
+  win.HTMLCanvasElement.prototype.toDataURL = () => PNG_1PX
+  const input = run.el<HTMLInputElement>('file')
+  assert.ok(input)
+  Object.defineProperty(input, 'files', { configurable: true, value: [new run.window.File(['x'], 'a.png', { type: 'image/png' })] })
+  input.dispatchEvent(new run.window.Event('change', { bubbles: true }))
+  for (let i = 0; i < 20 && !/no room left/.test(run.el('status')?.textContent ?? ''); i += 1) await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.match(run.el('status')?.textContent ?? '', /no room left/)
+  assert.equal(decoded, 0, 'the image is refused before encoding')
+  assert.deepEqual(run.sent, [])
+  assert.equal(run.root.querySelectorAll('.abshot-images img').length, 1)
+})
+
+void test('a new image is encoded within the room actually left in the answer', async () => {
+  const saved = { src: `data:image/png;base64,${'A'.repeat(1_500_000)}`, width: 1600, height: 1000 }
+  const run = runQuestion({ max: 3, answer: answerOf([saved]) })
+  const win = run.window as unknown as Record<string, unknown> & { HTMLCanvasElement: { prototype: Record<string, unknown> } }
+  win.createImageBitmap = () => Promise.resolve({ width: 1000, height: 500, close: () => undefined })
+  win.HTMLCanvasElement.prototype.getContext = () => ({ fillRect: () => undefined, drawImage: () => undefined, fillStyle: '' })
+  // PNG (500K) fits the per-image share (~633K) but not the ~400K left; JPEG (300K) fits.
+  win.HTMLCanvasElement.prototype.toDataURL = (type: string) => type === 'image/png'
+    ? `data:image/png;base64,${'P'.repeat(500_000)}`
+    : type === 'image/jpeg' ? `data:image/jpeg;base64,${'J'.repeat(300_000)}` : `data:image/png;base64,${'P'.repeat(500_000)}`
+  const input = run.el<HTMLInputElement>('file')
+  assert.ok(input)
+  Object.defineProperty(input, 'files', { configurable: true, value: [new run.window.File(['x'], 'a.png', { type: 'image/png' })] })
+  input.dispatchEvent(new run.window.Event('change', { bubbles: true }))
+  for (let i = 0; i < 40 && run.sent.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.equal(run.sent.length, 1)
+  assert.ok((run.sent[0] ?? '').length <= 1_900_000)
+  assert.match(run.sent[0] ?? '', /data:image\/jpeg;base64,J/)
+})
