@@ -51,6 +51,14 @@ interface PrintHandoffReply {
   grade: string | null
 }
 
+/** Asks an assessment template to show the lightbox over the Buzz page. */
+interface LightboxOpenRequest {
+  type: 'abshot-lightbox-open'
+  v: 1
+  index: number
+  images: ScreenshotImage[]
+}
+
 interface ScreenshotQuestionHooks {
   parseAnswer: (raw: unknown) => ParsedScreenshotAnswer
   serializeAnswer: (images: ScreenshotImage[], score: number | null) => string
@@ -79,6 +87,15 @@ interface ScreenshotQuestionHooks {
   const PRINT_REQUEST = 'abshot-print-request'
   const PRINT_REPLY = 'abshot-print-images'
   const PRINT_READY = 'abshot-print-ready'
+  /** From an assessment template: it hosts this question (compact layout, page-level lightbox). */
+  const HOST_HELLO = 'abshot-host'
+  const LIGHTBOX_OPEN = 'abshot-lightbox-open'
+  const LIGHTBOX_CLOSED = 'abshot-lightbox-closed'
+  /**
+   * Buzz grows a frame but never shrinks it, so the answering view starts compact and only takes
+   * its fixed 500px (room for the in-frame lightbox) when no template has answered by then.
+   */
+  const HOST_WAIT_MS = 1500
 
   function isFiniteNumber(value: unknown): value is number {
     return typeof value === 'number' && Number.isFinite(value)
@@ -188,6 +205,8 @@ interface ScreenshotQuestionHooks {
   let images = current.images.slice()
   let busy = false
   let lightboxIndex = -1
+  /** Target origin of the assessment template hosting this question, or null when standalone. */
+  let hostTarget: string | null = null
   /** Set by the print handoff below; resends the template's copy after a grade change. */
   let afterGradeChange: () => void = () => undefined
 
@@ -318,8 +337,21 @@ interface ScreenshotQuestionHooks {
     if (needed > (parseFloat(root.style.minHeight) || 0)) root.style.minHeight = `${needed}px`
   }
 
-  /** The lightbox covers the whole (500px) answering frame. */
+  /**
+   * The lightbox covers the whole (500px) answering frame, or, inside an assessment template,
+   * the template shows it over the whole Buzz page instead.
+   */
   function openLightbox(index: number): void {
+    if (hostTarget !== null) {
+      const request: LightboxOpenRequest = {
+        type: LIGHTBOX_OPEN,
+        v: 1,
+        index,
+        images: images.map(({ src, width, height }) => ({ src, width, height })),
+      }
+      window.parent.postMessage(request, hostTarget)
+      return
+    }
     if (!lightbox) return
     showLightboxImage(index)
     if (typeof lightbox.showModal === 'function') lightbox.showModal()
@@ -597,9 +629,10 @@ interface ScreenshotQuestionHooks {
    * underneath the copy), and only with images that passed `parseAnswer` validation. An
    * unreadable answer is not handed over, so the frame keeps printing its own note.
    *
-   * A read-only frame announces itself (`abshot-print-ready`, no data) when it loads, so a
-   * template asks frames that load late too. Once asked, the frame resends the handoff after
-   * every grade change, so a printed grade is never stale.
+   * Every frame announces itself (`abshot-print-ready`, no data) when it loads, so a template
+   * greets and asks frames that load late too. Once asked, the frame resends the handoff after
+   * every grade change, so a printed grade is never stale. A template's `abshot-host` greeting
+   * keeps the answering view compact and moves the lightbox to the template page.
    */
   const handoffAvailable = (): boolean => !editable && connected && !current.unreadable
   let handoffTarget: string | null = null
@@ -616,15 +649,34 @@ interface ScreenshotQuestionHooks {
   }
   afterGradeChange = sendPrintHandoff
 
-  if (window.parent !== window) {
+  // Buzz's page has a real origin; an opaque (sandboxed) parent can only be addressed with '*'.
+  const replyTarget = (origin: string): string => (origin === 'null' || origin === '' ? '*' : origin)
+
+  function useFixedHeight(): void {
+    if (hostTarget === null) root.classList.add('abshot-fixed-height')
+  }
+
+  if (window.parent === window) {
+    useFixedHeight()
+  } else {
+    const hostTimer = editable ? window.setTimeout(useFixedHeight, HOST_WAIT_MS) : 0
     window.addEventListener('message', (event: MessageEvent<unknown>) => {
       if (event.source !== window.parent) return
-      const request = event.data as { type?: unknown; v?: unknown } | null
-      if (typeof request !== 'object' || request === null || request.type !== PRINT_REQUEST || request.v !== 1) return
-      // Buzz's page has a real origin; an opaque (sandboxed) parent can only be addressed with '*'.
-      handoffTarget = event.origin === 'null' || event.origin === '' ? '*' : event.origin
-      sendPrintHandoff()
+      const message = event.data as { type?: unknown; v?: unknown; index?: unknown } | null
+      if (typeof message !== 'object' || message === null || message.v !== 1) return
+      if (message.type === PRINT_REQUEST) {
+        handoffTarget = replyTarget(event.origin)
+        sendPrintHandoff()
+      } else if (message.type === HOST_HELLO && hostTarget === null && !root.classList.contains('abshot-fixed-height')) {
+        // A template answered before the fixed height was applied: stay compact, use its lightbox.
+        window.clearTimeout(hostTimer)
+        hostTarget = replyTarget(event.origin)
+        root.classList.add('abshot-hosted')
+      } else if (message.type === LIGHTBOX_CLOSED && hostTarget !== null && typeof message.index === 'number') {
+        list?.querySelector<HTMLButtonElement>(`.abshot-thumb[data-index="${String(Math.trunc(message.index))}"]`)?.focus()
+      }
     })
-    if (handoffAvailable()) window.parent.postMessage({ type: PRINT_READY, v: 1 }, '*')
+    // Data-free announcement, so a template can greet and ask frames that load late too.
+    window.parent.postMessage({ type: PRINT_READY, v: 1 }, '*')
   }
 })()

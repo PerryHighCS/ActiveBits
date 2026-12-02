@@ -50,7 +50,11 @@ html, body { margin: 0; padding: 0; }
   .abshot { padding: 16px; }
   /* Use the 500px: controls at the top, thumbnails centered in the space below, status at the bottom;
      with no images yet, the controls sit in the middle. */
-  .abshot[data-mode="Active"] { min-height: 500px; display: flex; flex-direction: column; }
+  .abshot[data-mode="Active"] { display: flex; flex-direction: column; }
+  /* Only without an assessment template (the script adds the class): inside one, the template
+     hosts the lightbox and the question stays compact. */
+  .abshot[data-mode="Active"].abshot-fixed-height { min-height: 500px; }
+  .abshot[data-mode="Active"].abshot-hosted .abshot-images.abshot-thumbnails { padding-block: 20px 8px; }
   .abshot[data-mode="Active"] .abshot-images.abshot-thumbnails { flex: 1 1 auto; align-items: center; align-content: center; padding-bottom: 28px; }
   .abshot[data-mode="Active"] .abshot-images:empty { display: none; }
   .abshot[data-mode="Active"]:has(.abshot-images:empty) .abshot-controls { margin-block: auto; padding: 0; }

@@ -9,7 +9,10 @@
   screenshots itself at full size: each screenshot question hands its images to this page
   (message 'abshot-print-request' / 'abshot-print-images'), because Chrome cuts a frame at
   page edges but moves a whole image to the next page. A question that does not answer
-  prints its own frame as before. Nothing is sent anywhere: the images stay on this page.
+  prints its own frame as before. While answering, the template also greets each question
+  ('abshot-host'), so it stays compact and its thumbnails open a full-window lightbox on this
+  page ('abshot-lightbox-open') instead of a small one inside the frame.
+  Nothing is sent anywhere: the images stay on this page.
 -->
 <style>
   .ppr-prompt { margin: 0 0 12px; font: 400 15px/1.6 "Segoe UI", Tahoma, Geneva, Verdana, sans-serif; }
@@ -24,7 +27,20 @@
     .ppr-prompt, .ppr-item { padding-left: 16px; padding-right: 16px; }
     .ppr-prompt:first-of-type { padding-top: 12px; }
   }
+  .ppr-lightbox { width: calc(100vw - 32px); max-width: none; height: calc(100vh - 32px); max-height: none; margin: auto; padding: 12px; border: 0; border-radius: 8px; background: #fff; color: #1f2933; box-sizing: border-box; overflow: hidden; }
+  .ppr-lightbox[open] { display: flex; flex-direction: column; }
+  .ppr-lightbox::backdrop { background: rgba(15, 23, 42, 0.75); }
+  .ppr-lightbox-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; padding-right: 40px; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .ppr-lightbox-title { margin: 0 8px 0 0; font-size: 15px; font-weight: 600; }
+  .ppr-lightbox-step { font: inherit; padding: 3px 12px; border: 1px solid #9aa5b1; border-radius: 4px; background: #fff; color: #1f2933; cursor: pointer; }
+  .ppr-lightbox-step[hidden] { display: none; }
+  .ppr-lightbox-close { position: absolute; top: 10px; right: 10px; width: 32px; height: 32px; padding: 0; border: 2px solid #fff; border-radius: 50%; background: #c62828; color: #fff; font: 700 20px/1 system-ui, sans-serif; display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); }
+  .ppr-lightbox button:focus-visible, .ppr-lightbox-view:focus-visible { outline: 3px solid #f0b429; outline-offset: 2px; }
+  /* Full size; scroll when larger than the window. */
+  .ppr-lightbox-view { flex: 1 1 auto; min-height: 0; overflow: auto; }
+  .ppr-lightbox-view img { display: block; max-width: none; margin: 0 auto; }
   @media print {
+    .ppr-lightbox { display: none !important; }
     .ppr-prompt { display: none !important; }
     iframe.ppr-replaced { display: none !important; }
     /* Keep the question title with its first screenshot. */
@@ -80,6 +96,9 @@
     var REQUEST = 'abshot-print-request';
     var REPLY = 'abshot-print-images';
     var READY = 'abshot-print-ready';
+    var HOST = 'abshot-host';
+    var LIGHTBOX_OPEN = 'abshot-lightbox-open';
+    var LIGHTBOX_CLOSED = 'abshot-lightbox-closed';
     var MAX_IMAGES = 6;
     var IMAGE_DATA_URL = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/;
 
@@ -87,12 +106,16 @@
       return Array.prototype.slice.call(document.querySelectorAll('.ppr-item iframe[sandbox][srcdoc]'));
     }
 
+    // Greet every question (it then stays compact and uses the page lightbox) and ask read-only
+    // ones for their print images; questions ignore what does not apply to their mode.
+    function greet(frame) {
+      if (!frame.contentWindow) return;
+      frame.contentWindow.postMessage({ type: HOST, v: 1 }, '*');
+      if (!frame.classList.contains('ppr-replaced')) frame.contentWindow.postMessage({ type: REQUEST, v: 1 }, '*');
+    }
+
     function askFrames() {
-      questionFrames().forEach(function (frame) {
-        if (!frame.classList.contains('ppr-replaced') && frame.contentWindow) {
-          frame.contentWindow.postMessage({ type: REQUEST, v: 1 }, '*');
-        }
-      });
+      questionFrames().forEach(greet);
     }
 
     // A blob: URL built from the validated bytes, so no string from a message is ever used as a URL.
@@ -113,20 +136,20 @@
       var reply = event.data;
       var frame = questionFrames().filter(function (candidate) { return candidate.contentWindow === event.source; })[0];
       if (!frame || !reply) return;
-      // A question that loads late announces itself; ask it right away.
+      // A question announces itself when it loads (including late ones); greet it right away.
       if (reply.type === READY && reply.v === 1) {
-        frame.contentWindow.postMessage({ type: REQUEST, v: 1 }, '*');
+        greet(frame);
+        return;
+      }
+      if (reply.type === LIGHTBOX_OPEN && reply.v === 1 && Array.isArray(reply.images)) {
+        openLightbox(frame, reply.images, reply.index);
         return;
       }
       if (reply.type !== REPLY || reply.v !== 1 || !Array.isArray(reply.images)) return;
 
       var copy = document.createElement('div');
       copy.className = 'ppr-print-copy';
-      var urls = [];
-      reply.images.slice(0, MAX_IMAGES).forEach(function (image) {
-        var url = image && typeof image.src === 'string' ? imageUrl(image.src) : null;
-        if (url) urls.push(url);
-      });
+      var urls = imageUrls(reply.images);
       urls.forEach(function (url, index) {
         var img = document.createElement('img');
         img.src = url;
@@ -155,6 +178,102 @@
       frame.classList.add('ppr-replaced');
       allowBreaksAround(frame);
     });
+
+    function imageUrls(list) {
+      var urls = [];
+      list.slice(0, MAX_IMAGES).forEach(function (image) {
+        var url = image && typeof image.src === 'string' ? imageUrl(image.src) : null;
+        if (url) urls.push(url);
+      });
+      return urls;
+    }
+
+    // Page-level lightbox: a question inside this template asks for it instead of drawing one in
+    // its own frame, so it can be the size of the window and the question frame stays compact.
+    var box = null;
+    var boxState = { frame: null, urls: [], index: 0 };
+
+    function el(tag, className, text) {
+      var node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text) node.textContent = text;
+      return node;
+    }
+
+    function buildLightbox() {
+      var dialog = el('dialog', 'ppr-lightbox');
+      dialog.setAttribute('aria-labelledby', 'ppr-lightbox-title');
+      var bar = el('div', 'ppr-lightbox-bar');
+      var title = el('h2', 'ppr-lightbox-title');
+      title.id = 'ppr-lightbox-title';
+      var prev = el('button', 'ppr-lightbox-step', 'Previous');
+      prev.type = 'button';
+      prev.setAttribute('aria-label', 'Previous image');
+      var next = el('button', 'ppr-lightbox-step', 'Next');
+      next.type = 'button';
+      next.setAttribute('aria-label', 'Next image');
+      var close = el('button', 'ppr-lightbox-close', '\u00d7');
+      close.type = 'button';
+      close.setAttribute('aria-label', 'Close');
+      bar.append(title, prev, next);
+      var view = el('div', 'ppr-lightbox-view');
+      view.tabIndex = 0;
+      view.setAttribute('aria-label', 'Full-size image (scrollable)');
+      var img = el('img');
+      view.append(img);
+      dialog.append(close, bar, view);
+      prev.addEventListener('click', function () { step(-1); });
+      next.addEventListener('click', function () { step(1); });
+      close.addEventListener('click', function () { dialog.close(); });
+      dialog.addEventListener('click', function (event) { if (event.target === dialog) dialog.close(); });
+      dialog.addEventListener('keydown', function (event) {
+        if (event.target === view) return; // arrow keys scroll the image there
+        if (event.key === 'ArrowLeft') { event.preventDefault(); step(-1); }
+        if (event.key === 'ArrowRight') { event.preventDefault(); step(1); }
+      });
+      dialog.addEventListener('close', function () {
+        var frame = boxState.frame;
+        boxState.urls.forEach(function (url) { URL.revokeObjectURL(url); });
+        boxState = { frame: null, urls: [], index: 0 };
+        img.removeAttribute('src');
+        // Focus goes back to the thumbnail that opened it.
+        if (frame && frame.contentWindow) {
+          frame.focus();
+          frame.contentWindow.postMessage({ type: LIGHTBOX_CLOSED, v: 1, index: lastIndex }, '*');
+        }
+      });
+      document.body.appendChild(dialog);
+      return { dialog: dialog, title: title, prev: prev, next: next, close: close, view: view, img: img };
+    }
+
+    var lastIndex = 0;
+    function show(index) {
+      var count = boxState.urls.length;
+      boxState.index = (index + count) % count;
+      lastIndex = boxState.index;
+      box.img.src = boxState.urls[boxState.index];
+      box.img.alt = 'Image ' + (boxState.index + 1) + ' of ' + count;
+      box.title.textContent = 'Image ' + (boxState.index + 1) + ' of ' + count;
+      box.prev.hidden = count < 2;
+      box.next.hidden = count < 2;
+      box.view.scrollTop = 0;
+      box.view.scrollLeft = 0;
+    }
+
+    function step(delta) {
+      if (boxState.urls.length > 0) show(boxState.index + delta);
+    }
+
+    function openLightbox(frame, images, index) {
+      var urls = imageUrls(images);
+      if (urls.length === 0) return;
+      if (!box) box = buildLightbox();
+      if (box.dialog.open) box.dialog.close();
+      boxState = { frame: frame, urls: urls, index: 0 };
+      show(typeof index === 'number' && isFinite(index) ? Math.max(0, Math.min(urls.length - 1, Math.trunc(index))) : 0);
+      box.dialog.showModal();
+      box.close.focus();
+    }
 
     // Buzz keeps each question block on one page in print. A block holding full-size screenshots
     // is usually taller than a page, so Chrome would push it to a fresh page (leaving a blank tail

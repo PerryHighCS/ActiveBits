@@ -71,5 +71,6 @@ reviews and grades the answers; ActiveBits stores nothing. Protocol:
 - [x] Assessment template experiments in Buzz (2026-12-02): template applies on screen and in print; `<style>`, inline styles, `<script>` and page breaks work; every item takes one `<a:question />` slot; question frames sit directly in the page (no wrapper frame)
 - [x] PPR template: instructions in the template (hidden in print), four titled questions, print handoff so screenshots print at full size and never cut
 - [ ] Live Buzz: PPR template print handoff (frames replaced in print, screenshots whole across page breaks)
-- [ ] Template-hosted lightbox: open screenshots in a full-window viewer on the Buzz page via the same message channel (follow-up)
+- [x] Template-hosted lightbox and compact answering view (`abshot-host`, `abshot-lightbox-open`); standalone questions take the fixed 500px after a 1.5s wait
+- [ ] Live Buzz: template lightbox opens over the page, focus returns to the thumbnail, answering frames stay compact
 - [x] Remove the probe once the screenshot question is confirmed in Buzz (2026-12-02)

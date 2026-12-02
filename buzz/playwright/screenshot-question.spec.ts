@@ -80,6 +80,9 @@ test('student adds a screenshot in a sandboxed Buzz-style frame and it is saved 
   await mountQuestion(page, { body, mode: 'Active' })
   const frame = page.frameLocator('#q')
   await expect(frame.getByText('Add Image')).toBeVisible()
+  // Without an assessment template the view takes its fixed height once the short wait for one ends
+  // (it starts compact because Buzz never shrinks a frame).
+  await expect(frame.locator('.abshot')).toHaveClass(/abshot-fixed-height/)
   // No drop zone; the answering view is a fixed 500px (Buzz sizes the frame once), print is not.
   const heights = await frame.locator('.abshot').evaluate((root) => ({
     root: root.getBoundingClientRect().height,

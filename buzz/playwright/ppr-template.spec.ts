@@ -165,8 +165,8 @@ test('a grade change after the handoff updates the printed copy, and read-only q
     { mode: 'Active', answer: '' },
     { mode: 'Review', answer: '' },
   ])
-  // The three read-only questions announce themselves; the Active one does not.
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __ready: number[] }).__ready.length)).toBe(3)
+  // Every question announces itself when it loads, so the template can greet late ones too.
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __ready: number[] }).__ready.length)).toBe(4)
   const copy = page.locator('.ppr-print-copy').first()
   await expect(copy).toContainText('Current grade: 3 / 4.')
 
@@ -178,4 +178,49 @@ test('a grade change after the handoff updates the printed copy, and read-only q
   await expect(page.locator('.ppr-print-copy').first()).toContainText('Not graded yet.')
   // Still exactly one copy per replaced frame.
   await expect(page.locator('iframe[data-slot="0"] + .ppr-print-copy')).toHaveCount(1)
+})
+
+test('inside the template an answering question stays compact and opens a full-window lightbox on the page', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 800 })
+  await page.goto('about:blank')
+  const tall = await makePngDataUrl(page, 600, 1200)
+  const small = await makePngDataUrl(page, 200, 100)
+  await mountTemplate(page, [
+    { mode: 'Active', answer: answerOf([{ src: tall, width: 600, height: 1200 }, { src: small, width: 200, height: 100 }]) },
+    { mode: 'Active', answer: '' },
+    { mode: 'Review', answer: '' },
+    { mode: 'Review', answer: '' },
+  ])
+  const frame = page.frameLocator('iframe[data-slot="0"]')
+  const root = frame.locator('.abshot')
+  await expect(root).toHaveClass(/abshot-hosted/)
+  // Well past the wait for a template: still compact, never the standalone 500px.
+  await page.waitForTimeout(2000)
+  await expect(root).not.toHaveClass(/abshot-fixed-height/)
+  expect(await root.evaluate((el) => el.getBoundingClientRect().height)).toBeLessThan(450)
+  await expect(page.frameLocator('iframe[data-slot="1"]').locator('.abshot')).not.toHaveClass(/abshot-fixed-height/)
+
+  await frame.getByRole('button', { name: 'View image 2 of 2 full size' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Image 2 of 2' })
+  await expect(dialog).toBeVisible()
+  // The in-frame lightbox stays closed; the page one fills the window.
+  await expect(frame.locator('dialog.abshot-lightbox')).not.toHaveAttribute('open', '')
+  const box = await dialog.evaluate((el) => el.getBoundingClientRect())
+  expect(box.width).toBeGreaterThan(900)
+  expect(box.height).toBeGreaterThan(700)
+  await expect(page.getByRole('button', { name: 'Close' })).toBeFocused()
+
+  await page.getByRole('button', { name: 'Previous image' }).click()
+  await expect(page.getByRole('heading', { name: 'Image 1 of 2' })).toBeVisible()
+  // Full size: the 600x1200 image is not scaled down; the view scrolls instead.
+  const image = page.locator('dialog.ppr-lightbox img')
+  expect(await image.evaluate((img) => Math.round(img.getBoundingClientRect().height))).toBe(1200)
+  expect(await image.getAttribute('src')).toMatch(/^blob:/)
+  await page.keyboard.press('ArrowRight')
+  await expect(page.getByRole('heading', { name: 'Image 2 of 2' })).toBeVisible()
+
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  // Focus returns to the thumbnail that is showing.
+  await expect(frame.getByRole('button', { name: 'View image 2 of 2 full size' })).toBeFocused()
 })
