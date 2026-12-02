@@ -52,7 +52,8 @@ async function mountTemplate(page: Page, questions: SlotQuestion[]): Promise<voi
   expect(response.status()).toBe(200)
   let template = await response.text()
   let slot = 0
-  template = template.replace(/<a:question \/>/g, () => `<iframe class="q" data-slot="${slot++}" sandbox="allow-scripts" style="width:700px;height:900px;border:0"></iframe>`)
+  // Like Buzz: each question is a titled block that print keeps on one page.
+  template = template.replace(/<a:question \/>/g, () => `<div class="buzz-question" style="break-inside:avoid"><div class="buzz-title">Q${slot + 1}</div><iframe class="q" data-slot="${slot++}" sandbox="allow-scripts" style="width:700px;height:900px;border:0"></iframe></div>`)
   expect(slot).toBe(questions.length)
   await page.setContent(`<!doctype html><html><body>${template}</body></html>`)
   for (const [index, question] of questions.entries()) {
@@ -110,6 +111,13 @@ test('in print the template hides prompts and frames and prints each screenshot 
   expect(sizes[1]?.width).toBe(Math.round(Math.min(1400, columnWidth)))
   expect(sizes[1]?.height).toBe(Math.round(300 * Math.min(1400, columnWidth) / 1400))
   await expect(first).toContainText('Current grade: 3 / 4.')
+  // The title stays with the first image, but the question block may now break between images
+  // instead of jumping to a fresh page; a question that kept its frame keeps Buzz's rule.
+  await expect(first).toHaveCSS('break-before', 'avoid')
+  const blockBreaks = await page.locator('.buzz-question').evaluateAll((blocks) => blocks.map((block) => getComputedStyle(block).breakInside))
+  expect(blockBreaks).toEqual(['auto', 'auto', 'avoid', 'avoid'])
+  const slotBreak = await page.locator('.ppr-item').first().evaluate((item) => getComputedStyle(item).breakInside)
+  expect(slotBreak).toBe('auto')
   await expect(page.locator('.ppr-print-copy').nth(1)).toHaveText('No images were submitted.')
 })
 

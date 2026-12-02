@@ -45,6 +45,9 @@ html, body { margin: 0; padding: 0; }
 /* While answering the question is a fixed 500px tall (screen only): Buzz sizes the frame once and the
    full-frame lightbox fits without growing it (Buzz never shrinks a frame). */
 @media screen {
+  /* Breathing room inside the frame (box-sizing keeps the answering view at 500px). Print has none:
+     the paper's own margins do that job and the images keep the full printable width. */
+  .abshot { padding: 16px; }
   /* Use the 500px: controls at the top, thumbnails centered in the space below, status at the bottom;
      with no images yet, the controls sit in the middle. */
   .abshot[data-mode="Active"] { min-height: 500px; display: flex; flex-direction: column; }

@@ -21,7 +21,8 @@
   @media print {
     .ppr-prompt { display: none !important; }
     iframe.ppr-replaced { display: none !important; }
-    .ppr-print-copy { display: block; }
+    /* Keep the question title with its first screenshot. */
+    .ppr-print-copy { display: block; break-before: avoid; page-break-before: avoid; }
     .ppr-print-copy img {
       display: block;
       width: auto;
@@ -119,7 +120,19 @@
       if (previous && previous.classList.contains('ppr-print-copy')) previous.remove();
       frame.insertAdjacentElement('afterend', copy);
       frame.classList.add('ppr-replaced');
+      allowBreaksAround(frame);
     });
+
+    // Buzz keeps each question block on one page in print. A block holding full-size screenshots
+    // is usually taller than a page, so Chrome would push it to a fresh page (leaving a blank tail
+    // behind) and then split it anyway. Let the blocks around a replaced frame break between
+    // images instead; each image still never splits.
+    function allowBreaksAround(frame) {
+      for (var el = frame.parentElement; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+        el.style.setProperty('break-inside', 'auto', 'important');
+        el.style.setProperty('page-break-inside', 'auto', 'important');
+      }
+    }
 
     // Questions load after this script; keep asking for a while, and once more before printing.
     askFrames();

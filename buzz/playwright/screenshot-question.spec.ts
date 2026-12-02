@@ -87,6 +87,9 @@ test('student adds a screenshot in a sandboxed Buzz-style frame and it is saved 
   }))
   expect(heights.root).toBeCloseTo(500, 0)
   expect(heights.controls).toBeLessThan(200)
+  // Padding inside the frame on screen, counted within the 500px.
+  await expect(frame.locator('.abshot')).toHaveCSS('padding-top', '16px')
+  await expect(frame.locator('.abshot')).toHaveCSS('padding-left', '16px')
   // With no images yet, the controls sit in the middle of the 500px view.
   const controlsMid = await frame.locator('.abshot-controls').evaluate((el) => { const r = el.getBoundingClientRect(); return r.top + r.height / 2 })
   expect(Math.abs(controlsMid - 250)).toBeLessThan(15)
@@ -152,6 +155,8 @@ test('print keeps screen size (no blank tail), hides controls and keeps the teac
 
   // Paper: Buzz keeps the frame's screen height but lays it out at the printable width.
   await page.emulateMedia({ media: 'print' })
+  // No frame padding on paper: the page margins do that, and images keep the full printable width.
+  await expect(page.frameLocator('#q').locator('.abshot')).toHaveCSS('padding-top', '0px')
   await page.locator('#q').evaluate((iframe) => { (iframe as HTMLIFrameElement).style.width = '690px' })
   await expect(frame.getByRole('button', { name: 'Save grade' })).toBeHidden()
   await expect(frame.getByText('Current grade: 2 / 4.')).toBeVisible()
