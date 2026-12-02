@@ -1,7 +1,9 @@
 <!--
   ActiveBits assessment template: AP CSP Personalized Project Reference.
-  Pair it with the "AP CSP Personalized Project Reference" preset on /buzz (four screenshot
-  questions titled Procedure (i), Procedure (ii), List (i), List (ii)). Upload it in the
+  Pair it with the "AP CSP Personalized Project Reference" preset on /buzz (a Name question,
+  then four screenshot questions titled Procedure (i), Procedure (ii), List (i), List (ii)).
+  The Name question comes first because neither the questions nor this template can read
+  the student's name from Buzz, so the printout would not say whose it is. Upload it in the
   assessment editor: Settings > Advanced assessment options > Upload resource.
 
   On screen the template shows the College Board instructions around each question. In print
@@ -32,7 +34,7 @@
      questions room on screen. Print uses the paper margins instead. */
   @media screen {
     .ppr-prompt, .ppr-item { padding-left: 16px; padding-right: 16px; }
-    .ppr-prompt:first-of-type { padding-top: 12px; }
+    .ppr-name { padding-top: 12px; }
   }
   .ppr-lightbox { width: calc(100vw - 32px); max-width: none; height: calc(100vh - 32px); max-height: none; margin: auto; padding: 12px; border: 0; border-radius: 8px; background: #fff; color: #1f2933; box-sizing: border-box; overflow: hidden; }
   .ppr-lightbox[open] { display: flex; flex-direction: column; }
@@ -70,6 +72,8 @@
 </style>
 
 <p class="ppr-toolbar" hidden><button type="button" class="ppr-print">Print submission</button> <span class="ppr-print-status" role="status"></span></p>
+<div class="ppr-item ppr-name"><a:question /></div>
+
 <div class="ppr-prompt">
   <p>To assist in responding to the written response prompts, submit required portions of your code by capturing and pasting program code segments you developed as you completed this task.</p>
   <p>Screen captures should not be blurry, and text should be at least 10-point font size. Your code segments should not include any comments. These code segments will be made available to you on exam day only if this component is submitted as final in the AP Digital Portfolio by the deadline.</p>
@@ -403,150 +407,3 @@
   })();
 </script>
 
-<script>
-  // TEMPORARY student-name probe (console only; nothing is sent anywhere).
-  // Reason: CQ.getInfo() and Buzz's request to our server carry no student name, but the Buzz page
-  // shows it; this finds where the template could read it from. Owner: Buzz screenshot question
-  // (plan buzz-screenshot-question.md). Cleanup: remove once the name source is chosen.
-  (function () {
-    var TAG = '[ppr-name-probe]';
-    var NAME_KEY = /^(?:first_?name|last_?name|full_?name|display_?name|user_?name|student_?name|learner_?name|name|reference)$/i;
-    var SECRET_KEY = /token|secret|password|passcode|email|session|auth|cookie|key/i;
-    var HINT = /name|student|learner|user|enrol|person|profile|avatar|account/i;
-    // JSON text, so the findings can be copied straight out of the console.
-    var log = function () {
-      console.log([TAG].concat(Array.prototype.map.call(arguments, function (arg) {
-        return typeof arg === 'string' ? arg : JSON.stringify(arg);
-      })).join(' '));
-    };
-
-    // Name-like fields anywhere in a JSON value: [{ path, value }].
-    function findNames(value, path, out, depth) {
-      if (out.length >= 40 || depth > 8 || value === null || typeof value !== 'object') return out;
-      Object.keys(value).forEach(function (key) {
-        var child = value[key];
-        var childPath = path + (Array.isArray(value) ? '[' + key + ']' : '.' + key);
-        if (SECRET_KEY.test(key)) return;
-        if (NAME_KEY.test(key) && (typeof child === 'string' || typeof child === 'number')) out.push({ path: childPath, value: String(child).slice(0, 120) });
-        else findNames(child, childPath, out, depth + 1);
-      });
-      return out;
-    }
-
-    function scanText(source, text) {
-      var data;
-      try { data = JSON.parse(text); } catch (e) { return; }
-      var names = findNames(data, '$', [], 0);
-      if (names.length) log('names in', source, names);
-    }
-
-    function frames() {
-      var info = { isTop: window.top === window, hasFrameElement: false, parentReadable: false };
-      try { info.hasFrameElement = Boolean(window.frameElement); } catch (e) { info.frameElementError = String(e); }
-      try { info.parentReadable = window.parent !== window && Boolean(window.parent.document); info.parentUrl = window.parent !== window ? window.parent.location.href : null; } catch (e) { info.parentError = String(e); }
-      log('frames', info);
-    }
-
-    function pageDocuments() {
-      var docs = [{ label: 'template', doc: document }];
-      try { if (window.top !== window && window.top.document) docs.push({ label: 'top', doc: window.top.document }); } catch (e) { /* cross-origin */ }
-      return docs;
-    }
-
-    function dom() {
-      pageDocuments().forEach(function (entry) {
-        var doc = entry.doc;
-        log('page', entry.label, { url: doc.location && doc.location.href, title: doc.title });
-        var found = [];
-        Array.prototype.forEach.call(doc.querySelectorAll('body *'), function (node) {
-          if (found.length >= 60 || node.closest('iframe, script, style')) return;
-          var attrs = Array.prototype.filter.call(node.attributes, function (attr) {
-            return (attr.name === 'class' || attr.name === 'id' || attr.name === 'aria-label' || attr.name === 'title' || attr.name.indexOf('data-') === 0) && HINT.test(attr.name + '=' + attr.value);
-          });
-          if (!attrs.length) return;
-          var text = (node.textContent || '').replace(/\s+/g, ' ').trim();
-          if (!text || text.length > 80) return;
-          found.push({ tag: node.tagName.toLowerCase(), attrs: attrs.map(function (a) { return a.name + '=' + a.value; }).join(' '), text: text });
-        });
-        log('name-like elements in', entry.label, found);
-      });
-    }
-
-    function requests() {
-      var seen = {};
-      (performance.getEntriesByType('resource') || []).forEach(function (entry) {
-        if (entry.initiatorType !== 'fetch' && entry.initiatorType !== 'xmlhttprequest') return;
-        seen[entry.name] = true;
-      });
-      log('earlier fetch/XHR requests', Object.keys(seen));
-    }
-
-    function storage() {
-      ['localStorage', 'sessionStorage'].forEach(function (area) {
-        var store;
-        try { store = window[area]; } catch (e) { log(area, 'not readable'); return; }
-        var keys = [];
-        for (var i = 0; i < store.length; i += 1) keys.push(store.key(i));
-        log(area, 'keys', keys);
-        keys.forEach(function (key) { if (!SECRET_KEY.test(key)) scanText(area + ':' + key, store.getItem(key)); });
-      });
-    }
-
-    function globals() {
-      var blank = document.createElement('iframe');
-      blank.style.display = 'none';
-      document.body.appendChild(blank);
-      var standard = {};
-      Object.getOwnPropertyNames(blank.contentWindow).forEach(function (key) { standard[key] = true; });
-      blank.remove();
-      log('non-standard window globals', Object.getOwnPropertyNames(window).filter(function (key) { return !standard[key]; }));
-    }
-
-    // Watch Buzz's own API replies for one minute (pass-through; the reply is cloned before reading).
-    function watch() {
-      var until = Date.now() + 60000;
-      var originalFetch = window.fetch;
-      if (typeof originalFetch === 'function') {
-        window.fetch = function (input) {
-          var url = typeof input === 'string' ? input : (input && input.url) || String(input);
-          var result = originalFetch.apply(this, arguments);
-          if (Date.now() < until) {
-            result.then(function (response) {
-              log('fetch', url, response.status);
-              return response.clone().text().then(function (text) { scanText('fetch ' + url, text); });
-            }).catch(function () { /* the caller sees the failure */ });
-          }
-          return result;
-        };
-      }
-      var open = XMLHttpRequest.prototype.open;
-      XMLHttpRequest.prototype.open = function (method, url) {
-        if (Date.now() < until) {
-          var xhr = this;
-          xhr.addEventListener('load', function () {
-            log('xhr', method, String(url), xhr.status);
-            if (xhr.responseType === '' || xhr.responseType === 'text') scanText('xhr ' + url, xhr.responseText);
-            else if (xhr.responseType === 'json') scanText('xhr ' + url, JSON.stringify(xhr.response));
-          });
-        }
-        return open.apply(this, arguments);
-      };
-    }
-
-    function run() {
-      try {
-        log('start', new Date().toISOString());
-        frames();
-        dom();
-        requests();
-        storage();
-        globals();
-      } catch (e) {
-        log('error', String(e));
-      }
-    }
-    watch();
-    run();
-    setTimeout(dom, 3000);
-  })();
-</script>

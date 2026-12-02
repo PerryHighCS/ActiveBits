@@ -6,16 +6,18 @@ import { BUZZ_QUESTION_TYPES } from '../questions/index.ts'
 import { escapeHtml, formatBuzzQuestionSpec, registerCatalogRoute, renderCatalogPage, requestOrigin } from './catalog.ts'
 import { listenForTest } from './testSupport.ts'
 
-void test('formatBuzzQuestionSpec numbers questions and passages, adds Options and Custom lines, keeps text verbatim', () => {
+void test('formatBuzzQuestionSpec numbers questions and passages, adds Options lines and Custom lines (custom questions only), keeps text verbatim', () => {
   assert.equal(
     formatBuzzQuestionSpec('https://example.org/buzz/cq/screenshot', [
       { type: 'P', text: 'Intro', options: ['MaintainQuestionOrder'] },
       { type: 'C', text: '  First  prompt\n   wrapped  ' },
       { type: 'C', text: 'Second' },
+      { type: 'F', text: 'Name' },
     ]),
     'Type: P\nOptions: MaintainQuestionOrder\n1) Intro\n\n'
       + 'Type: C\nCustom: https://example.org/buzz/cq/screenshot\n2) First  prompt\n   wrapped\n\n'
-      + 'Type: C\nCustom: https://example.org/buzz/cq/screenshot\n3) Second',
+      + 'Type: C\nCustom: https://example.org/buzz/cq/screenshot\n3) Second\n\n'
+      + 'Type: F\n4) Name',
   )
 })
 
