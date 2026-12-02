@@ -30,16 +30,22 @@ async function fetchBody(page: Page, isTeacher: boolean, query = ''): Promise<st
   return xml.slice(xml.indexOf('<![CDATA[') + 9, xml.indexOf(']]>')).split('$QUESTIONID$').join(QUESTION_ID)
 }
 
-async function mountQuestion(page: Page, options: { body: string; mode: string; answer?: string; pointsPossible?: number; frameWidth?: number }): Promise<void> {
+async function mountQuestion(page: Page, options: { body: string; mode: string; answer?: string; pointsPossible?: number; frameWidth?: number; autoHeight?: boolean }): Promise<void> {
   const info = { mode: options.mode, submission: { answer: options.answer }, response: { pointspossible: options.pointsPossible ?? 4 } }
-  const shim = `<script>window.CQ={getInfo:function(){return ${jsonForInlineScript(info)}},setAnswer:function(id,a){parent.postMessage({name:'CQ_setAnswer',uid:'agxCQ_${QUESTION_ID}',data:{id:id,answer:a}},'*')}};</script>`
+  const shim = `<script>window.CQ={getInfo:function(){return ${jsonForInlineScript(info)}},setAnswer:function(id,a){parent.postMessage({name:'CQ_setAnswer',uid:'agxCQ_${QUESTION_ID}',data:{id:id,answer:a}},'*')}};${options.autoHeight === true ? `setInterval(function(){parent.postMessage({name:'CQ_updateHeight',data:{height:document.body.offsetHeight}},'*')},100);` : ''}</script>`
   const srcdoc = `<!doctype html><html><head>${shim}</head><body><div id='${QUESTION_ID}'>${options.body}</div></body></html>`
   await page.setContent(`<!doctype html><body><iframe id="q" sandbox="allow-scripts" style="width:${options.frameWidth ?? 900}px;height:900px"></iframe></body>`)
   await page.evaluate((doc) => {
     const host = window as unknown as { __answers: string[]; __origins: string[] }
     host.__answers = []
     host.__origins = []
-    window.addEventListener('message', (event: MessageEvent<{ name?: string; data?: { answer?: string } }>) => {
+    window.addEventListener('message', (event: MessageEvent<{ name?: string; data?: { answer?: string; height?: number } }>) => {
+      // Like Buzz: grow the frame to the reported body height (+5), never shrink it.
+      if (event.data?.name === 'CQ_updateHeight' && typeof event.data.data?.height === 'number') {
+        const frame = document.getElementById('q') as HTMLIFrameElement
+        const next = event.data.data.height + 5
+        if (next > frame.getBoundingClientRect().height) frame.style.height = `${next}px`
+      }
       if (event.data?.name === 'CQ_setAnswer' && typeof event.data.data?.answer === 'string') {
         host.__answers.push(event.data.data.answer)
         host.__origins.push(event.origin)
@@ -269,4 +275,20 @@ test('print never draws screenshots larger than on screen, even when the paper c
   await expect.poll(async () => Math.round(await imagesHeight())).toBeLessThanOrEqual(Math.round(screenHeight))
   const widths = await frame.locator('.abshot-images img').evaluateAll((imgs) => imgs.map((img) => Math.round(img.getBoundingClientRect().width)))
   expect(Math.max(...widths)).toBeLessThanOrEqual(500)
+})
+
+test('opening a large image in the lightbox grows a Buzz-sized frame instead of clipping it', async ({ page }) => {
+  const body = await fetchBody(page, false)
+  const png = await makePng(page, 1400, 1000)
+  const src = `data:image/png;base64,${png.toString('base64')}`
+  const answer = `ABSHOT1:${JSON.stringify({ v: 1, images: [{ src, width: 1400, height: 1000 }] })}`
+  await mountQuestion(page, { body, mode: 'Active', answer, autoHeight: true })
+  await page.locator('#q').evaluate((iframe) => { (iframe as HTMLIFrameElement).style.height = '60px' })
+  const frame = page.frameLocator('#q')
+  await frame.getByRole('button', { name: 'View image 1 of 1 full size' }).click()
+  const dialog = frame.getByRole('dialog', { name: 'Image 1 of 1' })
+  await expect(dialog).toBeVisible()
+  const dialogBottom = await dialog.evaluate((el) => el.getBoundingClientRect().bottom + window.scrollY)
+  expect(dialogBottom).toBeGreaterThan(500)
+  await expect.poll(() => page.locator('#q').evaluate((iframe) => iframe.getBoundingClientRect().height)).toBeGreaterThanOrEqual(dialogBottom)
 })

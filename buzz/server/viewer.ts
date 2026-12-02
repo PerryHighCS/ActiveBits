@@ -64,8 +64,11 @@ export function readBuzzViewer(req: IncomingMessage, limitBytes: number = BUZZ_I
       resolve(parseBuzzViewer(prefix))
     }
     const onData = (chunk: Buffer): void => {
-      chunks.push(chunk)
-      received += chunk.length
+      // Copy only the bytes still within the limit: never retain the rest of a large chunk,
+      // which can hold the student's answer.
+      const take = Buffer.from(chunk.subarray(0, Math.max(0, limitBytes - received)))
+      chunks.push(take)
+      received += take.length
       if (received >= limitBytes) {
         finish()
         return

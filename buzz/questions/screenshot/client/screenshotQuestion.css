@@ -31,6 +31,7 @@ html, body { margin: 0; padding: 0; }
 .abshot-grade button:focus-visible, .abshot-grade input:focus-visible { outline: 3px solid #f0b429; outline-offset: -3px; }
 .abshot-remove:focus-visible { outline: 3px solid #f0b429; outline-offset: 1px; }
 .abshot-empty { color: #52606d; font-style: italic; }
+.abshot-partial { flex-basis: 100%; margin: 0; text-align: center; }
 .abshot-status { margin: 8px 0 0; font-size: 13px; }
 .abshot-status:empty { margin: 0; }
 .abshot-status.abshot-error { color: #b42318; }

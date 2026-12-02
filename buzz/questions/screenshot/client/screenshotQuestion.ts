@@ -252,6 +252,12 @@ interface ScreenshotQuestionHooks {
         empty.className = 'abshot-empty'
         empty.textContent = current.unreadable ? 'This answer could not be displayed.' : 'No images were submitted.'
         list.append(empty)
+      } else if (images.length > 0 && current.unreadable) {
+        // Never let a teacher grade a partial rendering without knowing images are missing.
+        const partial = document.createElement('p')
+        partial.className = 'abshot-empty abshot-partial'
+        partial.textContent = 'Some images in this answer could not be displayed.'
+        list.append(partial)
       }
     }
     if (count) count.textContent = `${images.length} of ${imageCount(MAX_IMAGES)} added.`
@@ -273,6 +279,7 @@ interface ScreenshotQuestionHooks {
     const single = images.length < 2
     if (lightboxPrev) lightboxPrev.hidden = single
     if (lightboxNext) lightboxNext.hidden = single
+    reserveLightboxSpace()
   }
 
   /**
@@ -280,6 +287,19 @@ interface ScreenshotQuestionHooks {
    * (and never shrinks it), so a viewport-centered overlay could appear far from where the
    * student is looking; anchoring it at the thumbnail keeps it in view.
    */
+  /**
+   * The dialog is positioned out of flow, so it does not add to the page height Buzz's wrapper
+   * measures to size the frame. While it is open, reserve in-flow height down to its bottom so
+   * Buzz grows the frame instead of clipping a large image.
+   */
+  function reserveLightboxSpace(): void {
+    if (!lightbox?.open) return
+    const rootTop = root.getBoundingClientRect().top + window.scrollY
+    const bottom = lightbox.getBoundingClientRect().bottom + window.scrollY
+    const needed = Math.ceil(bottom - rootTop + 8)
+    if (needed > (parseFloat(root.style.minHeight) || 0)) root.style.minHeight = `${needed}px`
+  }
+
   function openLightbox(index: number, anchor: HTMLElement): void {
     if (!lightbox) return
     showLightboxImage(index)
@@ -287,6 +307,7 @@ interface ScreenshotQuestionHooks {
     lightbox.style.top = `${Math.round(top)}px`
     if (typeof lightbox.showModal === 'function') lightbox.showModal()
     else lightbox.setAttribute('open', '')
+    reserveLightboxSpace()
     lightboxClose?.focus()
   }
 
@@ -502,7 +523,10 @@ interface ScreenshotQuestionHooks {
       const inside = event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom
       if (!inside) closeLightbox()
     })
+    lightboxImage?.addEventListener('load', reserveLightboxSpace)
     lightbox.addEventListener('close', () => {
+      // Buzz never shrinks the frame, but drop the reservation so the content height is honest.
+      root.style.minHeight = ''
       const opener = list?.querySelector<HTMLButtonElement>(`button.abshot-thumb[data-index="${lightboxIndex}"]`)
       opener?.focus()
     })

@@ -358,3 +358,14 @@ void test('a new image is encoded within the room actually left in the answer', 
   assert.ok((run.sent[0] ?? '').length <= 1_900_000)
   assert.match(run.sent[0] ?? '', /data:image\/jpeg;base64,J/)
 })
+
+void test('a partly unreadable answer says so in every mode instead of silently showing a subset', () => {
+  const answer = answerOf([{ src: PNG_1PX, width: 1, height: 1 }, { src: 'data:image/svg+xml;base64,PHN2Zz4=', width: 1, height: 1 }])
+  for (const [role, mode] of [['student', 'Active'], ['student', 'Review'], ['teacher', 'Review'], ['student', 'Print']] as const) {
+    const run = runQuestion({ role, mode, answer })
+    assert.equal(run.root.querySelectorAll('.abshot-images img').length, 1, `${role} ${mode}`)
+    assert.match(run.el('images')?.textContent ?? '', /Some images in this answer could not be displayed/, `${role} ${mode}`)
+  }
+  const whole = runQuestion({ mode: 'Review', answer: answerOf([{ src: PNG_1PX, width: 1, height: 1 }]) })
+  assert.ok(!(whole.el('images')?.textContent ?? '').includes('could not be displayed'))
+})

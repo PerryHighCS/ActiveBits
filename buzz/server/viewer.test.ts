@@ -41,3 +41,15 @@ void test('readBuzzViewer gives up after the read limit and treats the viewer as
 void test('readBuzzViewer resolves for an empty body', async () => {
   assert.deepEqual(await readBuzzViewer(streamOf([])), { role: 'student', mode: null, infoTagFound: false })
 })
+
+void test('readBuzzViewer handles one large chunk: reads the tag at its start, ignores a tag past the limit', async () => {
+  const answer = 'A'.repeat(64 * 1024)
+  assert.deepEqual(
+    await readBuzzViewer(streamOf([`<info isteacher="true" mode="Review"><submission><answer>${answer}</answer>`])),
+    { role: 'teacher', mode: 'Review', infoTagFound: true },
+  )
+  assert.deepEqual(
+    await readBuzzViewer(streamOf([`${'x'.repeat(9000)}<info isteacher="true">${answer}`]), 8192),
+    { role: 'student', mode: null, infoTagFound: false },
+  )
+})
