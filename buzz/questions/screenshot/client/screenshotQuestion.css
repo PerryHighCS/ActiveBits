@@ -49,13 +49,19 @@ html, body { margin: 0; padding: 0; }
 .abshot-thumb:hover { box-shadow: inset 0 0 0 2px #2457c5; }
 .abshot-thumb:focus-visible { outline: 3px solid #f0b429; outline-offset: -3px; }
 /* Anchored at the clicked thumbnail (top set by script): the frame grows to fit, never scrolls. */
-.abshot-lightbox { position: absolute; top: 0; left: 0; right: 0; margin: 0 auto; width: calc(100% - 16px); max-width: none; max-height: none; padding: 8px; border: 1px solid #9aa5b1; border-radius: 8px; background: #fff; color: #1f2933; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25); }
+/* Bounded height (Buzz never shrinks the frame, and grows it to the dialog's bottom): the image shows
+   at full size inside a scroll area instead of growing the frame further. */
+.abshot-lightbox { position: absolute; top: 0; bottom: auto; left: 0; right: 0; margin: 0 auto; width: calc(100% - 16px); max-width: none; height: auto; max-height: 560px; padding: 8px; border: 1px solid #9aa5b1; border-radius: 8px; background: #fff; color: #1f2933; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25); overflow: hidden; }
+.abshot-lightbox[open] { display: flex; flex-direction: column; }
 .abshot-lightbox::backdrop { background: rgba(15, 23, 42, 0.55); }
 .abshot-lightbox-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; padding-right: 36px; }
 .abshot-lightbox-title { margin: 0 auto 0 0; font-size: 14px; }
 .abshot-lightbox-bar button { font: inherit; font-size: 13px; padding: 3px 12px; border: 1px solid #9aa5b1; border-radius: 4px; background: #fff; cursor: pointer; }
 .abshot-lightbox-bar button:focus-visible { outline: 3px solid #f0b429; outline-offset: 2px; }
-.abshot-lightbox-image { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+.abshot-lightbox-view { flex: 1 1 auto; min-height: 0; max-height: 500px; overflow: auto; border-radius: 4px; background: #f8fafc; }
+.abshot-lightbox-view:focus-visible { outline: 3px solid #f0b429; outline-offset: -3px; }
+/* Full size: the stored dimensions (at most 1600px), never scaled down to fit. */
+.abshot-lightbox-image { display: block; max-width: none; width: auto; height: auto; margin: 0 auto; }
 @media print {
   /* Print reflows the frame at page width; never show scrollbars on paper. Print only hides
      things (controls, grade inputs, status) and never enlarges anything, so the printed content is

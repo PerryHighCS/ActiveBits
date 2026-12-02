@@ -10,12 +10,14 @@
   <div class="abshot-images" data-abshot="images"></div>
   <dialog class="abshot-lightbox" data-abshot="lightbox" aria-labelledby="abshot-lightbox-title-$QUESTIONID$">
     <div class="abshot-lightbox-bar">
-      <h2 class="abshot-lightbox-title" id="abshot-lightbox-title-$QUESTIONID$" data-abshot="lightbox-title">Screenshot</h2>
-      <button type="button" data-abshot="lightbox-prev" aria-label="Previous screenshot">Previous</button>
-      <button type="button" data-abshot="lightbox-next" aria-label="Next screenshot">Next</button>
+      <h2 class="abshot-lightbox-title" id="abshot-lightbox-title-$QUESTIONID$" data-abshot="lightbox-title">Image</h2>
+      <button type="button" data-abshot="lightbox-prev" aria-label="Previous image">Previous</button>
+      <button type="button" data-abshot="lightbox-next" aria-label="Next image">Next</button>
       <button type="button" class="abshot-lightbox-close" data-abshot="lightbox-close" aria-label="Close" title="Close">×</button>
     </div>
-    <img class="abshot-lightbox-image" data-abshot="lightbox-image" alt="">
+    <div class="abshot-lightbox-view" data-abshot="lightbox-view" tabindex="0" role="region" aria-label="Full-size image (scrollable)">
+      <img class="abshot-lightbox-image" data-abshot="lightbox-image" alt="">
+    </div>
   </dialog>
 {{GRADE_PANEL}}
   <p class="abshot-status" data-abshot="status" role="status" aria-live="polite"></p>

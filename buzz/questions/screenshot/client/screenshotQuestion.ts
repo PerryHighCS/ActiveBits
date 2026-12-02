@@ -144,6 +144,7 @@ interface ScreenshotQuestionHooks {
   const gradeCurrent = find<HTMLElement>('grade-current')
   const lightbox = find<HTMLDialogElement>('lightbox')
   const lightboxImage = find<HTMLImageElement>('lightbox-image')
+  const lightboxView = find<HTMLElement>('lightbox-view')
   const lightboxTitle = find<HTMLElement>('lightbox-title')
   const lightboxPrev = find<HTMLButtonElement>('lightbox-prev')
   const lightboxNext = find<HTMLButtonElement>('lightbox-next')
@@ -279,6 +280,10 @@ interface ScreenshotQuestionHooks {
     const single = images.length < 2
     if (lightboxPrev) lightboxPrev.hidden = single
     if (lightboxNext) lightboxNext.hidden = single
+    if (lightboxView) {
+      lightboxView.scrollTop = 0
+      lightboxView.scrollLeft = 0
+    }
     reserveLightboxSpace()
   }
 
@@ -528,6 +533,8 @@ interface ScreenshotQuestionHooks {
     lightboxPrev?.addEventListener('click', () => stepLightbox(-1))
     lightboxNext?.addEventListener('click', () => stepLightbox(1))
     lightbox.addEventListener('keydown', (event) => {
+      // Inside the scrollable image area, arrow keys scroll it; elsewhere they switch images.
+      if (lightboxView && event.target instanceof Node && lightboxView.contains(event.target)) return
       if (event.key === 'ArrowLeft') stepLightbox(-1)
       else if (event.key === 'ArrowRight') stepLightbox(1)
       else if (event.key === 'Escape' && typeof lightbox.showModal !== 'function') closeLightbox()
