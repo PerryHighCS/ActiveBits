@@ -164,9 +164,7 @@
       // A question announces itself when it loads (including late ones and reloads); greet it right
       // away. A reloaded frame starts over, so any copy from its previous load is dropped first.
       if (reply.type === READY && reply.v === 1) {
-        // The outcome belonged to the previous load; the new load must hand over again.
-        removeCopy(frame);
-        delete frame.dataset.pprHandoff;
+        frameReloaded(frame);
         greet(frame);
         return;
       }
@@ -228,6 +226,15 @@
       });
     }
 
+    // A frame announced a (re)load: everything handed over by its previous load is void. Drop its
+    // copy, clear its outcome (so printing waits for the new load) and advance its sequence (so a
+    // decode still running for the previous load cannot commit). The count is kept: it only grows.
+    function frameReloaded(frame) {
+      removeCopy(frame);
+      delete frame.dataset.pprHandoff;
+      frame.dataset.pprHandoffSeq = String((Number(frame.dataset.pprHandoffSeq) || 0) + 1);
+    }
+
     function rejectHandoff(frame) {
       removeCopy(frame);
       markHandoff(frame, 'rejected');
@@ -258,14 +265,15 @@
       return Number(frame.dataset.pprHandoffCount) || 0;
     }
 
-    // Every question has answered this print's request (copied or rejected; a rejected one prints
-    // its frame): its handoff count passed the one recorded at the click, so an outcome from before
-    // the click (or from a load that has since reloaded) does not count. A question with an
-    // unreadable answer never replies, so printing then waits out PRINT_WAIT_MS.
+    // Every question has answered this print's request from its current load (copied or rejected;
+    // a rejected one prints its frame): its handoff count passed the one recorded at the click, so a
+    // handoff from before the click does not count, and it has an outcome, which a reload clears
+    // (frameReloaded), so a handoff from a load that has since reloaded does not count either. A
+    // question with an unreadable answer never replies, so printing then waits out PRINT_WAIT_MS.
     function allHandedOverSince(before) {
       return questionFrames().every(function (frame) {
         var index = before.frames.indexOf(frame);
-        return handoffCount(frame) > (index < 0 ? 0 : before.counts[index]);
+        return Boolean(frame.dataset.pprHandoff) && handoffCount(frame) > (index < 0 ? 0 : before.counts[index]);
       });
     }
 

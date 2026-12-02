@@ -286,6 +286,74 @@ test('read-only views get a print button that prints once every question has han
   await expect(page.locator('.ppr-toolbar')).toBeHidden()
 })
 
+/**
+ * A stand-in question that speaks the handoff protocol but replies only when the test calls
+ * `__reply()` (with no images, so the copy needs no decoding), so a test controls the order.
+ */
+const STUB_QUESTION = `<!doctype html><html><body><script>
+  window.__requests = 0;
+  window.addEventListener('message', function (event) {
+    if (event.source === window.parent && event.data && event.data.type === 'abshot-print-request') window.__requests += 1;
+  });
+  window.__reply = function () { window.parent.postMessage({ type: 'abshot-print-images', v: 1, images: [] }, '*'); };
+  window.parent.postMessage({ type: 'abshot-print-ready', v: 1 }, '*');
+</script></body></html>`
+
+test('a question that reloads while printing waits must hand over again from its new load', async ({ page }) => {
+  await page.goto('about:blank')
+  await mountTemplate(page, [
+    { mode: 'Review', answer: '' },
+    { mode: 'Review', answer: '' },
+    { mode: 'Review', answer: '' },
+    { mode: 'Review', answer: '' },
+  ])
+  await expect(page.locator('iframe.ppr-replaced')).toHaveCount(4)
+  const slot = (index: number) => page.locator(`iframe[data-slot="${index}"]`)
+  const loadStub = (index: number) => slot(index).evaluate((frame, doc) => { (frame as HTMLIFrameElement).srcdoc = doc }, STUB_QUESTION)
+  const stub = async (index: number) => {
+    const frame = await (await slot(index).elementHandle())?.contentFrame()
+    if (!frame) throw new Error(`no frame in slot ${index}`)
+    return frame
+  }
+  const requests = async (index: number) => (await stub(index)).evaluate(() => (window as unknown as { __requests: number }).__requests)
+  const reply = async (index: number) => (await stub(index)).evaluate(() => { (window as unknown as { __reply: () => void }).__reply() })
+  const count = async (index: number) => Number(await slot(index).getAttribute('data-ppr-handoff-count') ?? 0)
+
+  // Slots 0 and 3 become stubs; each hands over once so the print button has a baseline.
+  for (const index of [0, 3]) {
+    await loadStub(index)
+    await expect.poll(() => requests(index)).toBeGreaterThan(0)
+    await reply(index)
+    await expect(slot(index)).toHaveAttribute('data-ppr-handoff', 'copied')
+  }
+  await page.evaluate(() => {
+    const prints: string[][] = []
+    ;(window as unknown as { __prints: string[][] }).__prints = prints
+    window.print = () => { prints.push(Array.from(document.querySelectorAll('iframe.q'), (frame) => frame.getAttribute('data-ppr-handoff') ?? '')) }
+  })
+  const printed = () => page.evaluate(() => (window as unknown as { __prints: string[][] }).__prints)
+
+  const asked = [await requests(0), await requests(3)] as const
+  await page.getByRole('button', { name: 'Print PPR' }).click()
+  // Slot 0 answers the print request, then reloads before slot 3 has answered.
+  await expect.poll(() => requests(0)).toBeGreaterThan(asked[0])
+  const before = await count(0)
+  await reply(0)
+  await expect.poll(() => count(0)).toBeGreaterThan(before)
+  await loadStub(0)
+  await expect(slot(0)).not.toHaveAttribute('data-ppr-handoff', /.*/)
+  // Slot 3 answers: every count has passed the click, but slot 0's new load has not handed over.
+  await expect.poll(() => requests(3)).toBeGreaterThan(asked[1])
+  const slot3Before = await count(3)
+  await reply(3)
+  await expect.poll(() => count(3)).toBeGreaterThan(slot3Before)
+  expect(await printed()).toEqual([])
+  // The new load hands over; now the page prints, with every question copied.
+  await expect.poll(() => requests(0)).toBeGreaterThan(0)
+  await reply(0)
+  await expect.poll(printed).toEqual([['copied', 'copied', 'copied', 'copied']])
+})
+
 test('while students answer the template shows no print button', async ({ page }) => {
   await page.goto('about:blank')
   await mountTemplate(page, [
