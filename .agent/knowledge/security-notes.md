@@ -539,12 +539,12 @@ Track security-relevant boundaries, risks, and mitigation decisions.
 
 - Date: 2026-12-01
 - Area: `ALL /buzz/cq/screenshot` (`buzz/server/questionRoutes.ts`, `buzz/server/viewer.ts`), `buzz/questions/screenshot/`
-- Threat or risk: (1) Buzz POSTs each student's saved answer (up to several MB of screenshots) to this endpoint on every render. (2) Grades come from a client-written `points|` prefix. (3) Saved answers are rendered back into teacher and student frames.
+- Threat or risk: (1) Buzz POSTs each student's saved answer (up to several MB of screenshots) to this endpoint on every render. (2) Buzz reads a `points|` answer prefix as a client-set score. (3) Saved answers are rendered back into teacher and student frames.
 - Control or mitigation:
   - (1) Only the opening `<info>` tag (≤ 8 KiB) is read, the remainder is discarded unread via `req.resume()`, and logs carry only method, role and mode name.
-  - (2) Grade controls are served only when Buzz's own request says `isteacher="true"`.
+  - (2) Since 2026-12-02 the question has no grade controls and never writes a score; teachers grade with the Buzz Points box.
   - (3) Images are rendered only from `data:image/(png|jpeg|webp|gif);base64` URLs through `img.src` (no SVG, no HTML injection; all text uses `textContent`). The frame is Buzz's `sandbox="allow-scripts"` opaque-origin srcdoc.
-- Residual risk: Buzz custom-question scores are client-controlled by design. A student with DevTools can call `CQ.setAnswer` with any `points|` prefix. Teachers should review grades; signing grades server-side is possible future hardening, because the endpoint sees the answer on each render.
-- Validation (test/review/path): `buzz/server/questionRoutes.test.ts` (role decision table, answer never logged), `buzz/questions/screenshot/client/screenshotQuestion.test.ts` (answer parsing, data-URL validation, grading), `buzz/playwright/screenshot-question.spec.ts` (real sandboxed frame).
-- Follow-up action: Verify in live Buzz that a Review-mode teacher save persists. Decide whether grade signing is needed.
+- Residual risk: Buzz custom-question scores are client-controlled by design. A student with DevTools can still call `CQ.setAnswer` with a `points|` prefix; teachers grading in the Points box should check that no unexpected score was preset.
+- Validation (test/review/path): `buzz/server/questionRoutes.test.ts` (role decision table, answer never logged), `buzz/questions/screenshot/client/screenshotQuestion.test.ts` (answer parsing, data-URL validation, no score written), `buzz/playwright/screenshot-question.spec.ts` (real sandboxed frame).
+- Follow-up action: Check in live Buzz whether a student-set `points|` prefix shows as a preset score in the grader.
 - Owner: Buzz custom questions

@@ -4,11 +4,10 @@ import { fileURLToPath } from 'node:url'
 import { buildCustomDefinition } from '../../server/customDefinition.ts'
 import { customQuestionItems, type BuzzQuestionDefinitions, type BuzzQuestionOption, type BuzzQuestionOptionValues, type BuzzQuestionType } from '../../server/questionTypes.ts'
 import { PPR_PRESET } from './pprPreset.ts'
-import type { BuzzViewerRole } from '../../server/viewer.ts'
 
 /**
  * Screenshot response: students add up to 3 screenshots, saved in Buzz through
- * `CQ.setAnswer`. Teacher-only grading in points. Answer format and rules:
+ * `CQ.setAnswer`. Teachers grade with Buzz's own Points box. Answer format and rules:
  * .agent/knowledge/data-contracts.md ("Buzz screenshot custom question").
  */
 
@@ -35,26 +34,21 @@ export function buildScreenshotDefinitions(options: BuzzQuestionOptionValues = {
     : SCREENSHOT_MAX_OPTION.default
   const read = (name: string): string => readFileSync(clientFile(name), 'utf8')
   const markup = read('screenshotQuestion.html')
-  const gradePanel = read('screenshotQuestionGradePanel.html')
   const css = read('screenshotQuestion.css')
   // The browser script is erasable-only TypeScript; inline it as plain JavaScript.
   const script = stripTypeScriptTypes(read('screenshotQuestion.ts'), { mode: 'strip' })
-
-  const build = (role: BuzzViewerRole): Buffer => {
-    const html = markup
-      .replace('{{GRADING_ATTRIBUTE}}', role === 'teacher' ? ' data-grading="teacher"' : '')
-      .replace('{{GRADE_PANEL}}', role === 'teacher' ? gradePanel.trimEnd() : '')
-      .replace('{{MAX_IMAGES}}', String(maxImages))
-      .replace('{{MAX_IMAGES_TEXT}}', maxImages === 1 ? 'One image.' : `Up to ${maxImages} images.`)
-    return buildCustomDefinition(`<style>\n${css}</style>\n${html}<script>\n${script}</script>`)
-  }
-  return { student: build('student'), teacher: build('teacher') }
+  const html = markup
+    .replace('{{MAX_IMAGES}}', String(maxImages))
+    .replace('{{MAX_IMAGES_TEXT}}', maxImages === 1 ? 'One image.' : `Up to ${maxImages} images.`)
+  // Teachers grade with Buzz's own Points box, so students and teachers get the same question.
+  const definition = buildCustomDefinition(`<style>\n${css}</style>\n${html}<script>\n${script}</script>`)
+  return { student: definition, teacher: definition }
 }
 
 export const screenshotQuestionType: BuzzQuestionType = {
   id: 'screenshot',
   title: 'Screenshot response',
-  description: 'Students add screenshot files (up to 3 by default; set 1–6 below) with an Add Image button or drag and drop (no pasting, matching the AP PPR interface). Images are stored in Buzz with the attempt. Teachers grade in points from the submission view; images print at their on-screen size.',
+  description: 'Students add screenshot files (up to 3 by default; set 1–6 below) with an Add Image button or drag and drop (no pasting, matching the AP PPR interface). Images are stored in Buzz with the attempt. Teachers grade with the Buzz Points box; images print at their on-screen size.',
   presets: [
     {
       label: 'Single question',

@@ -57,7 +57,7 @@ Element and attribute names only. Values were never logged.
 ```
 
 - **Privacy consequence:** `submission/answer` carries the student's saved answer, so Buzz POSTs the student's work to the custom URL **every time the question renders**. With a screenshot answer that can be megabytes per load. A production endpoint must **not parse, log or store the body**, and its body-size limit must exceed the largest answer.
-- `info@isteacher` matters: it is the only signal of who is viewing (`CQ.getInfo()` has no role), so the screenshot question uses it to serve the teacher grade controls only to teachers. `info@mode` is optional for the server, because the frame also reads the mode from `CQ.getInfo()`.
+- `info@isteacher` matters: it is the only signal of who is viewing (`CQ.getInfo()` has no role), so the endpoint logs it. (The screenshot question used it to serve teacher grade controls until 2026-12-02; it now serves one definition.) `info@mode` is optional for the server, because the frame also reads the mode from `CQ.getInfo()`.
 
 ### 0.3 Response format
 
@@ -90,6 +90,8 @@ Element and attribute names only. Values were never logged.
 - **A 2 MiB answer (2,097,152 chars) saved, submitted and restored intact**, in Review mode on the submission page. Its FNV-1a/32 `71f29e3f` matches the deterministic probe payload (see [TESTING.md](TESTING.md#payload-capacity)). Larger sizes are untested.
 
 ### 0.6 Grading
+
+- **2026-12-02, instructor grader:** the grader shows Buzz's own **Points** entry for each screenshot question (also on the printout), and saving a grade from inside the question there did **not** change the score. The screenshot question's in-question grading was removed; teachers grade with the Points box. The notes below are the earlier probe findings.
 
 - On the submission page, **an answered question with no score prefix shows no points box.** Probe A (no answer) showed `0/1`. Buzz gives no manual-grade box for an unscored custom answer, so the score has to come from the component.
 - **The answer prefix `score|` sets the grade** (`[score|]data`, "client-graded", §2.2). Verified 2026-12-01 with both probes. The user reports the score is in **points**, not a fraction.

@@ -10,10 +10,11 @@ import type { BuzzViewerRole } from './viewer.ts'
 
 /**
  * One item in Buzz's text-editor format: a `Type: C` question that uses this type's
- * `Custom:` URL, or a `Type: P` passage (instructions between questions).
+ * `Custom:` URL, a `Type: F` fill-in-the-blank question (Buzz's own, e.g. the student's
+ * name), or a `Type: P` passage (instructions between questions).
  */
 export interface BuzzPresetItem {
-  type: 'C' | 'P'
+  type: 'C' | 'F' | 'P'
   /** Item text after the number, copied verbatim (may be `[HTML]…[/HTML]`, multi-line). */
   text: string
   /** Values for an `Options:` line, e.g. `['MaintainQuestionOrder']`. */

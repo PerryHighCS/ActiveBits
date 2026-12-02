@@ -80,7 +80,7 @@ void test('answer parse/serialize decision table', () => {
   const run = runQuestion({ withHooks: true })
   const hooks = (run.window as unknown as { __abshotTestHooks: {
     parseAnswer: (raw: unknown) => { score: number | null; data: string; images: unknown[]; unreadable: boolean }
-    serializeAnswer: (images: unknown[], score: number | null) => string
+    serializeAnswer: (images: unknown[]) => string
   } }).__abshotTestHooks
   const image = { src: PNG_1PX, width: 1, height: 1 }
   const cases: Array<[unknown, number | null, number, boolean]> = [
@@ -101,10 +101,10 @@ void test('answer parse/serialize decision table', () => {
     assert.equal(parsed.images.length, imageCount, String(raw).slice(0, 40))
     assert.equal(parsed.unreadable, unreadable, String(raw).slice(0, 40))
   }
-  assert.equal(hooks.serializeAnswer([], null), '')
-  assert.equal(hooks.serializeAnswer([image], null), answerOf([image]))
-  assert.equal(hooks.serializeAnswer([image], 3), `3|${answerOf([image])}`)
-  assert.ok(!/^\d/.test(hooks.serializeAnswer([image], null)), 'student data must never look like a score')
+  // Answers graded by an earlier version keep reading (score parsed, images shown); nothing writes a score.
+  assert.equal(hooks.serializeAnswer([]), '')
+  assert.equal(hooks.serializeAnswer([image]), answerOf([image]))
+  assert.ok(!/^\d/.test(hooks.serializeAnswer([image])), 'saved data must never look like a score')
 })
 
 void test('active student view shows saved screenshots and removing one saves without a score', () => {
@@ -113,7 +113,6 @@ void test('active student view shows saved screenshots and removing one saves wi
   assert.equal(run.root.querySelectorAll('.abshot-images img').length, 2)
   assert.equal(run.root.querySelectorAll('button.abshot-thumb').length, 2, 'answering shows thumbnail buttons')
   assert.equal(run.el('controls')?.hidden, false)
-  assert.equal(run.el('grade'), null)
   assert.equal(run.el('count')?.textContent, '2 of 3 images added.')
   const remove = run.root.querySelector<HTMLButtonElement>('button[aria-label="Remove image 1"]')
   assert.ok(remove)
@@ -152,49 +151,10 @@ void test('review and print views are read-only for students, with an empty-stat
   for (const mode of ['Review', 'Print']) {
     const run = runQuestion({ mode })
     assert.equal(run.el('controls')?.hidden, true, mode)
-    assert.equal(run.el('grade'), null, mode)
     assert.equal(run.root.querySelectorAll('.abshot-images button').length, 0, mode)
     assert.equal(run.el('images')?.classList.contains('abshot-thumbnails'), false, `${mode} shows full-size images`)
     assert.match(run.root.textContent ?? '', /No images were submitted/, mode)
   }
-})
-
-void test('teacher grade controls set and clear a points prefix without changing the data', () => {
-  const data = answerOf([{ src: PNG_1PX, width: 1, height: 1 }])
-  const run = runQuestion({ role: 'teacher', mode: 'Review', answer: data, pointsPossible: 4 })
-  const panel = run.el('grade')
-  assert.ok(panel)
-  assert.equal(panel.hidden, false)
-  assert.equal(run.el('grade-max')?.textContent, '/ 4')
-  assert.match(run.el('grade-current')?.textContent ?? '', /Not graded yet/)
-  const input = run.el<HTMLInputElement>('grade-points')
-  const saveButton = run.el<HTMLButtonElement>('grade-save')
-  const clearButton = run.el<HTMLButtonElement>('grade-clear')
-  assert.ok(input && saveButton && clearButton)
-
-  input.value = '5'
-  saveButton.click()
-  assert.deepEqual(run.sent, [], 'over the points possible is rejected')
-  assert.match(run.el('status')?.textContent ?? '', /0 to 4/)
-
-  input.value = '3.5'
-  saveButton.click()
-  assert.deepEqual(run.sent, [`3.5|${data}`])
-  assert.match(run.el('grade-current')?.textContent ?? '', /Current grade: 3.5 \/ 4/)
-
-  clearButton.click()
-  assert.deepEqual(run.sent, [`3.5|${data}`, data])
-})
-
-void test('teacher can grade an answer this component cannot display, preserving it exactly', () => {
-  const run = runQuestion({ role: 'teacher', mode: 'Review', answer: '1|legacy text answer' })
-  assert.equal(run.el<HTMLInputElement>('grade-points')?.value, '1')
-  assert.match(run.root.textContent ?? '', /could not be displayed/)
-  const input = run.el<HTMLInputElement>('grade-points')
-  assert.ok(input)
-  input.value = '2'
-  run.el<HTMLButtonElement>('grade-save')?.click()
-  assert.deepEqual(run.sent, ['2|legacy text answer'])
 })
 
 void test('answering view opens a lightbox from a thumbnail, cycles screenshots and returns focus on close', () => {
@@ -293,12 +253,11 @@ void test('a one-screenshot question disables adding once it has one, but still 
   assert.equal(lowered.el<HTMLInputElement>('file')?.disabled, true)
 })
 
-void test('when getInfo fails nothing is editable or gradable and the connection error stays', () => {
+void test('when getInfo fails nothing is editable and the connection error stays', () => {
   for (const role of ['student', 'teacher'] as const) {
     const run = runQuestion({ role, getInfoFails: true })
     assert.equal(run.el('controls')?.hidden, true, role)
     assert.equal(run.root.querySelectorAll('button.abshot-thumb, .abshot-remove').length, 0, role)
-    if (role === 'teacher') assert.equal(run.el('grade')?.hidden, true)
     assert.match(run.el('status')?.textContent ?? '', /could not connect to Buzz/, role)
   }
 })
@@ -370,9 +329,9 @@ void test('a partly unreadable answer says so in every mode instead of silently 
   assert.ok(!(whole.el('images')?.textContent ?? '').includes('could not be displayed'))
 })
 
-void test('while an image is processing, remove and grade actions are disabled so nothing is lost', async () => {
+void test('while an image is processing, remove is disabled so nothing is lost', async () => {
   const data = answerOf([{ src: PNG_1PX, width: 1, height: 1 }])
-  const run = runQuestion({ role: 'teacher', mode: 'Active', answer: `2|${data}` })
+  const run = runQuestion({ mode: 'Active', answer: `2|${data}` })
   const win = run.window as unknown as Record<string, unknown> & { HTMLCanvasElement: { prototype: Record<string, unknown> } }
   let release: (value: unknown) => void = () => undefined
   win.createImageBitmap = () => new Promise((resolve) => { release = () => resolve({ width: 10, height: 10, close: () => undefined }) })
@@ -384,10 +343,9 @@ void test('while an image is processing, remove and grade actions are disabled s
   input.dispatchEvent(new run.window.Event('change', { bubbles: true }))
   await new Promise((resolve) => setTimeout(resolve, 5))
   assert.equal(run.root.querySelector<HTMLButtonElement>('.abshot-remove')?.disabled, true, 'remove is disabled while processing')
-  assert.equal(run.el<HTMLButtonElement>('grade-save')?.disabled, true, 'save grade is disabled while processing')
-  assert.equal(run.el<HTMLButtonElement>('grade-clear')?.disabled, true, 'clear grade is disabled while processing')
   release(undefined)
   for (let i = 0; i < 20 && run.sent.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 5))
   assert.equal(run.root.querySelector<HTMLButtonElement>('.abshot-remove')?.disabled, false)
-  assert.equal(run.el<HTMLButtonElement>('grade-save')?.disabled, false)
+  // A score prefix from an earlier version's grading is not carried into the new save.
+  assert.ok(run.sent.at(-1)?.startsWith('ABSHOT1:'))
 })

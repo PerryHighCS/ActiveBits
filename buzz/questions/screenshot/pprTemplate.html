@@ -1,7 +1,9 @@
 <!--
   ActiveBits assessment template: AP CSP Personalized Project Reference.
-  Pair it with the "AP CSP Personalized Project Reference" preset on /buzz (four screenshot
-  questions titled Procedure (i), Procedure (ii), List (i), List (ii)). Upload it in the
+  Pair it with the "AP CSP Personalized Project Reference" preset on /buzz (a Name question,
+  then four screenshot questions titled Procedure (i), Procedure (ii), List (i), List (ii)).
+  The Name question comes first because neither the questions nor this template can read
+  the student's name from Buzz, so the printout would not say whose it is. Upload it in the
   assessment editor: Settings > Advanced assessment options > Upload resource.
 
   On screen the template shows the College Board instructions around each question. In print
@@ -21,11 +23,27 @@
   .ppr-checklist label { display: flex; gap: 8px; align-items: flex-start; padding-left: 10px; }
   .ppr-checklist input { margin-top: 3px; width: 18px; height: 18px; flex: none; }
   .ppr-print-copy { display: none; }
+  /* Buzz shows the saved Name answer in a disabled Material input (light gray on gray) in
+     read-only views and print; show it in full contrast so the printout says whose it is. */
+  .ppr-name input:disabled {
+    color: #000 !important;
+    -webkit-text-fill-color: #000 !important;
+    opacity: 1 !important;
+    background: transparent !important;
+  }
+  .ppr-name .mdc-text-field--disabled { background: transparent !important; }
+  /* Shown by the script once a question hands over its images (read-only views only). */
+  .ppr-toolbar { display: flex; align-items: center; gap: 12px; margin: 0; padding: 12px 16px 0; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .ppr-toolbar[hidden] { display: none; }
+  .ppr-print { font: inherit; font-weight: 600; padding: 6px 14px; border: 0; border-radius: 6px; background: #2457c5; color: #fff; cursor: pointer; }
+  .ppr-print:disabled { opacity: 0.6; cursor: progress; }
+  .ppr-print:focus-visible { outline: 3px solid #f0b429; outline-offset: 2px; }
+  .ppr-print-status { color: #52606d; }
   /* Buzz puts template content flush against its page edge; give the instructions and
      questions room on screen. Print uses the paper margins instead. */
   @media screen {
     .ppr-prompt, .ppr-item { padding-left: 16px; padding-right: 16px; }
-    .ppr-prompt:first-of-type { padding-top: 12px; }
+    .ppr-name { padding-top: 12px; }
   }
   .ppr-lightbox { width: calc(100vw - 32px); max-width: none; height: calc(100vh - 32px); max-height: none; margin: auto; padding: 12px; border: 0; border-radius: 8px; background: #fff; color: #1f2933; box-sizing: border-box; overflow: hidden; }
   .ppr-lightbox[open] { display: flex; flex-direction: column; }
@@ -41,6 +59,9 @@
   .ppr-lightbox-view img { display: block; max-width: none; margin: 0 auto; }
   @media print {
     .ppr-lightbox { display: none !important; }
+    .ppr-toolbar { display: none !important; }
+    /* Buzz adds a points box to each question in print; the PPR printout carries no grades. */
+    .question-score { display: none !important; }
     .ppr-prompt { display: none !important; }
     iframe.ppr-replaced { display: none !important; }
     /* Keep the question title with its first screenshot. */
@@ -58,6 +79,9 @@
     .ppr-print-copy p { margin: 0 0 12px; font-style: italic; }
   }
 </style>
+
+<p class="ppr-toolbar" hidden><button type="button" class="ppr-print">Print PPR</button> <span class="ppr-print-status" role="status"></span></p>
+<div class="ppr-item ppr-name"><a:question /></div>
 
 <div class="ppr-prompt">
   <p>To assist in responding to the written response prompts, submit required portions of your code by capturing and pasting program code segments you developed as you completed this task.</p>
@@ -108,14 +132,15 @@
 
     // Greet every question (it then stays compact and uses the page lightbox) and ask read-only
     // ones for their print images; questions ignore what does not apply to their mode.
-    function greet(frame) {
+    // Background polling skips frames that already have a copy; printing (refresh) asks them all.
+    function greet(frame, refresh) {
       if (!frame.contentWindow) return;
       frame.contentWindow.postMessage({ type: HOST, v: 1 }, '*');
-      if (!frame.classList.contains('ppr-replaced')) frame.contentWindow.postMessage({ type: REQUEST, v: 1 }, '*');
+      if (refresh || !frame.classList.contains('ppr-replaced')) frame.contentWindow.postMessage({ type: REQUEST, v: 1 }, '*');
     }
 
-    function askFrames() {
-      questionFrames().forEach(greet);
+    function askFrames(refresh) {
+      questionFrames().forEach(function (frame) { greet(frame, refresh === true); });
     }
 
     // A blob: URL built from the validated bytes, so no string from a message is ever used as a URL.
@@ -139,7 +164,7 @@
       // A question announces itself when it loads (including late ones and reloads); greet it right
       // away. A reloaded frame starts over, so any copy from its previous load is dropped first.
       if (reply.type === READY && reply.v === 1) {
-        removeCopy(frame);
+        frameReloaded(frame);
         greet(frame);
         return;
       }
@@ -175,12 +200,7 @@
           none.textContent = 'No images were submitted.';
           copy.appendChild(none);
         }
-        if (typeof reply.grade === 'string' && reply.grade !== '') {
-          var grade = document.createElement('p');
-          grade.textContent = reply.grade.slice(0, 200);
-          copy.appendChild(grade);
-        }
-        // A newer handoff (for example after a grade change) replaces the previous copy.
+        // A newer handoff replaces the previous copy.
         removeCopy(frame);
         frame.insertAdjacentElement('afterend', copy);
         frame.classList.add('ppr-replaced');
@@ -206,6 +226,15 @@
       });
     }
 
+    // A frame announced a (re)load: everything handed over by its previous load is void. Drop its
+    // copy, clear its outcome (so printing waits for the new load) and advance its sequence (so a
+    // decode still running for the previous load cannot commit). The count is kept: it only grows.
+    function frameReloaded(frame) {
+      removeCopy(frame);
+      delete frame.dataset.pprHandoff;
+      frame.dataset.pprHandoffSeq = String((Number(frame.dataset.pprHandoffSeq) || 0) + 1);
+    }
+
     function rejectHandoff(frame) {
       removeCopy(frame);
       markHandoff(frame, 'rejected');
@@ -215,6 +244,59 @@
     function markHandoff(frame, outcome) {
       frame.dataset.pprHandoff = outcome;
       frame.dataset.pprHandoffCount = String((Number(frame.dataset.pprHandoffCount) || 0) + 1);
+      if (outcome === 'copied') showToolbar();
+      if (waiting) waiting();
+    }
+
+    // Print button: Buzz shows no print button in some views (and printing a selection drops the
+    // question frames), so the template offers one wherever a question has handed over its images,
+    // which questions do only when read-only (review, grading), never while a student answers.
+    var toolbar = document.querySelector('.ppr-toolbar');
+    var printButton = toolbar && toolbar.querySelector('.ppr-print');
+    var printStatus = toolbar && toolbar.querySelector('.ppr-print-status');
+    var waiting = null;
+    var PRINT_WAIT_MS = 3000;
+
+    function showToolbar() {
+      if (toolbar) toolbar.hidden = false;
+    }
+
+    function handoffCount(frame) {
+      return Number(frame.dataset.pprHandoffCount) || 0;
+    }
+
+    // Every question has answered this print's request from its current load (copied or rejected;
+    // a rejected one prints its frame): its handoff count passed the one recorded at the click, so a
+    // handoff from before the click does not count, and it has an outcome, which a reload clears
+    // (frameReloaded), so a handoff from a load that has since reloaded does not count either. A
+    // question with an unreadable answer never replies, so printing then waits out PRINT_WAIT_MS.
+    function allHandedOverSince(before) {
+      return questionFrames().every(function (frame) {
+        var index = before.frames.indexOf(frame);
+        return Boolean(frame.dataset.pprHandoff) && handoffCount(frame) > (index < 0 ? 0 : before.counts[index]);
+      });
+    }
+
+    if (printButton) {
+      printButton.addEventListener('click', function () {
+        if (waiting) return;
+        printButton.disabled = true;
+        printStatus.textContent = 'Preparing the printout\u2026';
+        var timer = null;
+        function finish() {
+          if (!waiting) return;
+          waiting = null;
+          clearTimeout(timer);
+          printButton.disabled = false;
+          printStatus.textContent = '';
+          window.print();
+        }
+        var frames = questionFrames();
+        var before = { frames: frames, counts: frames.map(handoffCount) };
+        waiting = function () { if (allHandedOverSince(before)) finish(); };
+        timer = setTimeout(finish, PRINT_WAIT_MS);
+        askFrames(true);
+      });
     }
 
     // All of the images as blob: URLs, or null when any of them cannot be shown (none are kept then).
@@ -354,3 +436,4 @@
     window.addEventListener('beforeprint', askFrames);
   })();
 </script>
+

@@ -108,7 +108,6 @@ test('student adds a screenshot in a sandboxed Buzz-style frame and it is saved 
   expect(layout.help.top).toBeGreaterThanOrEqual(layout.pick.bottom)
   expect(layout.count.top).toBeGreaterThanOrEqual(layout.help.bottom)
   expect(layout.background).toBe('rgba(0, 0, 0, 0)')
-  await expect(frame.locator('[data-abshot="grade"]')).toHaveCount(0)
 
   const png = await makePng(page, 2400, 900)
   await frame.locator('input[type="file"]').setInputFiles({ name: 'code.png', mimeType: 'image/png', buffer: png })
@@ -143,13 +142,14 @@ test('student adds a screenshot in a sandboxed Buzz-style frame and it is saved 
   await expect.poll(async () => (await capturedAnswers(page)).at(-1)).toBe('')
 })
 
-test('print keeps screen size (no blank tail), hides controls and keeps the teacher grade line', async ({ page }) => {
+test('print keeps screen size (no blank tail) and hides controls', async ({ page }) => {
   const body = await fetchBody(page, true)
   const png = await makePng(page, 1200, 400)
   const answer = `2|ABSHOT1:${JSON.stringify({ v: 1, images: [{ src: `data:image/png;base64,${png.toString('base64')}`, width: 1200, height: 400 }] })}`
   await mountQuestion(page, { body, mode: 'Review', answer })
   const frame = page.frameLocator('#q')
-  await expect(frame.getByRole('group', { name: 'Teacher grading' })).toBeVisible()
+  // An answer graded by an earlier version (score prefix) still displays.
+  await expect(frame.getByRole('img', { name: 'Image 1 of 1' })).toBeVisible()
   const contentHeight = () => frame.locator('.abshot-images').evaluate((el) => el.getBoundingClientRect().height)
   const screenImagesHeight = await contentHeight()
   const screenImageWidth = await frame.getByRole('img', { name: 'Image 1 of 1' }).evaluate((img) => img.getBoundingClientRect().width)
@@ -161,8 +161,6 @@ test('print keeps screen size (no blank tail), hides controls and keeps the teac
   // No frame padding on paper: the page margins do that, and images keep the full printable width.
   await expect(page.frameLocator('#q').locator('.abshot')).toHaveCSS('padding-top', '0px')
   await page.locator('#q').evaluate((iframe) => { (iframe as HTMLIFrameElement).style.width = '690px' })
-  await expect(frame.getByRole('button', { name: 'Save grade' })).toBeHidden()
-  await expect(frame.getByText('Current grade: 2 / 4.')).toBeVisible()
   await expect(frame.getByRole('status')).toBeHidden()
   expect(Math.abs((await contentHeight()) - screenImagesHeight)).toBeLessThan(1)
   const printed = await frame.locator('.abshot').evaluate((root) => {
@@ -178,17 +176,6 @@ test('print keeps screen size (no blank tail), hides controls and keeps the teac
   })
   expect(printed).toEqual({ gapAboveFirstImage: 0, overflow: 'hidden', horizontalOverflow: 0, imageBorder: '0px', imageWidth: 624 })
 })
-test('teacher sets a points grade from Review mode without changing the answer data', async ({ page }) => {
-  const body = await fetchBody(page, true)
-  const data = `ABSHOT1:${JSON.stringify({ v: 1, images: [] })}`
-  await mountQuestion(page, { body, mode: 'Review', answer: data, pointsPossible: 4 })
-  const frame = page.frameLocator('#q')
-  await frame.getByLabel('Points').fill('3')
-  await frame.getByRole('button', { name: 'Save grade' }).click()
-  await expect(frame.getByText('Current grade: 3 / 4.')).toBeVisible()
-  await expect.poll(() => capturedAnswers(page)).toEqual([`3|${data}`])
-})
-
 test('answering view shows thumbnails that open an anchored lightbox', async ({ page }) => {
   const body = await fetchBody(page, false)
   const png = await makePng(page, 1400, 500)
