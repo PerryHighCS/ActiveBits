@@ -120,7 +120,6 @@ test('in print the template hides prompts and frames and prints each screenshot 
   const columnWidth = await first.evaluate((el) => el.getBoundingClientRect().width)
   expect(sizes[1]?.width).toBe(Math.round(Math.min(1400, columnWidth)))
   expect(sizes[1]?.height).toBe(Math.round(300 * Math.min(1400, columnWidth) / 1400))
-  await expect(first).toContainText('Current grade: 3 / 4.')
   // Images are shown from blob: URLs built from the validated bytes, never from the message string.
   const sources = await first.locator('img').evaluateAll((images) => images.map((img) => img.getAttribute('src') ?? ''))
   expect(sources.every((src) => src.startsWith('blob:'))).toBe(true)
@@ -144,13 +143,13 @@ test('the template ignores replies that are not from a question frame or carry u
     { mode: 'Active', answer: '' },
   ])
   // A reply from the page itself (not a question frame) is ignored.
-  await page.evaluate((src) => window.postMessage({ type: 'abshot-print-images', v: 1, images: [{ src, width: 100, height: 100 }], grade: null }, '*'), png)
+  await page.evaluate((src) => window.postMessage({ type: 'abshot-print-images', v: 1, images: [{ src, width: 100, height: 100 }] }, '*'), png)
   // A question frame whose reply holds any image the template cannot show (SVG, a script URL, or a
   // data URL whose Base64 does not decode) keeps printing its own frame: no partial or empty copy.
   const replyFrom = (images: string) => page.evaluate((list) => {
     const frame = document.querySelector<HTMLIFrameElement>('iframe[data-slot="0"]')
     if (!frame) throw new Error('missing slot')
-    frame.srcdoc = `<!doctype html><script>parent.postMessage({type:'abshot-print-images',v:1,images:${list},grade:null},'*')</script>`
+    frame.srcdoc = `<!doctype html><script>parent.postMessage({type:'abshot-print-images',v:1,images:${list}},'*')</script>`
   }, images)
   // The template marks the frame after handling each reply, so every check waits for that reply.
   const slot0 = page.locator('iframe[data-slot="0"]')
@@ -191,7 +190,9 @@ test('a reloaded question frame drops its old copy and hands over again', async 
     { mode: 'Review', answer: '' },
   ]
   await mountTemplate(page, questions)
-  await expect(page.locator('iframe[data-slot="0"] + .ppr-print-copy')).toContainText('Current grade: 3 / 4.')
+  const slot0 = page.locator('iframe[data-slot="0"]')
+  await expect(page.locator('iframe[data-slot="0"] + .ppr-print-copy')).toHaveCount(1)
+  const before = Number(await slot0.getAttribute('data-ppr-handoff-count'))
   // Reload the first frame with the same document: it starts over and announces itself again.
   await page.evaluate(() => {
     const frame = document.querySelector<HTMLIFrameElement>('iframe[data-slot="0"]')
@@ -200,16 +201,14 @@ test('a reloaded question frame drops its old copy and hands over again', async 
     frame.srcdoc = ''
     frame.srcdoc = doc
   })
+  // The new load was asked again and handed over a fresh copy (one copy per frame).
+  await expect.poll(async () => Number(await slot0.getAttribute('data-ppr-handoff-count'))).toBeGreaterThan(before)
+  await expect(slot0).toHaveAttribute('data-ppr-handoff', 'copied')
   await expect(page.locator('iframe[data-slot="0"] + .ppr-print-copy')).toHaveCount(1)
-  // The new load was asked again, so its grade changes still reach the printed copy.
-  const frame = page.frameLocator('iframe[data-slot="0"]')
-  await frame.getByLabel('Points').fill('4')
-  await frame.getByRole('button', { name: 'Save grade' }).click()
-  await expect(page.locator('iframe[data-slot="0"] + .ppr-print-copy')).toContainText('Current grade: 4 / 4.')
   await expect(page.locator('.ppr-print-copy')).toHaveCount(4)
 })
 
-test('a grade change after the handoff updates the printed copy, and read-only questions announce themselves', async ({ page }) => {
+test('every question announces itself when it loads, so the template can greet late ones too', async ({ page }) => {
   await page.goto('about:blank')
   const png = await makePngDataUrl(page, 200, 100)
   await mountTemplate(page, [
@@ -218,19 +217,55 @@ test('a grade change after the handoff updates the printed copy, and read-only q
     { mode: 'Active', answer: '' },
     { mode: 'Review', answer: '' },
   ])
-  // Every question announces itself when it loads, so the template can greet late ones too.
   await expect.poll(() => page.evaluate(() => (window as unknown as { __ready: number[] }).__ready.length)).toBe(4)
-  const copy = page.locator('.ppr-print-copy').first()
-  await expect(copy).toContainText('Current grade: 3 / 4.')
+  // The three read-only questions hand over; the answering one keeps its frame.
+  await expect(page.locator('iframe.ppr-replaced')).toHaveCount(3)
+  await expect(page.locator('iframe[data-slot="2"]')).not.toHaveClass(/ppr-replaced/)
+})
 
-  const frame = page.frameLocator('iframe[data-slot="0"]')
-  await frame.getByLabel('Points').fill('4')
-  await frame.getByRole('button', { name: 'Save grade' }).click()
-  await expect(page.locator('.ppr-print-copy').first()).toContainText('Current grade: 4 / 4.')
-  await frame.getByRole('button', { name: 'Clear grade' }).click()
-  await expect(page.locator('.ppr-print-copy').first()).toContainText('Not graded yet.')
-  // Still exactly one copy per replaced frame.
-  await expect(page.locator('iframe[data-slot="0"] + .ppr-print-copy')).toHaveCount(1)
+test('read-only views get a print button that prints once every question has handed over', async ({ page }) => {
+  await page.goto('about:blank')
+  const png = await makePngDataUrl(page, 200, 100)
+  await mountTemplate(page, [
+    { mode: 'Review', answer: answerOf([{ src: png, width: 200, height: 100 }]), isTeacher: true },
+    { mode: 'Review', answer: '' },
+    { mode: 'Review', answer: 'not a screenshot answer' },
+    { mode: 'Review', answer: answerOf([{ src: png, width: 200, height: 100 }]) },
+  ])
+  // Record each print with the handoff state at that moment, instead of opening the dialog.
+  await page.evaluate(() => {
+    const prints: string[][] = []
+    ;(window as unknown as { __prints: string[][] }).__prints = prints
+    window.print = () => { prints.push(Array.from(document.querySelectorAll('iframe.q'), (frame) => frame.getAttribute('data-ppr-handoff') ?? '')) }
+  })
+  const button = page.getByRole('button', { name: 'Print submission' })
+  await expect(button).toBeVisible()
+  await button.click()
+  // An unreadable answer is never handed over (its frame prints its own note), so the button
+  // prints after its 3-second wait at the latest, with every readable question copied.
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __prints: string[][] }).__prints), { timeout: 6000 }).toEqual([
+    ['copied', 'copied', '', 'copied'],
+  ])
+  await expect(button).toBeEnabled()
+  await expect(page.getByRole('status')).toHaveText('')
+  // The button itself never prints.
+  await page.emulateMedia({ media: 'print' })
+  await expect(page.locator('.ppr-toolbar')).toBeHidden()
+})
+
+test('while students answer the template shows no print button', async ({ page }) => {
+  await page.goto('about:blank')
+  await mountTemplate(page, [
+    { mode: 'Active', answer: '' },
+    { mode: 'Active', answer: '' },
+    { mode: 'Active', answer: '' },
+    { mode: 'Active', answer: '' },
+  ])
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __ready: number[] }).__ready.length)).toBe(4)
+  for (const slot of [0, 1, 2, 3]) {
+    await expect(page.frameLocator(`iframe[data-slot="${slot}"]`).locator('.abshot')).toHaveClass(/abshot-hosted/)
+  }
+  await expect(page.locator('.ppr-toolbar')).toBeHidden()
 })
 
 test('inside the template an answering question stays compact and opens a full-window lightbox on the page', async ({ page }) => {

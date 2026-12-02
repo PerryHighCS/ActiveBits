@@ -12,14 +12,13 @@
  * Answer format (see buzz/README.md and
  * .agent/knowledge/data-contracts.md):
  *   `[<points>|]ABSHOT1:{"v":1,"images":[{"src":"data:image/...;base64,...","width":W,"height":H}]}`
- * Students never write a score prefix. Teachers (definition served with
- * `data-grading="teacher"`) can set `<points>|` without changing the data.
+ * This component never writes a score prefix: teachers grade with Buzz's own Points box. A
+ * prefix on an answer graded by an earlier version is read and ignored.
  */
 
 interface CqQuestionInfo {
   mode?: string
   submission?: { answer?: unknown }
-  response?: { pointspossible?: unknown; pointsassigned?: unknown }
 }
 
 interface CqApi {
@@ -35,7 +34,7 @@ interface ScreenshotImage {
 
 interface ParsedScreenshotAnswer {
   score: number | null
-  /** The answer text after any score prefix, preserved exactly for grading. */
+  /** The answer text after any score prefix (from an earlier version's grading). */
   data: string
   images: ScreenshotImage[]
   /** True when a non-empty answer is not in a format this component can display. */
@@ -47,8 +46,6 @@ interface PrintHandoffReply {
   type: 'abshot-print-images'
   v: 1
   images: ScreenshotImage[]
-  /** The teacher's grade line, or null in the student view. */
-  grade: string | null
 }
 
 /** Asks an assessment template to show the lightbox over the Buzz page. */
@@ -61,7 +58,7 @@ interface LightboxOpenRequest {
 
 interface ScreenshotQuestionHooks {
   parseAnswer: (raw: unknown) => ParsedScreenshotAnswer
-  serializeAnswer: (images: ScreenshotImage[], score: number | null) => string
+  serializeAnswer: (images: ScreenshotImage[]) => string
 }
 
 ;(function screenshotQuestion(): void {
@@ -138,16 +135,8 @@ interface ScreenshotQuestionHooks {
     return images.length === 0 ? '' : FORMAT_PREFIX + JSON.stringify({ v: 1, images })
   }
 
-  function serializeAnswer(images: ScreenshotImage[], score: number | null): string {
-    return withScore(serializeData(images), score)
-  }
-
-  function withScore(data: string, score: number | null): string {
-    return score === null ? data : `${formatScore(score)}|${data}`
-  }
-
-  function formatScore(score: number): string {
-    return String(Math.round(score * 100) / 100)
+  function serializeAnswer(images: ScreenshotImage[]): string {
+    return serializeData(images)
   }
 
   // Expose the pure helpers for tests running this script in a simulated frame.
@@ -165,12 +154,6 @@ interface ScreenshotQuestionHooks {
   const count = find<HTMLElement>('count')
   const controls = find<HTMLElement>('controls')
   const fileInput = find<HTMLInputElement>('file')
-  const gradePanel = find<HTMLElement>('grade')
-  const gradeInput = find<HTMLInputElement>('grade-points')
-  const gradeMax = find<HTMLElement>('grade-max')
-  const gradeSave = find<HTMLButtonElement>('grade-save')
-  const gradeClear = find<HTMLButtonElement>('grade-clear')
-  const gradeCurrent = find<HTMLElement>('grade-current')
   const lightbox = find<HTMLDialogElement>('lightbox')
   const lightboxImage = find<HTMLImageElement>('lightbox-image')
   const lightboxView = find<HTMLElement>('lightbox-view')
@@ -194,12 +177,10 @@ interface ScreenshotQuestionHooks {
   if (!cq || !info) setStatus('This question could not connect to Buzz. Reload the page and try again.', true)
 
   const mode = typeof info?.mode === 'string' ? info.mode : 'Active'
-  // Editing and grading need the saved answer from getInfo: without it, a change could
+  // Editing needs the saved answer from getInfo: without it, a change could
   // overwrite an answer this frame never saw. The connection error stays visible.
   const connected = Boolean(cq) && info !== null
   const editable = mode === 'Active' && connected
-  const isTeacherView = root.dataset.grading === 'teacher'
-  const pointsPossible = isFiniteNumber(info?.response?.pointspossible) ? info.response.pointspossible : null
 
   let current = parseAnswer(info?.submission?.answer)
   let images = current.images.slice()
@@ -207,8 +188,6 @@ interface ScreenshotQuestionHooks {
   let lightboxIndex = -1
   /** Target origin of the assessment template hosting this question, or null when standalone. */
   let hostTarget: string | null = null
-  /** Set by the print handoff below; resends the template's copy after a grade change. */
-  let afterGradeChange: () => void = () => undefined
 
   root.dataset.mode = mode
   root.classList.toggle('abshot-readonly', !editable)
@@ -301,7 +280,6 @@ interface ScreenshotQuestionHooks {
     const full = images.length >= MAX_IMAGES
     if (fileInput) fileInput.disabled = full || busy
     root.setAttribute('aria-busy', String(busy))
-    renderGrade()
   }
 
   function showLightboxImage(index: number): void {
@@ -390,7 +368,7 @@ interface ScreenshotQuestionHooks {
   function removeImage(index: number): void {
     if (!editable || busy) return
     const next = images.filter((_image, i) => i !== index)
-    if (save(serializeAnswer(next, null))) {
+    if (save(serializeAnswer(next))) {
       images = next
       setStatus('')
       render()
@@ -463,7 +441,7 @@ interface ScreenshotQuestionHooks {
     for (const file of accepted.slice(0, room)) {
       // Each image gets its share of the budget, but never more than the answer has left:
       // saved images may have been encoded under a different `max`.
-      const remaining = MAX_ANSWER_CHARS - serializeAnswer(next, null).length - IMAGE_JSON_OVERHEAD
+      const remaining = MAX_ANSWER_CHARS - serializeAnswer(next).length - IMAGE_JSON_OVERHEAD
       const budget = Math.min(MAX_IMAGE_CHARS, remaining)
       if (budget < MIN_IMAGE_CHARS) {
         problems.push('There is no room left in this answer for another image. Remove an image first.')
@@ -477,14 +455,14 @@ interface ScreenshotQuestionHooks {
       }
     }
     busy = false
-    if (next.length !== images.length && serializeAnswer(next, null).length > MAX_ANSWER_CHARS) {
+    if (next.length !== images.length && serializeAnswer(next).length > MAX_ANSWER_CHARS) {
       // Defensive: never save past the answer budget; keep the existing images.
       setStatus('These images are too large to save together. Remove an image or add a smaller one.', true)
       render()
       return
     }
     if (next.length !== images.length) {
-      if (!save(serializeAnswer(next, null))) {
+      if (!save(serializeAnswer(next))) {
         // save() already reported the error; keep the previous images and that message.
         render()
         return
@@ -498,47 +476,6 @@ interface ScreenshotQuestionHooks {
     if (notes.length > 0) setStatus(notes.join(' '), true)
     else setStatus('')
     render()
-  }
-
-  function gradeSummary(): string {
-    return current.score === null
-      ? 'Not graded yet.'
-      : `Current grade: ${formatScore(current.score)}${pointsPossible === null ? '' : ` / ${formatScore(pointsPossible)}`}.`
-  }
-
-  function renderGrade(): void {
-    if (!gradePanel) return
-    gradePanel.hidden = !isTeacherView || !connected
-    if (gradeMax) gradeMax.textContent = pointsPossible === null ? '' : `/ ${formatScore(pointsPossible)}`
-    if (gradeInput && pointsPossible !== null) gradeInput.max = String(pointsPossible)
-    if (gradeCurrent) gradeCurrent.textContent = gradeSummary()
-    // While an image is being processed its upload will save the answer without a score, so a
-    // grade saved meanwhile would be silently lost: grading waits for processing to finish.
-    if (gradeSave) gradeSave.disabled = busy
-    if (gradeClear) gradeClear.disabled = busy || current.score === null
-  }
-
-  function saveGrade(): void {
-    if (!gradeInput) return
-    const text = gradeInput.value.trim()
-    const points = Number(text)
-    if (text === '' || !Number.isFinite(points) || points < 0 || (pointsPossible !== null && points > pointsPossible)) {
-      setStatus(`Enter a score from 0 to ${pointsPossible === null ? 'the points possible' : formatScore(pointsPossible)}.`, true)
-      return
-    }
-    if (save(withScore(current.data, points))) {
-      setStatus(`Grade set to ${formatScore(points)}. Save the grading in Buzz if it asks.`)
-      render()
-      afterGradeChange()
-    }
-  }
-
-  function clearGrade(): void {
-    if (save(current.data)) {
-      setStatus('Grade cleared.')
-      render()
-      afterGradeChange()
-    }
   }
 
   function isFileDrag(event: DragEvent): boolean {
@@ -605,11 +542,6 @@ interface ScreenshotQuestionHooks {
       opener?.focus()
     })
   }
-  if (isTeacherView) {
-    if (gradeInput && current.score !== null) gradeInput.value = formatScore(current.score)
-    gradeSave?.addEventListener('click', saveGrade)
-    gradeClear?.addEventListener('click', clearGrade)
-  }
   if (current.unreadable && editable) {
     setStatus('Your saved answer could not be displayed. Adding an image will replace it.', true)
   }
@@ -630,8 +562,7 @@ interface ScreenshotQuestionHooks {
    * unreadable answer is not handed over, so the frame keeps printing its own note.
    *
    * Every frame announces itself (`abshot-print-ready`, no data) when it loads, so a template
-   * greets and asks frames that load late too. Once asked, the frame resends the handoff after
-   * every grade change, so a printed grade is never stale. A template's `abshot-host` greeting
+   * greets and asks frames that load late too. A template's `abshot-host` greeting
    * keeps the answering view compact and moves the lightbox to the template page.
    */
   const handoffAvailable = (): boolean => !editable && connected && !current.unreadable
@@ -643,11 +574,9 @@ interface ScreenshotQuestionHooks {
       type: PRINT_REPLY,
       v: 1,
       images: images.map(({ src, width, height }) => ({ src, width, height })),
-      grade: isTeacherView ? gradeSummary() : null,
     }
     window.parent.postMessage(reply, handoffTarget)
   }
-  afterGradeChange = sendPrintHandoff
 
   // Buzz's page has a real origin; an opaque (sandboxed) parent can only be addressed with '*'.
   const replyTarget = (origin: string): string => (origin === 'null' || origin === '' ? '*' : origin)

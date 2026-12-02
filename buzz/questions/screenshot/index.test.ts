@@ -13,7 +13,7 @@ const bodyOf = (definition: Buffer): string => {
   return text.slice(text.indexOf('<![CDATA[') + 9, text.indexOf(']]>'))
 }
 
-void test('student and teacher definitions are single-CDATA <custom> documents; only teachers get grading', () => {
+void test('the definition is a single-CDATA <custom> document, the same for students and teachers', () => {
   for (const [role, definition] of Object.entries(definitions)) {
     const shape = describeXml(definition.toString('utf8'))
     assert.deepEqual(shape.elements.map((e) => e.path), ['custom', 'custom/display', 'custom/body'], role)
@@ -22,11 +22,10 @@ void test('student and teacher definitions are single-CDATA <custom> documents; 
     assert.match(body, /@media print/)
     assert.ok(!/:\s*ScreenshotImage\b/.test(body), 'script must be type-stripped')
   }
-  const rootTag = (definition: Buffer): string => /<div id="abshot-\$QUESTIONID\$"[^>]*>/.exec(bodyOf(definition))?.[0] ?? ''
-  assert.equal(rootTag(definitions.teacher), '<div id="abshot-$QUESTIONID$" class="abshot" data-max-images="3" data-grading="teacher">')
-  assert.equal(rootTag(definitions.student), '<div id="abshot-$QUESTIONID$" class="abshot" data-max-images="3">')
-  assert.match(bodyOf(definitions.teacher), /data-abshot="grade"/)
-  assert.ok(!bodyOf(definitions.student).includes('data-abshot="grade"'))
+  assert.ok(definitions.teacher.equals(definitions.student))
+  const body = bodyOf(definitions.student)
+  assert.match(body, /<div id="abshot-\$QUESTIONID\$" class="abshot" data-max-images="3">/)
+  assert.ok(!body.includes('{{'), 'every placeholder is filled')
 })
 
 void test('the max option sets the root data attribute and help text', () => {

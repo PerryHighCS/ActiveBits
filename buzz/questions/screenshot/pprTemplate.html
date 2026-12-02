@@ -21,6 +21,13 @@
   .ppr-checklist label { display: flex; gap: 8px; align-items: flex-start; padding-left: 10px; }
   .ppr-checklist input { margin-top: 3px; width: 18px; height: 18px; flex: none; }
   .ppr-print-copy { display: none; }
+  /* Shown by the script once a question hands over its images (read-only views only). */
+  .ppr-toolbar { display: flex; align-items: center; gap: 12px; margin: 0; padding: 12px 16px 0; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .ppr-toolbar[hidden] { display: none; }
+  .ppr-print { font: inherit; font-weight: 600; padding: 6px 14px; border: 0; border-radius: 6px; background: #2457c5; color: #fff; cursor: pointer; }
+  .ppr-print:disabled { opacity: 0.6; cursor: progress; }
+  .ppr-print:focus-visible { outline: 3px solid #f0b429; outline-offset: 2px; }
+  .ppr-print-status { color: #52606d; }
   /* Buzz puts template content flush against its page edge; give the instructions and
      questions room on screen. Print uses the paper margins instead. */
   @media screen {
@@ -41,6 +48,7 @@
   .ppr-lightbox-view img { display: block; max-width: none; margin: 0 auto; }
   @media print {
     .ppr-lightbox { display: none !important; }
+    .ppr-toolbar { display: none !important; }
     .ppr-prompt { display: none !important; }
     iframe.ppr-replaced { display: none !important; }
     /* Keep the question title with its first screenshot. */
@@ -59,6 +67,7 @@
   }
 </style>
 
+<p class="ppr-toolbar" hidden><button type="button" class="ppr-print">Print submission</button> <span class="ppr-print-status" role="status"></span></p>
 <div class="ppr-prompt">
   <p>To assist in responding to the written response prompts, submit required portions of your code by capturing and pasting program code segments you developed as you completed this task.</p>
   <p>Screen captures should not be blurry, and text should be at least 10-point font size. Your code segments should not include any comments. These code segments will be made available to you on exam day only if this component is submitted as final in the AP Digital Portfolio by the deadline.</p>
@@ -175,12 +184,7 @@
           none.textContent = 'No images were submitted.';
           copy.appendChild(none);
         }
-        if (typeof reply.grade === 'string' && reply.grade !== '') {
-          var grade = document.createElement('p');
-          grade.textContent = reply.grade.slice(0, 200);
-          copy.appendChild(grade);
-        }
-        // A newer handoff (for example after a grade change) replaces the previous copy.
+        // A newer handoff replaces the previous copy.
         removeCopy(frame);
         frame.insertAdjacentElement('afterend', copy);
         frame.classList.add('ppr-replaced');
@@ -215,6 +219,48 @@
     function markHandoff(frame, outcome) {
       frame.dataset.pprHandoff = outcome;
       frame.dataset.pprHandoffCount = String((Number(frame.dataset.pprHandoffCount) || 0) + 1);
+      if (outcome === 'copied') showToolbar();
+      if (waiting) waiting();
+    }
+
+    // Print button: Buzz shows no print button in some views (and printing a selection drops the
+    // question frames), so the template offers one wherever a question has handed over its images,
+    // which questions do only when read-only (review, grading), never while a student answers.
+    var toolbar = document.querySelector('.ppr-toolbar');
+    var printButton = toolbar && toolbar.querySelector('.ppr-print');
+    var printStatus = toolbar && toolbar.querySelector('.ppr-print-status');
+    var waiting = null;
+    var PRINT_WAIT_MS = 3000;
+
+    function showToolbar() {
+      if (toolbar) toolbar.hidden = false;
+    }
+
+    // Every question has answered a print request (copied or rejected; a rejected one prints its frame).
+    // A question with an unreadable answer never replies, so printing then waits out PRINT_WAIT_MS.
+    function allHandedOver() {
+      return questionFrames().every(function (frame) { return Boolean(frame.dataset.pprHandoff); });
+    }
+
+    if (printButton) {
+      printButton.addEventListener('click', function () {
+        if (waiting) return;
+        printButton.disabled = true;
+        printStatus.textContent = 'Preparing the printout\u2026';
+        var timer = null;
+        function finish() {
+          if (!waiting) return;
+          waiting = null;
+          clearTimeout(timer);
+          printButton.disabled = false;
+          printStatus.textContent = '';
+          window.print();
+        }
+        waiting = function () { if (allHandedOver()) finish(); };
+        timer = setTimeout(finish, PRINT_WAIT_MS);
+        askFrames();
+        waiting();
+      });
     }
 
     // All of the images as blob: URLs, or null when any of them cannot be shown (none are kept then).
