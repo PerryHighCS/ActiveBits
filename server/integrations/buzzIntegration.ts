@@ -7,8 +7,7 @@ import type { Express } from 'express'
  * Loads the optional Agilix Buzz integration from the `buzz/` workspace.
  *
  * The integration is TypeScript with `.ts` import specifiers and erasable syntax only, so
- * Node runs it directly (native type stripping) from both `server/server.ts` (tsx) and the
- * compiled `server/dist/server.js`, the same way activity server entries are loaded.
+ * Node runs it directly (native type stripping) when the server runs `server.ts` through tsx.
  * The server depends only on this small contract, not on Buzz internals.
  */
 
@@ -21,14 +20,10 @@ export type BuzzIntegrationLoadResult =
   | { status: 'missing' }
   | { status: 'failed'; reason: string }
 
-/** `buzz/server/index.ts`, found from `server/integrations` or `server/dist/integrations`. */
+/** `buzz/server/index.ts`, found from `server/integrations`; null when the workspace is absent. */
 export function resolveBuzzEntry(moduleUrl: string = import.meta.url): string | null {
-  const moduleDir = path.dirname(fileURLToPath(moduleUrl))
-  for (const up of [['..', '..'], ['..', '..', '..']]) {
-    const candidate = path.resolve(moduleDir, ...up, 'buzz', 'server', 'index.ts')
-    if (existsSync(candidate)) return candidate
-  }
-  return null
+  const candidate = path.resolve(path.dirname(fileURLToPath(moduleUrl)), '..', '..', 'buzz', 'server', 'index.ts')
+  return existsSync(candidate) ? candidate : null
 }
 
 function isBuzzIntegrationModule(value: unknown): value is BuzzIntegrationModule {

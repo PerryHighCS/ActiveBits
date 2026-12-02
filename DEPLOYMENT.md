@@ -38,9 +38,9 @@ Create a Node web service from the deployment branch with these commands:
 | Start command | `npm start --prefix server` |
 | Health check path | `/health-check` |
 
-The build emits the TypeScript server under `server/dist` and the client under
-`client/dist`. The start command runs the compiled server when that output is
-present.
+The build emits the client under `client/dist` and type-checks the server. The
+server is not compiled: the start command runs the TypeScript source with `tsx`,
+which is a server runtime dependency.
 
 Configure these environment variables:
 
@@ -117,8 +117,8 @@ currently active in-memory sessions; schedule that change between classes.
 - Deploy all generated files under `client/dist`, including every hashed asset in
   `client/dist/assets`. MobCode lazy-loads client chunks after initial load.
 - Include the `zxing_reader-*.wasm` asset emitted for QR scanning.
-- Keep server source maps from `server/dist` and client `.map` files: this
-  open-source project intentionally ships production source maps for debugging.
+- Keep client `.map` files: this open-source project intentionally ships
+  production source maps for debugging.
 - Do not deploy SyncDeck sample decks from `activities/syncdeck/dev-presentations/`.
 
 ## Monitoring and incident response

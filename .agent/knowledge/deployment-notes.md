@@ -62,3 +62,12 @@ Track deployment constraints, environment expectations, and operational learning
 # Development WebSocket upgrade routing
 
 - The Node server hosts both activity WebSockets (`/ws` and `/ws/...`) and the development Vite proxy. The activity router must ignore non-activity upgrade paths so the later Vite proxy listener can handle `/vite-hmr`; it must still explicitly destroy unregistered activity socket paths.
+
+- Date: 2026-12-02
+- Environment: production
+- Change: The server is no longer compiled (issue #401). `npm run build --workspace server` now runs `tsc --noEmit`, `server/tsconfig.build.json` is gone, and `npm start` always runs `node --import tsx server.ts`. `tsx` moved to server runtime dependencies.
+- Risk: Low. Under TypeScript 6 the old build failed with TS5011 and wrote 32 `.js` files into `activities/` and `types/`. Its `server/dist` could never run: from `dist/`, the activity registry and the static `client/dist` path resolve to the wrong directories, and activity configs are loaded from `.ts` sources anyway. Deployments were already running through the tsx fallback in `npm start`.
+- Rollback approach: Revert the PR. Do not restore the dist build without also fixing those path resolutions.
+- Evidence (runbook/logs/path): `server/package.json`, `scripts/verify-server.ts`, DEPLOYMENT.md §2.
+- Follow-up action: None. The documented Render build command is unchanged and now passes.
+- Owner: Claude

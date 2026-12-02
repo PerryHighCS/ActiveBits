@@ -7,12 +7,12 @@ import { pathToFileURL } from 'node:url'
 import express from 'express'
 import { registerBuzzIntegration, resolveBuzzEntry } from './buzzIntegration.js'
 
-void test('resolveBuzzEntry finds buzz/server/index.ts from source and compiled locations', () => {
-  const fromSource = resolveBuzzEntry()
-  assert.ok(fromSource !== null && fromSource.endsWith(path.join('buzz', 'server', 'index.ts')))
-  const serverDir = path.resolve(path.dirname(fromSource), '..', '..', 'server')
-  const fromDist = resolveBuzzEntry(pathToFileURL(path.join(serverDir, 'dist', 'integrations', 'buzzIntegration.js')).href)
-  assert.equal(fromDist, fromSource)
+void test('resolveBuzzEntry finds buzz/server/index.ts and returns null when it is absent', (t) => {
+  const found = resolveBuzzEntry()
+  assert.ok(found !== null && found.endsWith(path.join('buzz', 'server', 'index.ts')))
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'buzz-entry-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  assert.equal(resolveBuzzEntry(pathToFileURL(path.join(dir, 'server', 'integrations', 'buzzIntegration.ts')).href), null)
 })
 
 void test('registerBuzzIntegration registers the real Buzz routes', async () => {
