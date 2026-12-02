@@ -495,8 +495,8 @@ assessment questions. Buzz, not ActiveBits, stores the answers. Details:
 - **Loading:** `server/integrations/buzzIntegration.ts` is the server's only dependency.
   At startup, before the app-wide body parsers, it dynamically imports
   `buzz/server/index.ts` and calls `registerBuzzRoutes({ app })`. Buzz code uses `.ts`
-  import specifiers and erasable TypeScript, so Node runs it natively from both
-  `server.ts` (tsx) and `server/dist/server.js`. A missing or broken module is logged
+  import specifiers and erasable TypeScript, so Node runs it natively alongside the
+  tsx-run server. A missing or broken module is logged
   (`buzz-integration`) and never stops the server.
 - **Request flow:** Buzz's server POSTs `text/xml` `<info id mode isteacher>…</info>`,
   including the student's saved answer, to `/buzz/cq/<id>` on every render. The route

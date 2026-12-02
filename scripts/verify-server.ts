@@ -1,12 +1,6 @@
 /* Smoke test: start the server on a test port and hit the health endpoint. */
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
 
 const port = process.env.PORT ?? "4010";
 const readyTimeoutMs = 15_000;
@@ -22,10 +16,8 @@ const env = {
       : randomBytes(32).toString("hex"),
 };
 
-const distEntry = resolve(__dirname, "../server/dist/server.js");
-const serverArgs = existsSync(distEntry)
-  ? ["server/dist/server.js"]
-  : ["--import", "tsx", "server/server.ts"];
+// Same command as `npm start`: production runs the TypeScript source through tsx.
+const serverArgs = ["--import", "tsx", "server/server.ts"];
 
 const server = spawn("node", serverArgs, {
   env,
