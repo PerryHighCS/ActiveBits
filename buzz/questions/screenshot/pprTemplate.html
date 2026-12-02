@@ -18,6 +18,12 @@
   .ppr-checklist label { display: flex; gap: 8px; align-items: flex-start; padding-left: 10px; }
   .ppr-checklist input { margin-top: 3px; width: 18px; height: 18px; flex: none; }
   .ppr-print-copy { display: none; }
+  /* Buzz puts template content flush against its page edge; give the instructions and
+     questions room on screen. Print uses the paper margins instead. */
+  @media screen {
+    .ppr-prompt, .ppr-item { padding-left: 16px; padding-right: 16px; }
+    .ppr-prompt:first-of-type { padding-top: 12px; }
+  }
   @media print {
     .ppr-prompt { display: none !important; }
     iframe.ppr-replaced { display: none !important; }

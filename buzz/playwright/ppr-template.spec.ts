@@ -100,9 +100,13 @@ test('in print the template hides prompts and frames and prints each screenshot 
   await expect(page.locator('.ppr-prompt').first()).toBeVisible()
   await expect(page.locator('iframe.q').first()).toBeVisible()
   await expect(page.locator('.ppr-print-copy').first()).toBeHidden()
+  // Screen padding keeps the instructions and question titles off Buzz's page edge.
+  await expect(page.locator('.ppr-prompt').first()).toHaveCSS('padding-left', '16px')
+  await expect(page.locator('.ppr-item').first()).toHaveCSS('padding-left', '16px')
 
   await page.emulateMedia({ media: 'print' })
   await expect(page.locator('.ppr-prompt').first()).toBeHidden()
+  await expect(page.locator('.ppr-item').first()).toHaveCSS('padding-left', '0px')
   await expect(page.locator('iframe.q').nth(0)).toBeHidden()
   await expect(page.locator('iframe.q').nth(2)).toBeVisible()
   const first = page.locator('.ppr-print-copy').nth(0)
