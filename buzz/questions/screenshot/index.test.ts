@@ -72,7 +72,7 @@ void test('the PPR template hides prompts in print and speaks the client print-h
   assert.match(print, /break-inside: avoid;/)
   // Same message names and image rule as the client script, so the two cannot drift.
   const client = readFileSync(new URL('./client/screenshotQuestion.ts', import.meta.url), 'utf8')
-  for (const name of ['abshot-print-request', 'abshot-print-images']) {
+  for (const name of ['abshot-print-request', 'abshot-print-images', 'abshot-print-ready']) {
     assert.ok(client.includes(`'${name}'`), `client sends/accepts ${name}`)
     assert.ok(html.includes(`'${name}'`), `template sends/accepts ${name}`)
   }

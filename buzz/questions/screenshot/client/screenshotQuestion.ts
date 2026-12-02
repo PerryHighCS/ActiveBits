@@ -78,6 +78,7 @@ interface ScreenshotQuestionHooks {
   const ACCEPTED_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
   const PRINT_REQUEST = 'abshot-print-request'
   const PRINT_REPLY = 'abshot-print-images'
+  const PRINT_READY = 'abshot-print-ready'
 
   function isFiniteNumber(value: unknown): value is number {
     return typeof value === 'number' && Number.isFinite(value)
@@ -187,6 +188,8 @@ interface ScreenshotQuestionHooks {
   let images = current.images.slice()
   let busy = false
   let lightboxIndex = -1
+  /** Set by the print handoff below; resends the template's copy after a grade change. */
+  let afterGradeChange: () => void = () => undefined
 
   root.dataset.mode = mode
   root.classList.toggle('abshot-readonly', !editable)
@@ -494,6 +497,7 @@ interface ScreenshotQuestionHooks {
     if (save(withScore(current.data, points))) {
       setStatus(`Grade set to ${formatScore(points)}. Save the grading in Buzz if it asks.`)
       render()
+      afterGradeChange()
     }
   }
 
@@ -501,6 +505,7 @@ interface ScreenshotQuestionHooks {
     if (save(current.data)) {
       setStatus('Grade cleared.')
       render()
+      afterGradeChange()
     }
   }
 
@@ -591,18 +596,35 @@ interface ScreenshotQuestionHooks {
    * Only the frame's own parent is answered, only in read-only views (the answer cannot change
    * underneath the copy), and only with images that passed `parseAnswer` validation. An
    * unreadable answer is not handed over, so the frame keeps printing its own note.
+   *
+   * A read-only frame announces itself (`abshot-print-ready`, no data) when it loads, so a
+   * template asks frames that load late too. Once asked, the frame resends the handoff after
+   * every grade change, so a printed grade is never stale.
    */
-  window.addEventListener('message', (event: MessageEvent<unknown>) => {
-    if (window.parent === window || event.source !== window.parent) return
-    const request = event.data as { type?: unknown; v?: unknown } | null
-    if (typeof request !== 'object' || request === null || request.type !== PRINT_REQUEST || request.v !== 1) return
-    if (editable || !connected || current.unreadable) return
+  const handoffAvailable = (): boolean => !editable && connected && !current.unreadable
+  let handoffTarget: string | null = null
+
+  function sendPrintHandoff(): void {
+    if (handoffTarget === null || !handoffAvailable()) return
     const reply: PrintHandoffReply = {
       type: PRINT_REPLY,
       v: 1,
       images: images.map(({ src, width, height }) => ({ src, width, height })),
       grade: isTeacherView ? gradeSummary() : null,
     }
-    window.parent.postMessage(reply, event.origin === 'null' || event.origin === '' ? '*' : event.origin)
-  })
+    window.parent.postMessage(reply, handoffTarget)
+  }
+  afterGradeChange = sendPrintHandoff
+
+  if (window.parent !== window) {
+    window.addEventListener('message', (event: MessageEvent<unknown>) => {
+      if (event.source !== window.parent) return
+      const request = event.data as { type?: unknown; v?: unknown } | null
+      if (typeof request !== 'object' || request === null || request.type !== PRINT_REQUEST || request.v !== 1) return
+      // Buzz's page has a real origin; an opaque (sandboxed) parent can only be addressed with '*'.
+      handoffTarget = event.origin === 'null' || event.origin === '' ? '*' : event.origin
+      sendPrintHandoff()
+    })
+    if (handoffAvailable()) window.parent.postMessage({ type: PRINT_READY, v: 1 }, '*')
+  }
 })()

@@ -56,6 +56,12 @@ async function mountTemplate(page: Page, questions: SlotQuestion[]): Promise<voi
   template = template.replace(/<a:question \/>/g, () => `<div class="buzz-question" style="break-inside:avoid"><div class="buzz-title">Q${slot + 1}</div><iframe class="q" data-slot="${slot++}" sandbox="allow-scripts" style="width:700px;height:900px;border:0"></iframe></div>`)
   expect(slot).toBe(questions.length)
   await page.setContent(`<!doctype html><html><body>${template}</body></html>`)
+  // Record the questions' ready announcements (registered before any frame loads).
+  await page.evaluate(() => {
+    const ready: number[] = []
+    ;(window as unknown as { __ready: number[] }).__ready = ready
+    window.addEventListener('message', (event: MessageEvent<{ type?: string }>) => { if (event.data?.type === 'abshot-print-ready') ready.push(Date.now()) })
+  })
   for (const [index, question] of questions.entries()) {
     const id = String(index + 1)
     const body = await fetchBody(page, question.isTeacher === true, id)
@@ -111,6 +117,9 @@ test('in print the template hides prompts and frames and prints each screenshot 
   expect(sizes[1]?.width).toBe(Math.round(Math.min(1400, columnWidth)))
   expect(sizes[1]?.height).toBe(Math.round(300 * Math.min(1400, columnWidth) / 1400))
   await expect(first).toContainText('Current grade: 3 / 4.')
+  // Images are shown from blob: URLs built from the validated bytes, never from the message string.
+  const sources = await first.locator('img').evaluateAll((images) => images.map((img) => img.getAttribute('src') ?? ''))
+  expect(sources.every((src) => src.startsWith('blob:'))).toBe(true)
   // The title stays with the first image, but the question block may now break between images
   // instead of jumping to a fresh page; a question that kept its frame keeps Buzz's rule.
   await expect(first).toHaveCSS('break-before', 'avoid')
@@ -141,4 +150,28 @@ test('the template ignores replies that are not from a question frame or carry u
   await expect.poll(() => page.locator('iframe.ppr-replaced').count()).toBe(1)
   await expect(page.locator('.ppr-print-copy img')).toHaveCount(0)
   await expect(page.locator('.ppr-print-copy')).toHaveCount(1)
+})
+
+test('a grade change after the handoff updates the printed copy, and read-only questions announce themselves', async ({ page }) => {
+  await page.goto('about:blank')
+  const png = await makePngDataUrl(page, 200, 100)
+  await mountTemplate(page, [
+    { mode: 'Review', answer: answerOf([{ src: png, width: 200, height: 100 }], '3|'), isTeacher: true },
+    { mode: 'Review', answer: answerOf([{ src: png, width: 200, height: 100 }]) },
+    { mode: 'Active', answer: '' },
+    { mode: 'Review', answer: '' },
+  ])
+  // The three read-only questions announce themselves; the Active one does not.
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __ready: number[] }).__ready.length)).toBe(3)
+  const copy = page.locator('.ppr-print-copy').first()
+  await expect(copy).toContainText('Current grade: 3 / 4.')
+
+  const frame = page.frameLocator('iframe[data-slot="0"]')
+  await frame.getByLabel('Points').fill('4')
+  await frame.getByRole('button', { name: 'Save grade' }).click()
+  await expect(page.locator('.ppr-print-copy').first()).toContainText('Current grade: 4 / 4.')
+  await frame.getByRole('button', { name: 'Clear grade' }).click()
+  await expect(page.locator('.ppr-print-copy').first()).toContainText('Not graded yet.')
+  // Still exactly one copy per replaced frame.
+  await expect(page.locator('iframe[data-slot="0"] + .ppr-print-copy')).toHaveCount(1)
 })

@@ -73,6 +73,7 @@
   (function () {
     var REQUEST = 'abshot-print-request';
     var REPLY = 'abshot-print-images';
+    var READY = 'abshot-print-ready';
     var MAX_IMAGES = 6;
     var IMAGE_DATA_URL = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/;
 
@@ -88,23 +89,45 @@
       });
     }
 
+    // A blob: URL built from the validated bytes, so no string from a message is ever used as a URL.
+    function imageUrl(src) {
+      var match = IMAGE_DATA_URL.exec(src);
+      if (!match) return null;
+      var comma = src.indexOf(',');
+      var type = src.slice('data:'.length, src.indexOf(';'));
+      var binary;
+      try { binary = atob(src.slice(comma + 1)); } catch (e) { return null; }
+      var bytes = new Uint8Array(binary.length);
+      for (var i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+      return URL.createObjectURL(new Blob([bytes], { type: SAFE_TYPES[type] || 'application/octet-stream' }));
+    }
+    var SAFE_TYPES = { 'image/png': 'image/png', 'image/jpeg': 'image/jpeg', 'image/webp': 'image/webp', 'image/gif': 'image/gif' };
+
     window.addEventListener('message', function (event) {
       var reply = event.data;
-      if (!reply || reply.type !== REPLY || reply.v !== 1 || !Array.isArray(reply.images)) return;
       var frame = questionFrames().filter(function (candidate) { return candidate.contentWindow === event.source; })[0];
-      if (!frame) return;
+      if (!frame || !reply) return;
+      // A question that loads late announces itself; ask it right away.
+      if (reply.type === READY && reply.v === 1) {
+        frame.contentWindow.postMessage({ type: REQUEST, v: 1 }, '*');
+        return;
+      }
+      if (reply.type !== REPLY || reply.v !== 1 || !Array.isArray(reply.images)) return;
 
       var copy = document.createElement('div');
       copy.className = 'ppr-print-copy';
-      var images = reply.images.slice(0, MAX_IMAGES).filter(function (image) {
-        return image && typeof image.src === 'string' && IMAGE_DATA_URL.test(image.src);
+      var urls = [];
+      reply.images.slice(0, MAX_IMAGES).forEach(function (image) {
+        var url = image && typeof image.src === 'string' ? imageUrl(image.src) : null;
+        if (url) urls.push(url);
       });
-      images.forEach(function (image, index) {
+      urls.forEach(function (url, index) {
         var img = document.createElement('img');
-        img.src = image.src;
-        img.alt = 'Image ' + (index + 1) + ' of ' + images.length;
+        img.src = url;
+        img.alt = 'Image ' + (index + 1) + ' of ' + urls.length;
         copy.appendChild(img);
       });
+      var images = urls;
       if (images.length === 0) {
         var none = document.createElement('p');
         none.textContent = 'No images were submitted.';
@@ -116,8 +139,12 @@
         copy.appendChild(grade);
       }
 
+      // A newer handoff (for example after a grade change) replaces the previous copy.
       var previous = frame.nextElementSibling;
-      if (previous && previous.classList.contains('ppr-print-copy')) previous.remove();
+      if (previous && previous.classList.contains('ppr-print-copy')) {
+        previous.querySelectorAll('img').forEach(function (img) { URL.revokeObjectURL(img.src); });
+        previous.remove();
+      }
       frame.insertAdjacentElement('afterend', copy);
       frame.classList.add('ppr-replaced');
       allowBreaksAround(frame);
