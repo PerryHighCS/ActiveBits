@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { buildScreenshotDefinitions, SCREENSHOT_MAX_OPTION, screenshotQuestionType } from './index.ts'
 import { validateQuestionTypes } from '../../server/questionTypes.ts'
 import { formatBuzzQuestionSpec } from '../../server/catalog.ts'
-import { PPR_PRESET } from './pprPreset.ts'
+import { PPR_PRESET, PPR_TEMPLATE_FILE_NAME } from './pprPreset.ts'
 
 const definitions = buildScreenshotDefinitions()
 const bodyOf = (definition: Buffer): string => {
@@ -54,10 +54,32 @@ void test('the PPR preset reproduces the authored Buzz assessment exactly, with 
   assert.equal(formatBuzzQuestionSpec('https://activebits-pr-399.onrender.com/buzz/cq/screenshot', PPR_PRESET.items), fixture)
 })
 
-void test('PPR checklist labels wrap their checkboxes without dangling for= attributes', () => {
-  const html = PPR_PRESET.items.map((item) => item.text).join('\n')
+void test('the PPR template has one slot per preset question and carries the checklist', () => {
+  const html = PPR_PRESET.template?.html ?? ''
+  assert.equal(PPR_PRESET.template?.fileName, PPR_TEMPLATE_FILE_NAME)
+  assert.equal([...html.matchAll(/<a:question \/>/g)].length, PPR_PRESET.items.length)
   const labels = [...html.matchAll(/<label\b[^>]*>/g)].map((match) => match[0])
   assert.equal(labels.length, 3)
   for (const label of labels) assert.ok(!/\bfor=/.test(label), label)
   assert.equal([...html.matchAll(/<label\b[^>]*><input type="checkbox"/g)].length, 3, 'each checkbox is nested in its label')
+})
+
+void test('the PPR template hides prompts in print and speaks the client print-handoff protocol', () => {
+  const html = PPR_PRESET.template?.html ?? ''
+  const print = html.slice(html.indexOf('@media print'))
+  assert.match(print, /\.ppr-prompt \{ display: none !important; \}/)
+  assert.match(print, /iframe\.ppr-replaced \{ display: none !important; \}/)
+  assert.match(print, /break-inside: avoid;/)
+  // Same message names and image rule as the client script, so the two cannot drift.
+  const client = readFileSync(new URL('./client/screenshotQuestion.ts', import.meta.url), 'utf8')
+  for (const name of ['abshot-print-request', 'abshot-print-images', 'abshot-print-ready']) {
+    assert.ok(client.includes(`'${name}'`), `client sends/accepts ${name}`)
+    assert.ok(html.includes(`'${name}'`), `template sends/accepts ${name}`)
+  }
+  const clientRule = /const IMAGE_DATA_URL = (\/.*\/)\n/.exec(client)?.[1]
+  const templateRule = /var IMAGE_DATA_URL = (\/.*\/);/.exec(html)?.[1]
+  assert.ok(clientRule !== undefined && templateRule !== undefined)
+  assert.equal(templateRule, clientRule)
+  // Images are added as DOM nodes, never as markup.
+  assert.ok(!/innerHTML|insertAdjacentHTML|document\.write/.test(html))
 })

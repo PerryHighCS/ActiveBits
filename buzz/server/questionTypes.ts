@@ -20,13 +20,24 @@ export interface BuzzPresetItem {
   options?: readonly string[]
 }
 
+/** A Buzz assessment template (HTML with `<a:question />` slots) offered with a preset. */
+export interface BuzzAssessmentTemplate {
+  /** Download name, also the path under `/buzz/templates/`; lowercase, ends in `.html`. */
+  fileName: string
+  html: string
+}
+
 export interface BuzzQuestionPreset {
   /** Short label for the copy button, e.g. "Single question". */
   label: string
   description?: string
   /** Items in order; numbered `1)`, `2)`… across questions and passages in the copied text. */
   items: readonly BuzzPresetItem[]
+  /** Optional assessment template to upload alongside the pasted items. */
+  template?: BuzzAssessmentTemplate
 }
+
+export const TEMPLATE_FILE_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*\.html$/
 
 /** Shorthand for presets made only of custom questions. */
 export function customQuestionItems(...texts: string[]): BuzzPresetItem[] {
@@ -119,6 +130,7 @@ export function definitionForRole(definitions: BuzzQuestionDefinitions, role: Bu
 /** Throw on duplicate or malformed ids, so a bad registration fails tests and startup logs. */
 export function validateQuestionTypes(types: readonly BuzzQuestionType[]): void {
   const seen = new Set<string>()
+  const templateNames = new Set<string>()
   for (const type of types) {
     if (!BUZZ_QUESTION_ID_PATTERN.test(type.id)) throw new Error(`Invalid Buzz question id "${type.id}"`)
     if (seen.has(type.id)) throw new Error(`Duplicate Buzz question id "${type.id}"`)
@@ -128,6 +140,13 @@ export function validateQuestionTypes(types: readonly BuzzQuestionType[]): void 
       for (const item of preset.items) {
         if (item.text.trim() === '') throw new Error(`Preset "${preset.label}" of Buzz question "${type.id}" has an empty item`)
         if ((item.options ?? []).some((value) => !/^[A-Za-z]+$/.test(value))) throw new Error(`Preset "${preset.label}" of Buzz question "${type.id}" has an invalid Options value`)
+      }
+      if (preset.template) {
+        const { fileName, html } = preset.template
+        if (!TEMPLATE_FILE_NAME_PATTERN.test(fileName)) throw new Error(`Invalid template file name "${fileName}" on Buzz question "${type.id}"`)
+        if (templateNames.has(fileName)) throw new Error(`Duplicate template file name "${fileName}"`)
+        templateNames.add(fileName)
+        if (!html.includes('<a:question')) throw new Error(`Template "${fileName}" on Buzz question "${type.id}" has no <a:question /> slot`)
       }
     }
     const optionNames = new Set<string>()

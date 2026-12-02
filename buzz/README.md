@@ -41,7 +41,9 @@ This is its own npm workspace (`activebits-buzz`). The server knows only `server
 **Use one question per code section.** The instructions go in the Buzz question text or in passages, and the component is only the upload area. On `/buzz`, copy one of these presets and paste it into the assessment's text editor:
 
 - **Single question**: one `Type: C` question with a placeholder prompt.
-- **AP CSP Personalized Project Reference (full assessment)**: the complete practice PPR, defined in `questions/screenshot/pprPreset.ts`. It has `Type: P` passages for the title, instructions and the Procedure and List headings (the first with `Options: MaintainQuestionOrder`), and four `Type: C` screenshot questions for procedure (i) with its requirement checklist, procedure (ii), list (i) and list (ii). Every `Custom:` URL is filled in from the host serving `/buzz` and the *Images allowed* setting. `pprPreset.fixture.txt` is the authored Buzz text it must reproduce.
+- **AP CSP Personalized Project Reference (full assessment)**: four `Type: C` screenshot questions titled only *Procedure (i)*, *Procedure (ii)*, *List (i)* and *List (ii)* (the first with `Options: MaintainQuestionOrder`), defined in `questions/screenshot/pprPreset.ts`, plus an **assessment template** (`questions/screenshot/pprTemplate.html`, downloaded from `/buzz/templates/ppr-assessment-template.html`). Upload the template in the assessment's *Settings > Advanced assessment options > Upload resource*. On screen it shows the College Board instructions and checklist around each question. In print it hides them, so only the question titles and the screenshots print, and it prints the screenshots itself at full size through the print handoff (below). Every `Custom:` URL is filled in from the host serving `/buzz` and the *Images allowed* setting. `pprPreset.fixture.txt` is the Buzz text it must reproduce.
+
+**Assessment templates** are HTML files with one `<a:question />` per item, in order (passages take a slot too). Buzz uses them on screen and in print, keeps inline `<style>` and `<script>`, and honours page-break CSS (measured 2026-12-02). Chrome prints a custom-question frame as one block cut at page edges, so a template can ask each screenshot question for its images (`abshot-print-request` → `abshot-print-images`, contract in `.agent/knowledge/data-contracts.md`) and print them as ordinary images that move to the next page whole, at full size. A question without a template prints its own frame as described below. Inside a template the answering view is also compact (no fixed 500 px) and its thumbnails open a full-window lightbox on the template page (`abshot-host` / `abshot-lightbox-open`); without one, it takes the fixed 500 px after a 1.5 s wait and uses the in-frame lightbox described below.
 
 | Topic | Behavior |
 |---|---|
@@ -59,7 +61,7 @@ This is its own npm workspace (`activebits-buzz`). The server knows only `server
 2. Use instructor preview or a test student. Never test with real student accounts.
 3. As a student: add images with the button and by drag and drop, open the lightbox, remove an image, then save, submit and reload.
 4. As the teacher, on the submission page: set a grade with *Save grade* and check that Buzz shows it.
-5. Print a submission and check that the images print at their on-screen size, with no frame scrollbars or overlap.
+5. Print a submission and check that the images print at their on-screen size, with no frame scrollbars or overlap. With the PPR template, check that only the question titles and full-size screenshots print, and no screenshot is cut at a page edge.
 6. In the hosting logs, `"component":"buzz-cq"` lines show the viewer role, mode and resolved options for each render (never answer content).
 7. Record results in [TESTING.md](docs/TESTING.md).
 

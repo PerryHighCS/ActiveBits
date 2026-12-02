@@ -25,10 +25,17 @@ test('catalog copies Buzz question text for the PPR preset to the clipboard', as
   const copied = copiedTexts[0] ?? ''
   expect(copied).toBe(await page.locator('pre', { hasText: 'Options: MaintainQuestionOrder' }).textContent())
   const blocks = copied.split('\n\nType: ').map((block, index) => (index === 0 ? block : `Type: ${block}`))
-  expect(blocks.map((block) => block.split('\n')[0])).toEqual(['Type: P', 'Type: C', 'Type: C', 'Type: P', 'Type: C', 'Type: C'])
+  expect(blocks.map((block) => block.split('\n')[0])).toEqual(['Type: C', 'Type: C', 'Type: C', 'Type: C'])
   const customLines = copied.split('\n').filter((line) => line.startsWith('Custom: '))
   expect(customLines).toEqual(Array(4).fill(`Custom: ${baseURL ?? ''}/buzz/cq/screenshot`))
-  for (const [index, block] of blocks.entries()) expect(block).toMatch(new RegExp(`\\n${index + 1}\\) \\[HTML\\]`))
+  expect(blocks.map((block) => block.split('\n').at(-1))).toEqual(['1) Procedure (i)', '2) Procedure (ii)', '3) List (i)', '4) List (ii)'])
+
+  // The preset's assessment template downloads as an HTML file with one slot per question.
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('link', { name: /Download the assessment template/ }).click(),
+  ])
+  expect(download.suggestedFilename()).toBe('ppr-assessment-template.html')
 })
 
 test('catalog settings rewrite the Custom URL in every preset and ignore out-of-range values', async ({ page, baseURL }) => {

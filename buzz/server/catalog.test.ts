@@ -49,7 +49,7 @@ void test('catalog page lists every registered type with accessible copy buttons
   assert.match(html, /Custom: https:\/\/ab\.example\/buzz\/cq\/screenshot\n1\) Capture and upload/)
   assert.match(html, /aria-label="Copy Buzz question text for Screenshot response: AP CSP Personalized Project Reference \(full assessment\)"/)
   assert.match(html, /Options: MaintainQuestionOrder/)
-  assert.ok(html.includes('&lt;strong&gt;List:&lt;/strong&gt;'), 'preset HTML is shown as text, not rendered')
+  assert.match(html, /<a href="\/buzz\/templates\/ppr-assessment-template\.html" download="ppr-assessment-template\.html" aria-describedby="title-screenshot-1">Download the assessment template/)
   assert.ok(!html.includes('<script>alert(1)</script>'))
   assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'))
   assert.ok(!html.includes('<b>T</b>'))
@@ -72,6 +72,28 @@ void test('GET /buzz serves the catalog using the request host', async (t: TestC
     assert.equal(response.status, 200)
     assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8')
     assert.match(await response.text(), new RegExp(`Custom: http://127\\.0\\.0\\.1:${address.port}/buzz/cq/screenshot`))
+  }
+})
+
+void test('GET /buzz/templates/<file> downloads registered templates only', async (t: TestContext) => {
+  const app = express()
+  registerCatalogRoute(app, BUZZ_QUESTION_TYPES)
+  const server = http.createServer(app)
+  if (!(await listenForTest(t, server, '127.0.0.1'))) return
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())))
+  const address = server.address()
+  assert.ok(address !== null && typeof address === 'object')
+  const base = `http://127.0.0.1:${address.port}/buzz/templates/`
+  const response: Response = await fetch(`${base}ppr-assessment-template.html`)
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8')
+  assert.equal(response.headers.get('content-disposition'), 'attachment; filename="ppr-assessment-template.html"')
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff')
+  assert.match(response.headers.get('content-security-policy') ?? '', /\bsandbox\b/)
+  assert.match(await response.text(), /<a:question \/>/)
+  for (const missing of ['nope.html', '..%2Fpackage.json', 'ppr-assessment-template.htm']) {
+    const other: Response = await fetch(`${base}${missing}`)
+    assert.equal(other.status, 404, missing)
   }
 })
 

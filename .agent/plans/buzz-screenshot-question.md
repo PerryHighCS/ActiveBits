@@ -68,4 +68,9 @@ reviews and grades the answers; ActiveBits stores nothing. Protocol:
 - [ ] Live Buzz: Review-mode *Save grade* persists and shows as the grade
 - [ ] Live Buzz: print the submission and check screenshots print at natural size with no frame scrollbars
 - [ ] Decide whether to sign grades server-side (see security notes)
+- [x] Assessment template experiments in Buzz (2026-12-02): template applies on screen and in print; `<style>`, inline styles, `<script>` and page breaks work; every item takes one `<a:question />` slot; question frames sit directly in the page (no wrapper frame)
+- [x] PPR template: instructions in the template (hidden in print), four titled questions, print handoff so screenshots print at full size and never cut
+- [ ] Live Buzz: PPR template print handoff (frames replaced in print, screenshots whole across page breaks)
+- [x] Template-hosted lightbox and compact answering view (`abshot-host`, `abshot-lightbox-open`); standalone questions take the fixed 500px after a 1.5s wait
+- [ ] Live Buzz: template lightbox opens over the page, focus returns to the thumbnail, answering frames stay compact
 - [x] Remove the probe once the screenshot question is confirmed in Buzz (2026-12-02)
