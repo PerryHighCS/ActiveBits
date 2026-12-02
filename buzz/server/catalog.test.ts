@@ -82,3 +82,25 @@ void test('catalog renders labelled settings for type options and uses defaults 
   assert.match(html, /data-custom-url="https:\/\/ab\.example\/buzz\/cq\/screenshot"/)
   assert.ok(!html.includes('screenshot?max'), 'default options add no query')
 })
+
+void test('catalog buttons meet WCAG AA text contrast in light and dark themes', () => {
+  const html = renderCatalogPage('https://ab.example', BUZZ_QUESTION_TYPES)
+  const vars = (block: string): Record<string, string> => Object.fromEntries([...block.matchAll(/--(\w+): (#[0-9a-f]{6})/g)].map((m) => [m[1] ?? '', m[2] ?? '']))
+  const light = vars(/:root \{[^}]*\}/.exec(html)?.[0] ?? '')
+  const dark = vars(/prefers-color-scheme: dark\) \{ :root \{[^}]*\}/.exec(html)?.[0] ?? '')
+  assert.match(html, /button \{[^}]*background: var\(--accent\); color: var\(--bg\);/)
+  const luminance = (hex: string): number => {
+    const [r, g, b] = [1, 3, 5].map((i) => {
+      const c = parseInt(hex.slice(i, i + 2), 16) / 255
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+    }) as [number, number, number]
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+  }
+  const contrast = (a: string, b: string): number => {
+    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number]
+    return (hi + 0.05) / (lo + 0.05)
+  }
+  for (const [theme, palette] of [['light', light], ['dark', dark]] as const) {
+    assert.ok(contrast(palette.accent ?? '', palette.bg ?? '') >= 4.5, `${theme}: ${contrast(palette.accent ?? '', palette.bg ?? '').toFixed(2)}`)
+  }
+})

@@ -243,6 +243,7 @@ interface ScreenshotQuestionHooks {
           remove.append(trashIcon())
           remove.setAttribute('aria-label', `Remove image ${index + 1}`)
           remove.title = `Remove image ${index + 1}`
+          remove.disabled = busy
           remove.addEventListener('click', () => removeImage(index))
           figure.append(remove)
         }
@@ -463,7 +464,10 @@ interface ScreenshotQuestionHooks {
         ? 'Not graded yet.'
         : `Current grade: ${formatScore(current.score)}${pointsPossible === null ? '' : ` / ${formatScore(pointsPossible)}`}.`
     }
-    if (gradeClear) gradeClear.disabled = current.score === null
+    // While an image is being processed its upload will save the answer without a score, so a
+    // grade saved meanwhile would be silently lost: grading waits for processing to finish.
+    if (gradeSave) gradeSave.disabled = busy
+    if (gradeClear) gradeClear.disabled = busy || current.score === null
   }
 
   function saveGrade(): void {
@@ -561,6 +565,9 @@ interface ScreenshotQuestionHooks {
   }
   render()
   recordScreenWidths()
-  window.addEventListener('resize', recordScreenWidths)
+  window.addEventListener('resize', () => {
+    recordScreenWidths()
+    reserveLightboxSpace()
+  })
   if (typeof ResizeObserver === 'function' && list) new ResizeObserver(recordScreenWidths).observe(list)
 })()

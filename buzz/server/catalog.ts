@@ -57,7 +57,8 @@ h1 { margin: 0 0 4px; font-size: 1.6rem; }
 .preset h3 { margin: 0; font-size: 1rem; }
 .preset .note { margin: 4px 0 0; font-size: 0.9rem; color: var(--muted); }
 pre { margin: 8px 0 0; padding: 12px; overflow-x: auto; white-space: pre-wrap; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); font-size: 0.85rem; }
-button { font: inherit; font-size: 0.9rem; padding: 4px 14px; border: 0; border-radius: 6px; background: var(--accent); color: #fff; cursor: pointer; }
+/* Text uses the page background colour: white on the dark-blue light-mode accent, near-black on the light-blue dark-mode accent (both above 4.5:1). */
+button { font: inherit; font-size: 0.9rem; padding: 4px 14px; border: 0; border-radius: 6px; background: var(--accent); color: var(--bg); cursor: pointer; }
 button:focus-visible { outline: 3px solid #f0b429; outline-offset: 2px; }
 .settings { margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; }
 .settings legend { font-weight: 600; font-size: 0.9rem; }

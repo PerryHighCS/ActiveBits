@@ -369,3 +369,25 @@ void test('a partly unreadable answer says so in every mode instead of silently 
   const whole = runQuestion({ mode: 'Review', answer: answerOf([{ src: PNG_1PX, width: 1, height: 1 }]) })
   assert.ok(!(whole.el('images')?.textContent ?? '').includes('could not be displayed'))
 })
+
+void test('while an image is processing, remove and grade actions are disabled so nothing is lost', async () => {
+  const data = answerOf([{ src: PNG_1PX, width: 1, height: 1 }])
+  const run = runQuestion({ role: 'teacher', mode: 'Active', answer: `2|${data}` })
+  const win = run.window as unknown as Record<string, unknown> & { HTMLCanvasElement: { prototype: Record<string, unknown> } }
+  let release: (value: unknown) => void = () => undefined
+  win.createImageBitmap = () => new Promise((resolve) => { release = () => resolve({ width: 10, height: 10, close: () => undefined }) })
+  win.HTMLCanvasElement.prototype.getContext = () => ({ fillRect: () => undefined, drawImage: () => undefined, fillStyle: '' })
+  win.HTMLCanvasElement.prototype.toDataURL = () => PNG_1PX
+  const input = run.el<HTMLInputElement>('file')
+  assert.ok(input)
+  Object.defineProperty(input, 'files', { configurable: true, value: [new run.window.File(['x'], 'a.png', { type: 'image/png' })] })
+  input.dispatchEvent(new run.window.Event('change', { bubbles: true }))
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.equal(run.root.querySelector<HTMLButtonElement>('.abshot-remove')?.disabled, true, 'remove is disabled while processing')
+  assert.equal(run.el<HTMLButtonElement>('grade-save')?.disabled, true, 'save grade is disabled while processing')
+  assert.equal(run.el<HTMLButtonElement>('grade-clear')?.disabled, true, 'clear grade is disabled while processing')
+  release(undefined)
+  for (let i = 0; i < 20 && run.sent.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.equal(run.root.querySelector<HTMLButtonElement>('.abshot-remove')?.disabled, false)
+  assert.equal(run.el<HTMLButtonElement>('grade-save')?.disabled, false)
+})
