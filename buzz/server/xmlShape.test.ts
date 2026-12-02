@@ -80,6 +80,10 @@ void test('scanAttributeNames decision table: names only, quoted text never read
     [' a="1" b=\'2\' c=3 d', ['a', 'b', 'c', 'd']],
     [' a = "x > y" /', ['a']],
     [` ="${SECRET}"`, []],
+    [` =${SECRET}`, []],
+    [` = ${SECRET} b="2"`, []],
+    [` a="1" =${SECRET} b`, ['a']],
+    [` a=1 b = 2 c`, ['a', 'b', 'c']],
     [` '${SECRET}' a="1"`, ['a']],
     [` a="unterminated ${SECRET}`, ['a']],
     ['', []],
@@ -90,10 +94,12 @@ void test('scanAttributeNames decision table: names only, quoted text never read
 void test('describeXml never reports values from malformed attributes or processing instructions', () => {
   const malformed = describeXml(`<r ="${SECRET}"/>`)
   assert.deepEqual(malformed.elements, [{ path: 'r', count: 1, attributes: [], textLength: 0 }])
+  const unquoted = describeXml(`<r =${SECRET}/>`)
+  assert.deepEqual(unquoted.elements, [{ path: 'r', count: 1, attributes: [], textLength: 0 }])
   assert.deepEqual(describeXml('<r a="value"/>').elements[0]?.attributes, ['a'])
 
   const pi = describeXml(`<?probe > <${SECRET}/> ?><r/>`)
   assert.equal(pi.rootElement, 'r')
   assert.deepEqual(pi.elements.map((e) => e.path), ['r'])
-  assert.ok(!JSON.stringify([malformed, pi]).includes(SECRET))
+  assert.ok(!JSON.stringify([malformed, unquoted, pi]).includes(SECRET))
 })

@@ -60,8 +60,9 @@ const isSpace = (ch: string): boolean => ch === ' ' || ch === '\t' || ch === '\n
 
 /**
  * Attribute names in a tag body (after the element name). Linear scanner: quoted text is
- * always skipped, and only a name *before* `=` or whitespace is reported. A quoted fragment
- * in malformed input (e.g. `<r ="value"/>`) can never be read as a name.
+ * always skipped, and only a name *before* `=` or whitespace is reported. A `=` with no name
+ * before it is malformed and stops the scan, so a value (quoted or not, e.g. `<r ="value"/>`
+ * or `<r =value/>`) can never be read as a name.
  */
 export function scanAttributeNames(source: string): string[] {
   const names: string[] = []
@@ -73,7 +74,9 @@ export function scanAttributeNames(source: string): string[] {
   }
   while (i < source.length) {
     const ch = source[i] as string
-    if (isSpace(ch) || ch === '/' || ch === '=') {
+    if (ch === '=') {
+      break
+    } else if (isSpace(ch) || ch === '/') {
       i += 1
     } else if (ch === '"' || ch === "'") {
       skipQuoted()
