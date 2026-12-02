@@ -8,7 +8,7 @@ html, body { margin: 0; padding: 0; }
 .abshot-pick input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
 .abshot-pick input:disabled { cursor: not-allowed; }
 /* Centered, stacked: button, then file types and limit, then the count. No border or background. */
-.abshot-controls { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 16px 0 0; text-align: center; }
+.abshot-controls { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 28px 0 0; text-align: center; }
 .abshot-pick:has(input:disabled) { opacity: 0.6; cursor: not-allowed; }
 /* Drag-and-drop feedback only while files are dragged over the question. */
 .abshot.abshot-dragover { outline: 2px dashed #2457c5; outline-offset: -2px; border-radius: 8px; background: #eef3fd; }
@@ -44,11 +44,18 @@ html, body { margin: 0; padding: 0; }
 .abshot-images.abshot-thumbnails { flex-direction: row; flex-wrap: wrap; justify-content: center; gap: 20px; }
 /* While answering the question is a fixed 500px tall (screen only): Buzz sizes the frame once and the
    full-frame lightbox fits without growing it (Buzz never shrinks a frame). */
-@media screen { .abshot[data-mode="Active"] { min-height: 500px; } }
+@media screen {
+  /* Use the 500px: controls at the top, thumbnails centered in the space below, status at the bottom;
+     with no images yet, the controls sit in the middle. */
+  .abshot[data-mode="Active"] { min-height: 500px; display: flex; flex-direction: column; }
+  .abshot[data-mode="Active"] .abshot-images.abshot-thumbnails { flex: 1 1 auto; align-items: center; align-content: center; padding-bottom: 28px; }
+  .abshot[data-mode="Active"] .abshot-images:empty { display: none; }
+  .abshot[data-mode="Active"]:has(.abshot-images:empty) .abshot-controls { margin-block: auto; padding: 0; }
+}
 .abshot-thumbnails .abshot-figure { width: auto; }
 .abshot-thumb { display: block; width: auto; padding: 0; border: 0; border-radius: 6px; background: transparent; cursor: zoom-in; overflow: hidden; }
 /* Thumbnails fit the image itself (no letterboxing), so the remove × sits on the image's corner. */
-.abshot-thumb img { display: block; width: auto; height: auto; max-width: 240px; max-height: 120px; border: 0; }
+.abshot-thumb img { display: block; width: auto; height: auto; max-width: 300px; max-height: 170px; border: 0; }
 .abshot-thumb:hover { box-shadow: inset 0 0 0 2px #2457c5; }
 .abshot-thumb:focus-visible { outline: 3px solid #f0b429; outline-offset: -3px; }
 /* Anchored at the clicked thumbnail (top set by script): the frame grows to fit, never scrolls. */

@@ -87,6 +87,9 @@ test('student adds a screenshot in a sandboxed Buzz-style frame and it is saved 
   }))
   expect(heights.root).toBeCloseTo(500, 0)
   expect(heights.controls).toBeLessThan(200)
+  // With no images yet, the controls sit in the middle of the 500px view.
+  const controlsMid = await frame.locator('.abshot-controls').evaluate((el) => { const r = el.getBoundingClientRect(); return r.top + r.height / 2 })
+  expect(Math.abs(controlsMid - 250)).toBeLessThan(15)
   await expect(frame.locator('.abshot-controls')).toHaveCSS('border-top-style', 'none')
   // Centered and stacked: button, then file types/limit, then the count.
   const layout = await frame.locator('.abshot-controls').evaluate((controls) => {
@@ -105,6 +108,15 @@ test('student adds a screenshot in a sandboxed Buzz-style frame and it is saved 
   await frame.locator('input[type="file"]').setInputFiles({ name: 'code.png', mimeType: 'image/png', buffer: png })
   const thumbnail = frame.getByRole('button', { name: 'View image 1 of 1 full size' })
   await expect(thumbnail).toBeVisible()
+  // Controls move to the top and the thumbnail is centered in the space below them.
+  const vertical = await frame.locator('.abshot').evaluate((root) => {
+    const rect = (sel: string) => root.querySelector(sel)?.getBoundingClientRect() ?? new DOMRect()
+    return { controlsBottom: rect('.abshot-controls').bottom, thumb: rect('.abshot-thumb'), rootBottom: root.getBoundingClientRect().bottom }
+  })
+  const above = vertical.thumb.top - vertical.controlsBottom
+  const below = vertical.rootBottom - vertical.thumb.bottom
+  expect(Math.abs(above - below)).toBeLessThan(60)
+  expect(vertical.thumb.height).toBeLessThanOrEqual(170)
   await expect(frame.getByRole('status')).toHaveText('')
 
   // CQ_setAnswer reaches the host page asynchronously (postMessage), after the frame's UI updates.
