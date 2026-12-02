@@ -80,12 +80,13 @@ test('student adds a screenshot in a sandboxed Buzz-style frame and it is saved 
   await mountQuestion(page, { body, mode: 'Active' })
   const frame = page.frameLocator('#q')
   await expect(frame.getByText('Add Image')).toBeVisible()
-  // No drop zone and no blank space: the empty answering view is just the button row.
+  // No drop zone; the answering view is a fixed 500px (Buzz sizes the frame once), print is not.
   const heights = await frame.locator('.abshot').evaluate((root) => ({
     root: root.getBoundingClientRect().height,
     controls: root.querySelector('.abshot-controls')?.getBoundingClientRect().height ?? 0,
   }))
-  expect(heights.root - heights.controls).toBeLessThan(2)
+  expect(heights.root).toBeCloseTo(500, 0)
+  expect(heights.controls).toBeLessThan(200)
   await expect(frame.locator('.abshot-controls')).toHaveCSS('border-top-style', 'none')
   // Centered and stacked: button, then file types/limit, then the count.
   const layout = await frame.locator('.abshot-controls').evaluate((controls) => {
@@ -206,12 +207,18 @@ test('answering view shows thumbnails that open an anchored lightbox', async ({ 
   await thumbnail.click()
   const dialog = frame.getByRole('dialog', { name: 'Image 2 of 2' })
   await expect(dialog).toBeVisible()
-  const dialogTop = await dialog.evaluate((el) => el.getBoundingClientRect().top + window.scrollY)
-  expect(Math.abs(dialogTop - (thumbBox.top - 8))).toBeLessThan(4)
+  // The lightbox covers the whole 500px answering frame.
+  const coverage = await dialog.evaluate((el) => {
+    const rect = el.getBoundingClientRect()
+    return { top: rect.top + window.scrollY, left: rect.left, width: rect.width, height: rect.height, frameWidth: document.documentElement.clientWidth }
+  })
+  expect(coverage.top).toBe(0)
+  expect(coverage.left).toBe(0)
+  expect(coverage.width).toBe(coverage.frameWidth)
+  expect(coverage.height).toBe(500)
   // Full size inside a bounded, scrollable view.
   const shownWidth = await dialog.getByRole('img', { name: 'Image 2 of 2' }).evaluate((img) => img.getBoundingClientRect().width)
   expect(shownWidth).toBe(1400)
-  expect((await dialog.boundingBox())?.height ?? 0).toBeLessThanOrEqual(560)
   const view = dialog.getByRole('region', { name: 'Full-size image (scrollable)' })
   expect(await view.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true)
   await view.focus()
@@ -309,8 +316,7 @@ test('opening a large image in the lightbox grows a Buzz-sized frame instead of 
   const dialog = frame.getByRole('dialog', { name: 'Image 1 of 1' })
   await expect(dialog).toBeVisible()
   const dialogBottom = await dialog.evaluate((el) => el.getBoundingClientRect().bottom + window.scrollY)
-  expect(dialogBottom).toBeGreaterThan(500)
-  expect((await dialog.boundingBox())?.height ?? 0).toBeLessThanOrEqual(560)
+  expect(dialogBottom).toBe(500)
   await expect.poll(() => page.locator('#q').evaluate((iframe) => iframe.getBoundingClientRect().height)).toBeGreaterThanOrEqual(dialogBottom)
   // Growth is bounded by the dialog, not by the image's full height (1000px).
   await page.waitForTimeout(400)

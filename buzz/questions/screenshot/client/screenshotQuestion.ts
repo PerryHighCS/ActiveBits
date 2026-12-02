@@ -228,7 +228,7 @@ interface ScreenshotQuestionHooks {
           view.dataset.index = String(index)
           view.setAttribute('aria-label', `View image ${index + 1} of ${images.length} full size`)
           view.setAttribute('aria-haspopup', 'dialog')
-          view.addEventListener('click', () => openLightbox(index, view))
+          view.addEventListener('click', () => openLightbox(index))
           view.append(img)
           figure.append(view)
         } else {
@@ -288,14 +288,10 @@ interface ScreenshotQuestionHooks {
   }
 
   /**
-   * Open the lightbox next to the clicked thumbnail. Buzz sizes the frame to its content
-   * (and never shrinks it), so a viewport-centered overlay could appear far from where the
-   * student is looking; anchoring it at the thumbnail keeps it in view.
-   */
-  /**
    * The dialog is positioned out of flow, so it does not add to the page height Buzz's wrapper
    * measures to size the frame. While it is open, reserve in-flow height down to its bottom so
-   * Buzz grows the frame instead of clipping a large image.
+   * Buzz grows the frame instead of clipping it (normally a no-op: the answering view is already
+   * 500px, the lightbox's height).
    */
   function reserveLightboxSpace(): void {
     if (!lightbox?.open) return
@@ -305,11 +301,10 @@ interface ScreenshotQuestionHooks {
     if (needed > (parseFloat(root.style.minHeight) || 0)) root.style.minHeight = `${needed}px`
   }
 
-  function openLightbox(index: number, anchor: HTMLElement): void {
+  /** The lightbox covers the whole (500px) answering frame. */
+  function openLightbox(index: number): void {
     if (!lightbox) return
     showLightboxImage(index)
-    const top = Math.max(0, anchor.getBoundingClientRect().top + window.scrollY - 8)
-    lightbox.style.top = `${Math.round(top)}px`
     if (typeof lightbox.showModal === 'function') lightbox.showModal()
     else lightbox.setAttribute('open', '')
     reserveLightboxSpace()
