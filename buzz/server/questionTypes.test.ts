@@ -86,7 +86,7 @@ void test('validateQuestionTypes checks preset items', () => {
   assert.throws(() => validateQuestionTypes([withItems([{ type: 'C', text: '  ' }])]), /empty item/)
   assert.throws(() => validateQuestionTypes([withItems([{ type: 'C', text: 'q', options: ['Bad Option'] }])]), /invalid Options/)
   assert.doesNotThrow(() => validateQuestionTypes([withItems([{ type: 'P', text: 'intro', options: ['MaintainQuestionOrder'] }, { type: 'C', text: 'q' }])]))
-  assert.doesNotThrow(() => validateQuestionTypes([withItems([{ type: 'F', text: 'Name: ____\na.' }, { type: 'C', text: 'q' }])]))
+  assert.doesNotThrow(() => validateQuestionTypes([withItems([{ type: 'F', text: 'Name: ____' }, { type: 'C', text: 'q' }])]))
 })
 
 void test('validateQuestionTypes checks preset templates', () => {

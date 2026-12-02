@@ -268,7 +268,7 @@ test('read-only views get a print button that prints once every question has han
     }
   })
   const countsBefore = await page.locator('iframe.q').evaluateAll((frames) => frames.map((frame) => Number(frame.getAttribute('data-ppr-handoff-count') ?? 0)))
-  const button = page.getByRole('button', { name: 'Print submission' })
+  const button = page.getByRole('button', { name: 'Print PPR' })
   await expect(button).toBeVisible()
   await button.click()
   // An unreadable answer is never handed over (its frame prints its own note), so the button

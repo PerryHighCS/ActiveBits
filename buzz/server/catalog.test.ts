@@ -12,12 +12,12 @@ void test('formatBuzzQuestionSpec numbers questions and passages, adds Options l
       { type: 'P', text: 'Intro', options: ['MaintainQuestionOrder'] },
       { type: 'C', text: '  First  prompt\n   wrapped  ' },
       { type: 'C', text: 'Second' },
-      { type: 'F', text: 'Name: ____\na.' },
+      { type: 'F', text: 'Name: ____' },
     ]),
     'Type: P\nOptions: MaintainQuestionOrder\n1) Intro\n\n'
       + 'Type: C\nCustom: https://example.org/buzz/cq/screenshot\n2) First  prompt\n   wrapped\n\n'
       + 'Type: C\nCustom: https://example.org/buzz/cq/screenshot\n3) Second\n\n'
-      + 'Type: F\n4) Name: ____\na.',
+      + 'Type: F\n4) Name: ____',
   )
 })
 

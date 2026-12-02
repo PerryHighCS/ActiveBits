@@ -28,8 +28,8 @@ test('catalog copies Buzz question text for the PPR preset to the clipboard', as
   expect(blocks.map((block) => block.split('\n')[0])).toEqual(['Type: F', 'Type: C', 'Type: C', 'Type: C', 'Type: C'])
   const customLines = copied.split('\n').filter((line) => line.startsWith('Custom: '))
   expect(customLines).toEqual(Array(4).fill(`Custom: ${baseURL ?? ''}/buzz/cq/screenshot`))
-  // Name: 40 underscores size Buzz's answer box; `a.` is its empty answer line.
-  expect(blocks[0]).toBe(`Type: F\n1) Name: ${'_'.repeat(40)}\na.`)
+  // Name: 40 underscores size Buzz's answer box.
+  expect(blocks[0]).toBe(`Type: F\n1) Name: ${'_'.repeat(40)}`)
   expect(blocks.slice(1).map((block) => block.split('\n').at(-1))).toEqual(['2) Procedure (i)', '3) Procedure (ii)', '4) List (i)', '5) List (ii)'])
 
   // The preset's assessment template downloads as an HTML file with one slot per question.
