@@ -118,21 +118,26 @@ test('student adds a screenshot in a sandboxed Buzz-style frame and it is saved 
   await expect.poll(async () => (await capturedAnswers(page)).at(-1)).toBe('')
 })
 
-test('print media hides controls and keeps screenshots at full column width', async ({ page }) => {
+test('print keeps screen size (no blank tail), hides controls and keeps the teacher grade line', async ({ page }) => {
   const body = await fetchBody(page, true)
   const png = await makePng(page, 1200, 400)
   const answer = `2|ABSHOT1:${JSON.stringify({ v: 1, images: [{ src: `data:image/png;base64,${png.toString('base64')}`, width: 1200, height: 400 }] })}`
   await mountQuestion(page, { body, mode: 'Review', answer })
   const frame = page.frameLocator('#q')
   await expect(frame.getByRole('group', { name: 'Teacher grading' })).toBeVisible()
+  const contentHeight = () => frame.locator('.abshot-images').evaluate((el) => el.getBoundingClientRect().height)
+  const screenImagesHeight = await contentHeight()
+  const screenImageWidth = await frame.getByRole('img', { name: 'Screenshot 1 of 1' }).evaluate((img) => img.getBoundingClientRect().width)
+  // Natural size (1200 px), never stretched, capped at the printable width (6.5in = 624 CSS px).
+  expect(screenImageWidth).toBeCloseTo(624, 0)
+
+  // Paper: Buzz keeps the frame's screen height but lays it out at the printable width.
   await page.emulateMedia({ media: 'print' })
-  await expect(frame.getByRole('group', { name: 'Teacher grading' })).toBeHidden()
+  await page.locator('#q').evaluate((iframe) => { (iframe as HTMLIFrameElement).style.width = '690px' })
+  await expect(frame.getByRole('button', { name: 'Save grade' })).toBeHidden()
+  await expect(frame.getByText('Current grade: 2 / 4.')).toBeVisible()
   await expect(frame.getByRole('status')).toBeHidden()
-  const imageWidth = await frame.getByRole('img', { name: 'Screenshot 1 of 1' }).evaluate((img) => img.getBoundingClientRect().width)
-  const columnWidth = await frame.locator('.abshot-images').evaluate((el) => el.getBoundingClientRect().width)
-  // Natural size (1200 px) capped at the column: never stretched, never wider than the frame.
-  expect(imageWidth).toBeLessThanOrEqual(Math.min(1200, columnWidth) + 0.5)
-  expect(imageWidth).toBeGreaterThan(Math.min(1200, columnWidth) * 0.95)
+  expect(Math.abs((await contentHeight()) - screenImagesHeight)).toBeLessThan(1)
   const printed = await frame.locator('.abshot').evaluate((root) => {
     const img = root.querySelector('.abshot-images img')
     const doc = document.documentElement
@@ -141,11 +146,11 @@ test('print media hides controls and keeps screenshots at full column width', as
       overflow: getComputedStyle(doc).overflow,
       horizontalOverflow: doc.scrollWidth - doc.clientWidth,
       imageBorder: img ? getComputedStyle(img).borderTopWidth : '',
+      imageWidth: Math.round(img?.getBoundingClientRect().width ?? 0),
     }
   })
-  expect(printed).toEqual({ gapAboveFirstImage: 0, overflow: 'hidden', horizontalOverflow: 0, imageBorder: '0px' })
+  expect(printed).toEqual({ gapAboveFirstImage: 0, overflow: 'hidden', horizontalOverflow: 0, imageBorder: '0px', imageWidth: 624 })
 })
-
 test('teacher sets a points grade from Review mode without changing the answer data', async ({ page }) => {
   const body = await fetchBody(page, true)
   const data = `ABSHOT1:${JSON.stringify({ v: 1, images: [] })}`

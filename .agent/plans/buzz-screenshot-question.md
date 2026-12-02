@@ -12,10 +12,13 @@ reviews and grades the answers; ActiveBits stores nothing. Protocol:
 - Generic component; per-section instructions live in the Buzz question text.
 - **Teacher-only grading, in points.** Students never write a score prefix.
 - Hosted entirely on ActiveBits; the UI is inlined in the CDATA body (no nested frame).
-- Printing: Review/Print show screenshots at natural size capped at the column width (never
-  stretched), with no borders and no space above the first image; print only hides controls,
-  grading and status, never enlarges anything, and hides scrollbars, because Buzz sizes the
-  frame on screen and never shrinks it. The answering view prints its thumbnails as shown.
+- Printing: Review/Print show screenshots at natural size, never stretched, capped at the
+  printable width (6.5in) and one page tall (9in), with no borders and no space above the first
+  image. Buzz sizes each frame on screen, never shrinks it, and Chrome prints a frame as one
+  block, so screen and paper must lay out at the same size or the shrinkage prints as a blank
+  tail (measured: 412px per question before the cap, 5px after). Print only hides controls,
+  grade inputs and status (the teacher's *Current grade* line stays) and hides scrollbars.
+  Buzz controls page breaks between questions; a frame taller than a page is cut at the edge.
 - Browser code is TypeScript (`buzz/questions/<id>/client/`, own DOM-only tsconfig,
   `erasableSyntaxOnly`), type-stripped at startup with Node's `stripTypeScriptTypes`
   (Node ≥ 26; logs one ExperimentalWarning at startup). No new runtime dependencies.
