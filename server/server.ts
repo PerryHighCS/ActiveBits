@@ -13,6 +13,7 @@ import { setupPersistentSessionWs } from './core/persistentSessionWs.js'
 import { registerActivityRoutes, initializeActivityRegistry } from './activities/activityRegistry.js'
 import { registerStatusRoute } from './routes/statusRoute.js'
 import { registerPersistentSessionRoutes } from './routes/persistentSessionRoutes.js'
+import { registerBuzzIntegration } from './integrations/buzzIntegration.js'
 import { isMobCodeJsonRoute, MOB_CODE_JSON_BODY_LIMIT } from './core/jsonBodyParsing.js'
 
 const __filename = fileURLToPath(import.meta.url)
@@ -29,6 +30,10 @@ const app = express()
 if (env === 'production') {
   app.set('trust proxy', 1)
 }
+// Agilix Buzz custom questions (buzz/ workspace). Registered before the body parsers:
+// these routes read (or discard) request bodies from the stream themselves.
+await registerBuzzIntegration(app)
+
 const defaultJsonParser = express.json()
 const mobCodeJsonParser = express.json({ limit: MOB_CODE_JSON_BODY_LIMIT })
 const brythonVendorAssetRateLimit = rateLimit({

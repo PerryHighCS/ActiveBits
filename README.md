@@ -35,6 +35,7 @@ Activity-specific documentation:
 
 Additional operational docs:
 - [Valkey Development Notes](docs/VALKEY_DEVELOPMENT.md)
+- [Buzz Custom Questions (Type C)](buzz/README.md): question catalog, screenshot question, protocol and tests
 
 ## Dev Container Profiles
 

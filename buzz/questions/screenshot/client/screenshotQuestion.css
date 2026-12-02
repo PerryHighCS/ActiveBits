@@ -1,0 +1,99 @@
+/* This stylesheet runs inside Buzz's per-question srcdoc frame, so html/body rules affect only it. */
+html, body { margin: 0; padding: 0; }
+.abshot { font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1f2933; }
+.abshot, .abshot *, .abshot *::before, .abshot *::after { box-sizing: border-box; }
+.abshot [hidden] { display: none !important; }
+.abshot-pick { display: inline-block; position: relative; padding: 6px 14px; border-radius: 6px; background: #2457c5; color: #fff; font-weight: 600; cursor: pointer; }
+.abshot-pick:focus-within { outline: 3px solid #f0b429; outline-offset: -3px; }
+.abshot-pick input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
+.abshot-pick input:disabled { cursor: not-allowed; }
+/* Centered, stacked: button, then file types and limit, then the count. No border or background. */
+.abshot-controls { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 28px 0 0; text-align: center; }
+.abshot-pick:has(input:disabled) { opacity: 0.6; cursor: not-allowed; }
+/* Drag-and-drop feedback only while files are dragged over the question. */
+.abshot.abshot-dragover { outline: 2px dashed #2457c5; outline-offset: -2px; border-radius: 8px; background: #eef3fd; }
+.abshot-help, .abshot-count { margin: 0; font-size: 12px; color: #52606d; }
+.abshot-images { display: flex; flex-direction: column; gap: 12px; margin: 0; }
+/* Space between the upload controls and the images only when both are shown; Review and Print
+   (controls hidden) start with the first image, and empty regions collapse. */
+.abshot-controls:not([hidden]) + .abshot-images:not(:empty) { margin-top: 24px; }
+/* Review/Print: natural size, never stretched, capped at the printable width (6.5in fits US Letter
+   and A4 with normal margins) and one page tall. Buzz sizes the frame on screen and never shrinks it,
+   and prints each frame as one block, so screen and paper must lay out at the same size: an image
+   that shrank on paper would leave its lost height as blank space at the bottom of the frame. */
+.abshot-figure { margin: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.abshot-figure img { display: block; width: auto; height: auto; max-width: min(100%, 6.5in); max-height: 9in; }
+/* Remove: red circle × over the thumbnail's top-right corner. */
+.abshot-thumbnails .abshot-figure { position: relative; }
+.abshot-remove { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; padding: 0; border: 2px solid #fff; border-radius: 50%; background: #c62828; color: #fff; font: 700 16px/1 system-ui, sans-serif; display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); }
+.abshot-remove:hover, .abshot-lightbox .abshot-lightbox-close:hover { background: #a61b1b; }
+/* Lightbox close: the same red circle, in the dialog's top-right corner. */
+.abshot-lightbox .abshot-lightbox-close { position: absolute; top: 6px; right: 6px; width: 28px; height: 28px; padding: 0; border: 2px solid #fff; border-radius: 50%; background: #c62828; color: #fff; font: 700 18px/1 system-ui, sans-serif; display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); }
+/* Focus outlines are inset: the question has no padding, so outside outlines would be clipped at the frame edge. */
+.abshot-grade button:focus-visible, .abshot-grade input:focus-visible { outline: 3px solid #f0b429; outline-offset: -3px; }
+.abshot-remove:focus-visible { outline: 3px solid #f0b429; outline-offset: 1px; }
+.abshot-empty { color: #52606d; font-style: italic; }
+.abshot-partial { flex-basis: 100%; margin: 0; text-align: center; }
+.abshot-status { margin: 16px 0 0; font-size: 13px; text-align: center; }
+.abshot-status:empty { margin: 0; }
+.abshot-status.abshot-error { color: #b42318; }
+.abshot-grade { margin-top: 12px; border: 1px solid #cbd2d9; border-radius: 6px; padding: 8px 12px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.abshot-grade legend { font-weight: 600; }
+.abshot-grade-current { flex-basis: 100%; margin: 0; }
+.abshot-grade input { width: 6em; }
+.abshot-images.abshot-thumbnails { flex-direction: row; flex-wrap: wrap; justify-content: center; gap: 20px; }
+/* While answering the question is a fixed 500px tall (screen only): Buzz sizes the frame once and the
+   full-frame lightbox fits without growing it (Buzz never shrinks a frame). */
+@media screen {
+  /* Use the 500px: controls at the top, thumbnails centered in the space below, status at the bottom;
+     with no images yet, the controls sit in the middle. */
+  .abshot[data-mode="Active"] { min-height: 500px; display: flex; flex-direction: column; }
+  .abshot[data-mode="Active"] .abshot-images.abshot-thumbnails { flex: 1 1 auto; align-items: center; align-content: center; padding-bottom: 28px; }
+  .abshot[data-mode="Active"] .abshot-images:empty { display: none; }
+  .abshot[data-mode="Active"]:has(.abshot-images:empty) .abshot-controls { margin-block: auto; padding: 0; }
+}
+.abshot-thumbnails .abshot-figure { width: auto; }
+.abshot-thumb { display: block; width: auto; padding: 0; border: 0; border-radius: 6px; background: transparent; cursor: zoom-in; overflow: hidden; }
+/* Thumbnails fit the image itself (no letterboxing), so the remove × sits on the image's corner. */
+.abshot-thumb img { display: block; width: auto; height: auto; max-width: 300px; max-height: 170px; border: 0; }
+.abshot-thumb:hover { box-shadow: inset 0 0 0 2px #2457c5; }
+.abshot-thumb:focus-visible { outline: 3px solid #f0b429; outline-offset: -3px; }
+/* Anchored at the clicked thumbnail (top set by script): the frame grows to fit, never scrolls. */
+/* The lightbox covers the whole 500px answering frame; the image shows at full size inside a scroll area. */
+.abshot-lightbox { position: absolute; inset: 0 0 auto 0; margin: 0; width: 100%; max-width: none; height: 500px; max-height: none; padding: 8px; border: 0; border-radius: 0; background: #fff; color: #1f2933; overflow: hidden; }
+.abshot-lightbox[open] { display: flex; flex-direction: column; }
+.abshot-lightbox::backdrop { background: rgba(15, 23, 42, 0.55); }
+.abshot-lightbox-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; padding-right: 36px; }
+.abshot-lightbox-title { margin: 0 auto 0 0; font-size: 14px; }
+.abshot-lightbox-bar button { font: inherit; font-size: 13px; padding: 3px 12px; border: 1px solid #9aa5b1; border-radius: 4px; background: #fff; cursor: pointer; }
+.abshot-lightbox-bar button:focus-visible { outline: 3px solid #f0b429; outline-offset: 2px; }
+.abshot-lightbox-view { flex: 1 1 auto; min-height: 0; overflow: auto; border-radius: 4px; background: #f8fafc; }
+.abshot-lightbox-view:focus-visible { outline: 3px solid #f0b429; outline-offset: -3px; }
+/* Full size: the stored dimensions (at most 1600px), never scaled down to fit. */
+.abshot-lightbox-image { display: block; max-width: none; width: auto; height: auto; margin: 0 auto; }
+@media print {
+  /* Print reflows the frame at page width; never show scrollbars on paper. Print only hides
+     things (controls, grade inputs, status) and never enlarges anything, so the printed content is
+     never taller than the frame Buzz sized on screen; Review/Print images are already capped at the
+     printable width, so they print at their screen size. The answering view keeps its thumbnails. */
+  html, body { overflow: hidden !important; }
+  .abshot-controls, .abshot-remove, .abshot-status, .abshot-lightbox { display: none !important; }
+  /* Teachers' printouts keep the grade line (it also fills most of the grade panel's screen height). */
+  .abshot-grade { display: block; border: 0; padding: 0; margin-top: 12px; }
+  .abshot-grade > :not(.abshot-grade-current) { display: none !important; }
+  .abshot-images { margin-top: 0 !important; }
+  /* Hard guarantee: printed content never exceeds the frame Buzz sized on screen, or it prints over
+     the next question. Inside the frame, 100vh is the frame's own height, so each image is capped
+     at its share of it (48px reserved for the teacher's grade line or a note, 12px gaps). Images
+     shrink only when they would otherwise overflow. */
+  .abshot[data-image-count="1"] .abshot-images:not(.abshot-thumbnails) .abshot-figure img { max-height: calc((100vh - 48px - 0px) / 1); }
+  .abshot[data-image-count="2"] .abshot-images:not(.abshot-thumbnails) .abshot-figure img { max-height: calc((100vh - 48px - 12px) / 2); }
+  .abshot[data-image-count="3"] .abshot-images:not(.abshot-thumbnails) .abshot-figure img { max-height: calc((100vh - 48px - 24px) / 3); }
+  .abshot[data-image-count="4"] .abshot-images:not(.abshot-thumbnails) .abshot-figure img { max-height: calc((100vh - 48px - 36px) / 4); }
+  .abshot[data-image-count="5"] .abshot-images:not(.abshot-thumbnails) .abshot-figure img { max-height: calc((100vh - 48px - 48px) / 5); }
+  .abshot[data-image-count="6"] .abshot-images:not(.abshot-thumbnails) .abshot-figure img { max-height: calc((100vh - 48px - 60px) / 6); }
+  /* Centering is for answering on screen only; printed thumbnails start at the left. */
+  .abshot-images.abshot-thumbnails { justify-content: flex-start; }
+  /* Never larger than on screen (width recorded by the script); see recordScreenWidths. */
+  .abshot-images:not(.abshot-thumbnails) .abshot-figure img { max-width: min(100%, 6.5in, var(--abshot-screen-width, 6.5in)); }
+}

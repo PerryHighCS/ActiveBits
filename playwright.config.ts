@@ -27,6 +27,7 @@ export default defineConfig({
   testMatch: [
     'playwright/**/*.spec.ts',
     'activities/*/playwright/**/*.spec.ts',
+    'buzz/playwright/**/*.spec.ts',
   ],
   fullyParallel: true,
   forbidOnly: isCi,

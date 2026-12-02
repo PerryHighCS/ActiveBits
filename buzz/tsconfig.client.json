@@ -1,0 +1,14 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": [],
+    "noEmit": true,
+    "isolatedModules": false,
+    "erasableSyntaxOnly": true,
+    "moduleDetection": "legacy"
+  },
+  "include": ["questions/*/client/**/*.ts"],
+  "exclude": ["questions/*/client/**/*.test.ts"]
+}

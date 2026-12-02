@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-violations="$(rg --files client server activities scripts -g '*.js' -g '*.jsx' || true)"
+violations="$(rg --files client server activities buzz scripts -g '*.js' -g '*.jsx' || true)"
 
 if [ -n "${violations}" ]; then
   echo "Found unexpected .js/.jsx source files in migration scope:"
