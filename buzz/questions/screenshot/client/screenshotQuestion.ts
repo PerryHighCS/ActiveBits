@@ -42,6 +42,15 @@ interface ParsedScreenshotAnswer {
   unreadable: boolean
 }
 
+/** Reply to an assessment template's `{ type: 'abshot-print-request', v: 1 }`. */
+interface PrintHandoffReply {
+  type: 'abshot-print-images'
+  v: 1
+  images: ScreenshotImage[]
+  /** The teacher's grade line, or null in the student view. */
+  grade: string | null
+}
+
 interface ScreenshotQuestionHooks {
   parseAnswer: (raw: unknown) => ParsedScreenshotAnswer
   serializeAnswer: (images: ScreenshotImage[], score: number | null) => string
@@ -67,6 +76,8 @@ interface ScreenshotQuestionHooks {
   const SCORE_PREFIX = /^(\d+(?:\.\d+)?)\|/
   const IMAGE_DATA_URL = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/
   const ACCEPTED_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+  const PRINT_REQUEST = 'abshot-print-request'
+  const PRINT_REPLY = 'abshot-print-images'
 
   function isFiniteNumber(value: unknown): value is number {
     return typeof value === 'number' && Number.isFinite(value)
@@ -454,16 +465,18 @@ interface ScreenshotQuestionHooks {
     render()
   }
 
+  function gradeSummary(): string {
+    return current.score === null
+      ? 'Not graded yet.'
+      : `Current grade: ${formatScore(current.score)}${pointsPossible === null ? '' : ` / ${formatScore(pointsPossible)}`}.`
+  }
+
   function renderGrade(): void {
     if (!gradePanel) return
     gradePanel.hidden = !isTeacherView || !connected
     if (gradeMax) gradeMax.textContent = pointsPossible === null ? '' : `/ ${formatScore(pointsPossible)}`
     if (gradeInput && pointsPossible !== null) gradeInput.max = String(pointsPossible)
-    if (gradeCurrent) {
-      gradeCurrent.textContent = current.score === null
-        ? 'Not graded yet.'
-        : `Current grade: ${formatScore(current.score)}${pointsPossible === null ? '' : ` / ${formatScore(pointsPossible)}`}.`
-    }
+    if (gradeCurrent) gradeCurrent.textContent = gradeSummary()
     // While an image is being processed its upload will save the answer without a score, so a
     // grade saved meanwhile would be silently lost: grading waits for processing to finish.
     if (gradeSave) gradeSave.disabled = busy
@@ -570,4 +583,26 @@ interface ScreenshotQuestionHooks {
     reserveLightboxSpace()
   })
   if (typeof ResizeObserver === 'function' && list) new ResizeObserver(recordScreenWidths).observe(list)
+
+  /**
+   * Print handoff (data-contracts "Buzz screenshot print handoff"). Chrome prints a frame as
+   * one block cut at page edges, so an assessment template on the Buzz page can ask for the
+   * screenshots and print them itself as ordinary images, which move to the next page whole.
+   * Only the frame's own parent is answered, only in read-only views (the answer cannot change
+   * underneath the copy), and only with images that passed `parseAnswer` validation. An
+   * unreadable answer is not handed over, so the frame keeps printing its own note.
+   */
+  window.addEventListener('message', (event: MessageEvent<unknown>) => {
+    if (window.parent === window || event.source !== window.parent) return
+    const request = event.data as { type?: unknown; v?: unknown } | null
+    if (typeof request !== 'object' || request === null || request.type !== PRINT_REQUEST || request.v !== 1) return
+    if (editable || !connected || current.unreadable) return
+    const reply: PrintHandoffReply = {
+      type: PRINT_REPLY,
+      v: 1,
+      images: images.map(({ src, width, height }) => ({ src, width, height })),
+      grade: isTeacherView ? gradeSummary() : null,
+    }
+    window.parent.postMessage(reply, event.origin === 'null' || event.origin === '' ? '*' : event.origin)
+  })
 })()

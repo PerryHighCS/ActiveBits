@@ -1,0 +1,136 @@
+import { expect, test, type Page } from '@playwright/test'
+
+/**
+ * Real-browser coverage for the PPR assessment template (buzz/questions/screenshot/pprTemplate.html)
+ * and the screenshot question's print handoff (data-contracts "Buzz screenshot print handoff").
+ *
+ * The page imitates a Buzz assessment rendered with the template: each `<a:question />` slot
+ * holds a `sandbox="allow-scripts"` srcdoc frame running the real question definition.
+ */
+
+/** JSON safe to embed in an inline `<script>`: no `<`, `>`, `/` or line separators survive. */
+function jsonForInlineScript(value: unknown): string {
+  return JSON.stringify(value).replace(/[<>/\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)
+}
+
+async function fetchBody(page: Page, isTeacher: boolean, questionId: string): Promise<string> {
+  const response = await page.request.post('/buzz/cq/screenshot', {
+    headers: { 'Content-Type': 'text/xml' },
+    data: `<info id="1" mode="Review" isteacher="${String(isTeacher)}"><submission><answer/></submission></info>`,
+  })
+  expect(response.status()).toBe(200)
+  const xml = await response.text()
+  return xml.slice(xml.indexOf('<![CDATA[') + 9, xml.indexOf(']]>')).split('$QUESTIONID$').join(questionId)
+}
+
+async function makePngDataUrl(page: Page, width: number, height: number): Promise<string> {
+  return page.evaluate(async ([w, h]) => {
+    const canvas = new OffscreenCanvas(w, h)
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('no 2d context')
+    context.fillStyle = '#ffffff'
+    context.fillRect(0, 0, w, h)
+    context.fillStyle = '#1f2933'
+    context.font = '14px monospace'
+    for (let y = 20; y < h; y += 20) context.fillText(`total += list.get(${y});`, 10, y)
+    const blob = await canvas.convertToBlob({ type: 'image/png' })
+    const bytes = new Uint8Array(await blob.arrayBuffer())
+    let binary = ''
+    for (const byte of bytes) binary += String.fromCharCode(byte)
+    return `data:image/png;base64,${btoa(binary)}`
+  }, [width, height] as const)
+}
+
+interface SlotQuestion {
+  mode: string
+  answer: string
+  isTeacher?: boolean
+}
+
+async function mountTemplate(page: Page, questions: SlotQuestion[]): Promise<void> {
+  const response = await page.request.get('/buzz/templates/ppr-assessment-template.html')
+  expect(response.status()).toBe(200)
+  let template = await response.text()
+  let slot = 0
+  template = template.replace(/<a:question \/>/g, () => `<iframe class="q" data-slot="${slot++}" sandbox="allow-scripts" style="width:700px;height:900px;border:0"></iframe>`)
+  expect(slot).toBe(questions.length)
+  await page.setContent(`<!doctype html><html><body>${template}</body></html>`)
+  for (const [index, question] of questions.entries()) {
+    const id = String(index + 1)
+    const body = await fetchBody(page, question.isTeacher === true, id)
+    const info = { mode: question.mode, submission: { answer: question.answer }, response: { pointspossible: 4 } }
+    const shim = `<script>window.CQ={getInfo:function(){return ${jsonForInlineScript(info)}},setAnswer:function(){}};</script>`
+    const srcdoc = `<!doctype html><html><head>${shim}</head><body><div id='${id}'>${body}</div></body></html>`
+    await page.evaluate(([slotIndex, doc]) => {
+      const frame = document.querySelector<HTMLIFrameElement>(`iframe[data-slot="${slotIndex}"]`)
+      if (!frame) throw new Error('missing slot')
+      frame.srcdoc = doc
+    }, [String(index), srcdoc] as const)
+  }
+}
+
+const answerOf = (images: Array<{ src: string; width: number; height: number }>, score = ''): string =>
+  `${score}ABSHOT1:${JSON.stringify({ v: 1, images })}`
+
+test('in print the template hides prompts and frames and prints each screenshot at full size', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 900 })
+  await page.goto('about:blank')
+  const tall = await makePngDataUrl(page, 600, 700)
+  const wide = await makePngDataUrl(page, 1400, 300)
+  await mountTemplate(page, [
+    { mode: 'Review', answer: answerOf([{ src: tall, width: 600, height: 700 }, { src: wide, width: 1400, height: 300 }], '3|'), isTeacher: true },
+    { mode: 'Review', answer: '' },
+    { mode: 'Active', answer: answerOf([{ src: tall, width: 600, height: 700 }]) },
+    { mode: 'Review', answer: 'not a screenshot answer' },
+  ])
+
+  // Read-only questions with a readable answer hand over their images; Active and unreadable ones keep printing their frame.
+  await expect.poll(() => page.locator('iframe.ppr-replaced').count()).toBe(2)
+  const replaced = await page.locator('iframe.q').evaluateAll((frames) => frames.map((frame) => frame.classList.contains('ppr-replaced')))
+  expect(replaced).toEqual([true, true, false, false])
+
+  // On screen nothing changes: prompts and frames show, the print copies do not.
+  await expect(page.locator('.ppr-prompt').first()).toBeVisible()
+  await expect(page.locator('iframe.q').first()).toBeVisible()
+  await expect(page.locator('.ppr-print-copy').first()).toBeHidden()
+
+  await page.emulateMedia({ media: 'print' })
+  await expect(page.locator('.ppr-prompt').first()).toBeHidden()
+  await expect(page.locator('iframe.q').nth(0)).toBeHidden()
+  await expect(page.locator('iframe.q').nth(2)).toBeVisible()
+  const first = page.locator('.ppr-print-copy').nth(0)
+  await expect(first).toBeVisible()
+  const sizes = await first.locator('img').evaluateAll((images) => images.map((img) => {
+    const rect = img.getBoundingClientRect()
+    return { width: Math.round(rect.width), height: Math.round(rect.height), breakInside: getComputedStyle(img).breakInside, alt: img.getAttribute('alt') }
+  }))
+  // Natural size when it fits; only scaled down to the column width (or one page, 9in), never shrunk otherwise.
+  expect(sizes[0]).toMatchObject({ width: 600, height: 700, breakInside: 'avoid', alt: 'Image 1 of 2' })
+  const columnWidth = await first.evaluate((el) => el.getBoundingClientRect().width)
+  expect(sizes[1]?.width).toBe(Math.round(Math.min(1400, columnWidth)))
+  expect(sizes[1]?.height).toBe(Math.round(300 * Math.min(1400, columnWidth) / 1400))
+  await expect(first).toContainText('Current grade: 3 / 4.')
+  await expect(page.locator('.ppr-print-copy').nth(1)).toHaveText('No images were submitted.')
+})
+
+test('the template ignores replies that are not from a question frame or carry unsafe images', async ({ page }) => {
+  await page.goto('about:blank')
+  const png = await makePngDataUrl(page, 100, 100)
+  await mountTemplate(page, [
+    { mode: 'Active', answer: '' },
+    { mode: 'Active', answer: '' },
+    { mode: 'Active', answer: '' },
+    { mode: 'Active', answer: '' },
+  ])
+  // A reply from the page itself (not a question frame) is ignored.
+  await page.evaluate((src) => window.postMessage({ type: 'abshot-print-images', v: 1, images: [{ src, width: 100, height: 100 }], grade: null }, '*'), png)
+  // A question frame that replies with an SVG or a script URL gets no image for it.
+  await page.evaluate(() => {
+    const frame = document.querySelector<HTMLIFrameElement>('iframe[data-slot="0"]')
+    if (!frame) throw new Error('missing slot')
+    frame.srcdoc = `<!doctype html><script>parent.postMessage({type:'abshot-print-images',v:1,images:[{src:'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',width:1,height:1},{src:'javascript:alert(1)',width:1,height:1}],grade:null},'*')</script>`
+  })
+  await expect.poll(() => page.locator('iframe.ppr-replaced').count()).toBe(1)
+  await expect(page.locator('.ppr-print-copy img')).toHaveCount(0)
+  await expect(page.locator('.ppr-print-copy')).toHaveCount(1)
+})

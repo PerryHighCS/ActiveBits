@@ -87,3 +87,16 @@ void test('validateQuestionTypes checks preset items', () => {
   assert.throws(() => validateQuestionTypes([withItems([{ type: 'C', text: 'q', options: ['Bad Option'] }])]), /invalid Options/)
   assert.doesNotThrow(() => validateQuestionTypes([withItems([{ type: 'P', text: 'intro', options: ['MaintainQuestionOrder'] }, { type: 'C', text: 'q' }])]))
 })
+
+void test('validateQuestionTypes checks preset templates', () => {
+  const withTemplate = (id: string, fileName: string, html = '<a:question />'): BuzzQuestionType => ({
+    ...stub(id),
+    presets: [{ label: 'L', items: [{ type: 'C', text: 'q' }], template: { fileName, html } }],
+  })
+  assert.doesNotThrow(() => validateQuestionTypes([withTemplate('a', 'ppr-template.html')]))
+  for (const bad of ['../x.html', 'X.html', 'x.htm', 'x y.html', '.html', '-x.html']) {
+    assert.throws(() => validateQuestionTypes([withTemplate('a', bad)]), /Invalid template file name/, bad)
+  }
+  assert.throws(() => validateQuestionTypes([withTemplate('a', 't.html'), withTemplate('b', 't.html')]), /Duplicate template file name/)
+  assert.throws(() => validateQuestionTypes([withTemplate('a', 't.html', '<p>no slots</p>')]), /no <a:question \/> slot/)
+})

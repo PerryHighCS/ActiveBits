@@ -9,6 +9,11 @@ import { defaultQuestionOptions, formatQuestionOptionsQuery, type BuzzPresetItem
 
 export const BUZZ_CATALOG_PATHS = ['/buzz', '/buzz/']
 
+/** Where a preset's assessment template is downloaded from. */
+export function templatePath(fileName: string): string {
+  return `/buzz/templates/${fileName}`
+}
+
 /**
  * Format items in Buzz's text-editor format: per item `Type:`, an optional `Options:` line,
  * `Custom: <url>` for custom questions, then `N) text` (verbatim), separated by blank lines.
@@ -65,6 +70,8 @@ button:focus-visible { outline: 3px solid #f0b429; outline-offset: 2px; }
 .setting { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .setting input { width: 5em; font: inherit; }
 .setting .note { margin: 0; font-size: 0.85rem; color: var(--muted); }
+.template { margin: 8px 0 0; font-size: 0.9rem; }
+.template a { color: var(--accent); }
 .status { min-height: 1.5em; margin-top: 4px; font-size: 0.85rem; color: var(--muted); }
 `
 
@@ -140,6 +147,7 @@ export function renderCatalogPage(origin: string, questionTypes: readonly BuzzQu
           <button type="button" data-copy-target="spec-${key}" data-copy-status="status-${key}" aria-describedby="title-${key}" aria-label="${escapeHtml(`Copy Buzz question text for ${label}`)}">Copy</button>
         </div>
         ${preset.description === undefined ? '' : `<p class="note">${escapeHtml(preset.description)}</p>`}
+        ${preset.template === undefined ? '' : `<p class="template"><a href="${escapeHtml(templatePath(preset.template.fileName))}" download="${escapeHtml(preset.template.fileName)}" aria-describedby="title-${key}">Download the assessment template (${escapeHtml(preset.template.fileName)})</a></p>`}
         <pre id="spec-${key}" data-spec aria-labelledby="title-${key}">${escapeHtml(formatBuzzQuestionSpec(customUrl, preset.items))}</pre>
         <p class="status" id="status-${key}" role="status" aria-live="polite"></p>
       </div>`
@@ -173,6 +181,24 @@ export function renderCatalogPage(origin: string, questionTypes: readonly BuzzQu
 }
 
 export function registerCatalogRoute(app: Express, questionTypes: readonly BuzzQuestionType[]): void {
+  // Templates are static and come from the registry, never from the request path.
+  for (const type of questionTypes) {
+    for (const preset of type.presets) {
+      const template = preset.template
+      if (!template) continue
+      app.get(templatePath(template.fileName), (_req: Request, res: Response) => {
+        res.status(200).set({
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Disposition': `attachment; filename="${template.fileName}"`,
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "default-src 'none'; sandbox",
+        })
+        res.send(template.html)
+      })
+    }
+  }
+
   app.get(BUZZ_CATALOG_PATHS, (req: Request, res: Response) => {
     res.status(200).set({
       'Content-Type': 'text/html; charset=utf-8',
