@@ -188,6 +188,21 @@ interface ScreenshotQuestionHooks {
     }
   }
 
+  /**
+   * Print must never draw a screenshot larger than it was shown on screen: Buzz sizes the frame
+   * from the screen layout and never shrinks it, so anything taller on paper would print past
+   * the frame over the next question. Record each full-size image's screen width for the print
+   * stylesheet (`--abshot-screen-width`), never while print layout is active.
+   */
+  const printMedia = typeof window.matchMedia === 'function' ? window.matchMedia('print') : null
+  function recordScreenWidths(): void {
+    if (printMedia?.matches === true || !list || list.classList.contains('abshot-thumbnails')) return
+    list.querySelectorAll<HTMLImageElement>('.abshot-figure > img').forEach((img) => {
+      const width = Math.floor(img.getBoundingClientRect().width)
+      if (width > 0) img.style.setProperty('--abshot-screen-width', `${width}px`)
+    })
+  }
+
   function render(): void {
     if (list) {
       list.replaceChildren()
@@ -212,6 +227,7 @@ interface ScreenshotQuestionHooks {
           view.append(img)
           figure.append(view)
         } else {
+          img.addEventListener('load', recordScreenWidths)
           figure.append(img)
         }
         if (editable) {
@@ -480,4 +496,7 @@ interface ScreenshotQuestionHooks {
     setStatus('Your saved answer could not be displayed. Adding a screenshot will replace it.', true)
   }
   render()
+  recordScreenWidths()
+  window.addEventListener('resize', recordScreenWidths)
+  if (typeof ResizeObserver === 'function' && list) new ResizeObserver(recordScreenWidths).observe(list)
 })()

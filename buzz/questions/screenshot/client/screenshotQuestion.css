@@ -59,4 +59,6 @@ html, body { margin: 0; padding: 0; }
   .abshot-grade { display: block; border: 0; padding: 0; margin-top: 12px; }
   .abshot-grade > :not(.abshot-grade-current) { display: none !important; }
   .abshot-images { margin-top: 0 !important; }
+  /* Never larger than on screen (width recorded by the script); see recordScreenWidths. */
+  .abshot-images:not(.abshot-thumbnails) .abshot-figure img { max-width: min(100%, 6.5in, var(--abshot-screen-width, 6.5in)); }
 }

@@ -16,7 +16,10 @@ reviews and grades the answers; ActiveBits stores nothing. Protocol:
   printable width (6.5in) and one page tall (9in), with no borders and no space above the first
   image. Buzz sizes each frame on screen, never shrinks it, and Chrome prints a frame as one
   block, so screen and paper must lay out at the same size or the shrinkage prints as a blank
-  tail (measured: 412px per question before the cap, 5px after). Print only hides controls,
+  tail (measured: 412px per question before the cap, 5px after). Print also never draws a
+  screenshot wider than its recorded on-screen width (`--abshot-screen-width`): with a Buzz
+  column narrower than 6.5in, images grew on paper and printed past the frame over the next
+  item (sample printout page 6; measured 79px overflow, 0 after). Print only hides controls,
   grade inputs and status (the teacher's *Current grade* line stays) and hides scrollbars.
   Buzz controls page breaks between questions; a frame taller than a page is cut at the edge.
 - Browser code is TypeScript (`buzz/questions/<id>/client/`, own DOM-only tsconfig,

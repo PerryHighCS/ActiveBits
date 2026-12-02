@@ -30,11 +30,11 @@ async function fetchBody(page: Page, isTeacher: boolean, query = ''): Promise<st
   return xml.slice(xml.indexOf('<![CDATA[') + 9, xml.indexOf(']]>')).split('$QUESTIONID$').join(QUESTION_ID)
 }
 
-async function mountQuestion(page: Page, options: { body: string; mode: string; answer?: string; pointsPossible?: number }): Promise<void> {
+async function mountQuestion(page: Page, options: { body: string; mode: string; answer?: string; pointsPossible?: number; frameWidth?: number }): Promise<void> {
   const info = { mode: options.mode, submission: { answer: options.answer }, response: { pointspossible: options.pointsPossible ?? 4 } }
   const shim = `<script>window.CQ={getInfo:function(){return ${jsonForInlineScript(info)}},setAnswer:function(id,a){parent.postMessage({name:'CQ_setAnswer',uid:'agxCQ_${QUESTION_ID}',data:{id:id,answer:a}},'*')}};</script>`
   const srcdoc = `<!doctype html><html><head>${shim}</head><body><div id='${QUESTION_ID}'>${options.body}</div></body></html>`
-  await page.setContent('<!doctype html><body><iframe id="q" sandbox="allow-scripts" style="width:900px;height:900px"></iframe></body>')
+  await page.setContent(`<!doctype html><body><iframe id="q" sandbox="allow-scripts" style="width:${options.frameWidth ?? 900}px;height:900px"></iframe></body>`)
   await page.evaluate((doc) => {
     const host = window as unknown as { __answers: string[]; __origins: string[] }
     host.__answers = []
@@ -227,4 +227,23 @@ test('dragging a file onto the question shows the outline and adds it on drop', 
   await expect(frame.locator('.abshot')).not.toHaveClass(/abshot-dragover/)
   await expect(frame.getByRole('button', { name: 'View screenshot 1 of 1 full size' })).toBeVisible()
   await expect.poll(async () => (await capturedAnswers(page)).length).toBe(1)
+})
+
+test('print never draws screenshots larger than on screen, even when the paper column is wider', async ({ page }) => {
+  const body = await fetchBody(page, false)
+  const png = await makePng(page, 1200, 900)
+  const image = { src: `data:image/png;base64,${png.toString('base64')}`, width: 1200, height: 900 }
+  const answer = `ABSHOT1:${JSON.stringify({ v: 1, images: [image, image] })}`
+  // A Buzz column narrower than 6.5in on screen; Buzz sizes the frame from this layout.
+  await mountQuestion(page, { body, mode: 'Review', answer, frameWidth: 500 })
+  const frame = page.frameLocator('#q')
+  const imagesHeight = () => frame.locator('.abshot-images').evaluate((el) => el.getBoundingClientRect().height)
+  await expect(frame.locator('.abshot-images img').first()).toHaveCSS('--abshot-screen-width', /^\d+px$/)
+  const screenHeight = await imagesHeight()
+
+  await page.emulateMedia({ media: 'print' })
+  await page.locator('#q').evaluate((iframe) => { (iframe as HTMLIFrameElement).style.width = '690px' })
+  await expect.poll(async () => Math.round(await imagesHeight())).toBeLessThanOrEqual(Math.round(screenHeight))
+  const widths = await frame.locator('.abshot-images img').evaluateAll((imgs) => imgs.map((img) => Math.round(img.getBoundingClientRect().width)))
+  expect(Math.max(...widths)).toBeLessThanOrEqual(500)
 })
