@@ -335,3 +335,28 @@ test('opening a large image in the lightbox grows a Buzz-sized frame instead of 
   expect(await page.locator('#q').evaluate((iframe) => iframe.getBoundingClientRect().height)).toBeLessThanOrEqual(dialogBottom + 30)
   await expect(dialog.getByRole('img', { name: 'Image 1 of 1' })).toHaveJSProperty('width', 1400)
 })
+
+test('printed content never exceeds the frame height, so it cannot print over the next question', async ({ page }) => {
+  const body = await fetchBody(page, true)
+  const png = await makePng(page, 600, 900)
+  const image = { src: `data:image/png;base64,${png.toString('base64')}`, width: 600, height: 900 }
+  const answer = `ABSHOT1:${JSON.stringify({ v: 1, images: [image, image, image] })}`
+  await mountQuestion(page, { body, mode: 'Review', answer, frameWidth: 700 })
+  // A frame shorter than the three images need, as if Buzz sized it before print layout grew them.
+  await page.locator('#q').evaluate((iframe) => { (iframe as HTMLIFrameElement).style.height = '1200px' })
+  const frame = page.frameLocator('#q')
+  await expect(frame.locator('.abshot-images img')).toHaveCount(3)
+
+  await page.emulateMedia({ media: 'print' })
+  const measured = await frame.locator('.abshot').evaluate((root) => ({
+    contentBottom: root.getBoundingClientRect().bottom + window.scrollY,
+    frameHeight: document.documentElement.clientHeight,
+    ratios: [...root.querySelectorAll('.abshot-images img')].map((img) => {
+      const r = img.getBoundingClientRect()
+      return Math.round((r.height / r.width) * 100) / 100
+    }),
+  }))
+  expect(measured.frameHeight).toBe(1200)
+  expect(measured.contentBottom).toBeLessThanOrEqual(measured.frameHeight)
+  expect(measured.ratios).toEqual([1.5, 1.5, 1.5])
+})

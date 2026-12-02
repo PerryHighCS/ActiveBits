@@ -262,6 +262,8 @@ interface ScreenshotQuestionHooks {
       }
     }
     if (count) count.textContent = `${images.length} of ${imageCount(MAX_IMAGES)} added.`
+    // Print CSS divides the frame height among the images (see screenshotQuestion.css).
+    root.dataset.imageCount = String(images.length)
     const full = images.length >= MAX_IMAGES
     if (fileInput) fileInput.disabled = full || busy
     root.setAttribute('aria-busy', String(busy))

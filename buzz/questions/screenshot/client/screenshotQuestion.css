@@ -82,6 +82,16 @@ html, body { margin: 0; padding: 0; }
   .abshot-grade { display: block; border: 0; padding: 0; margin-top: 12px; }
   .abshot-grade > :not(.abshot-grade-current) { display: none !important; }
   .abshot-images { margin-top: 0 !important; }
+  /* Hard guarantee: printed content never exceeds the frame Buzz sized on screen, or it prints over
+     the next question. Inside the frame, 100vh is the frame's own height, so each image is capped
+     at its share of it (48px reserved for the teacher's grade line or a note, 12px gaps). Images
+     shrink only when they would otherwise overflow. */
+  .abshot[data-image-count="1"] .abshot-images:not(.abshot-thumbnails) .abshot-figure img { max-height: calc((100vh - 48px - 0px) / 1); }
+  .abshot[data-image-count="2"] .abshot-images:not(.abshot-thumbnails) .abshot-figure img { max-height: calc((100vh - 48px - 12px) / 2); }
+  .abshot[data-image-count="3"] .abshot-images:not(.abshot-thumbnails) .abshot-figure img { max-height: calc((100vh - 48px - 24px) / 3); }
+  .abshot[data-image-count="4"] .abshot-images:not(.abshot-thumbnails) .abshot-figure img { max-height: calc((100vh - 48px - 36px) / 4); }
+  .abshot[data-image-count="5"] .abshot-images:not(.abshot-thumbnails) .abshot-figure img { max-height: calc((100vh - 48px - 48px) / 5); }
+  .abshot[data-image-count="6"] .abshot-images:not(.abshot-thumbnails) .abshot-figure img { max-height: calc((100vh - 48px - 60px) / 6); }
   /* Centering is for answering on screen only; printed thumbnails start at the left. */
   .abshot-images.abshot-thumbnails { justify-content: flex-start; }
   /* Never larger than on screen (width recorded by the script); see recordScreenWidths. */
