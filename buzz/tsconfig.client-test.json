@@ -4,13 +4,25 @@
     "target": "ES2022",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "types": ["node"],
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "types": [
+      "node"
+    ],
     "noEmit": true,
     "allowImportingTsExtensions": true,
     "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true
   },
-  "include": ["questions/*/client/**/*.test.ts", "playwright/**/*.ts"],
-  "exclude": ["node_modules"]
+  "include": [
+    "questions/*/client/**/*.test.ts",
+    "playwright/**/*.ts",
+    "server/probe/**/*.dom.test.ts"
+  ],
+  "exclude": [
+    "node_modules"
+  ]
 }

@@ -37,7 +37,7 @@
     if (d.length <= 80) text += ', text ' + JSON.stringify(d);
     return text;
   }
-  var lines = [], info = null, current = null;
+  var lines = [], info = null, current = null, unloaded = null;
   lines.push('location.origin: ' + location.origin + ' | in iframe: ' + (window.top !== window));
   lines.push('typeof CQ: ' + typeof window.CQ);
   try { info = window.CQ.getInfo(qid); } catch (e) { lines.push('CQ.getInfo failed: ' + e); }
@@ -52,9 +52,10 @@
       current = sub.answer;
       var saved = split(current);
       if (typeof saved.data === 'string') {
-        // Large answers are not copied into the box; it is left empty with a note, so Save never sends a placeholder.
+        // Large answers are not copied into the box; it is left empty with a note, and the saved data is kept so an
+      // unchanged Save resends it instead of erasing the answer. Typing in the box replaces it.
         if (saved.data.length <= 20000) el('text').value = saved.data;
-        else { el('text').value = ''; el('text').placeholder = 'Saved answer is ' + saved.data.length + ' chars (not loaded). Type here only to replace it.'; }
+        else { el('text').value = ''; unloaded = saved.data; el('text').placeholder = 'Saved answer is ' + saved.data.length + ' chars (not loaded). Type here only to replace it.'; }
       }
       if (saved.score !== null) el('grade').value = saved.score;
     }
@@ -67,7 +68,8 @@
     try { window.CQ.setAnswer(qid, v); current = v; el('status').textContent = 'sent: ' + describe(v) + ' at ' + new Date().toLocaleTimeString(); }
     catch (e) { el('status').textContent = 'setAnswer failed: ' + e; }
   }
-  el('save').onclick = function () { send(el('text').value); };
+  el('text').oninput = function () { unloaded = null; };
+  el('save').onclick = function () { send(unloaded !== null ? unloaded : el('text').value); };
   el('setgrade').onclick = function () {
     var score = el('grade').value.trim();
     if (!/^\d+(\.\d+)?$/.test(score)) { el('status').textContent = 'Enter a non-negative number for the score.'; return; }

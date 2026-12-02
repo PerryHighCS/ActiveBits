@@ -38,7 +38,7 @@
     for (var i = head.length; i < n; i++) { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; a.push(abc.charAt((x >>> 0) % abc.length)); }
     return head + a.join('');
   }
-  var lines = [], info = null;
+  var lines = [], info = null, unloaded = null;
   lines.push('location.origin: ' + location.origin + ' | in iframe: ' + (window.top !== window));
   lines.push('typeof CQ: ' + typeof window.CQ);
   try { info = window.CQ.getInfo(qid); } catch (e) { lines.push('CQ.getInfo failed: ' + e); }
@@ -51,16 +51,18 @@
     lines.push('saved answer: ' + (sub.answer == null ? 'none' : describe(sub.answer)));
     var saved = split(sub.answer);
     if (typeof saved.data === 'string') {
-      // Large answers are not copied into the box; it is left empty with a note, so Save never sends a placeholder.
+      // Large answers are not copied into the box; it is left empty with a note, and the saved data is kept so an
+      // unchanged Save resends it instead of erasing the answer. Typing in the box replaces it.
       if (saved.data.length <= 20000) el('text').value = saved.data;
-      else { el('text').value = ''; el('text').placeholder = 'Saved answer is ' + saved.data.length + ' chars (not loaded). Type here only to replace it.'; }
+      else { el('text').value = ''; unloaded = saved.data; el('text').placeholder = 'Saved answer is ' + saved.data.length + ' chars (not loaded). Type here only to replace it.'; }
     }
     if (saved.score !== null) el('score').value = saved.score;
   }
   el('info').textContent = lines.join('\n');
+  el('text').oninput = function () { unloaded = null; };
   el('save').onclick = function () {
     var k = Number(el('size').value), score = el('score').value;
-    var data = k ? gen(k) : el('text').value;
+    var data = k ? gen(k) : (unloaded !== null ? unloaded : el('text').value);
     var v = (score ? score + '|' : '') + data;
     try { window.CQ.setAnswer(qid, v); el('status').textContent = 'sent: ' + describe(v) + ' at ' + new Date().toLocaleTimeString() + '. Now use Buzz Save/Submit.'; }
     catch (e) { el('status').textContent = 'setAnswer failed: ' + e; }
