@@ -136,8 +136,10 @@
       var reply = event.data;
       var frame = questionFrames().filter(function (candidate) { return candidate.contentWindow === event.source; })[0];
       if (!frame || !reply) return;
-      // A question announces itself when it loads (including late ones); greet it right away.
+      // A question announces itself when it loads (including late ones and reloads); greet it right
+      // away. A reloaded frame starts over, so any copy from its previous load is dropped first.
       if (reply.type === READY && reply.v === 1) {
+        removeCopy(frame);
         greet(frame);
         return;
       }
@@ -147,9 +149,15 @@
       }
       if (reply.type !== REPLY || reply.v !== 1 || !Array.isArray(reply.images)) return;
 
+      // Every image must convert; otherwise the question keeps printing its own frame rather than a
+      // copy that would silently leave images out (or claim none were submitted).
+      var urls = imageUrls(reply.images);
+      if (urls === null) {
+        removeCopy(frame);
+        return;
+      }
       var copy = document.createElement('div');
       copy.className = 'ppr-print-copy';
-      var urls = imageUrls(reply.images);
       urls.forEach(function (url, index) {
         var img = document.createElement('img');
         img.src = url;
@@ -169,23 +177,35 @@
       }
 
       // A newer handoff (for example after a grade change) replaces the previous copy.
-      var previous = frame.nextElementSibling;
-      if (previous && previous.classList.contains('ppr-print-copy')) {
-        previous.querySelectorAll('img').forEach(function (img) { URL.revokeObjectURL(img.src); });
-        previous.remove();
-      }
+      removeCopy(frame);
       frame.insertAdjacentElement('afterend', copy);
       frame.classList.add('ppr-replaced');
       allowBreaksAround(frame);
     });
 
+    // All of the images as blob: URLs, or null when any of them cannot be shown (none are kept then).
     function imageUrls(list) {
+      if (list.length > MAX_IMAGES) return null;
       var urls = [];
-      list.slice(0, MAX_IMAGES).forEach(function (image) {
-        var url = image && typeof image.src === 'string' ? imageUrl(image.src) : null;
-        if (url) urls.push(url);
-      });
+      for (var i = 0; i < list.length; i += 1) {
+        var url = list[i] && typeof list[i].src === 'string' ? imageUrl(list[i].src) : null;
+        if (!url) {
+          urls.forEach(function (made) { URL.revokeObjectURL(made); });
+          return null;
+        }
+        urls.push(url);
+      }
       return urls;
+    }
+
+    // Drop a frame's print copy (revoking its image URLs) and show the frame in print again.
+    function removeCopy(frame) {
+      var previous = frame.nextElementSibling;
+      if (previous && previous.classList.contains('ppr-print-copy')) {
+        previous.querySelectorAll('img').forEach(function (img) { URL.revokeObjectURL(img.src); });
+        previous.remove();
+      }
+      frame.classList.remove('ppr-replaced');
     }
 
     // Page-level lightbox: a question inside this template asks for it instead of drawing one in
@@ -266,7 +286,7 @@
 
     function openLightbox(frame, images, index) {
       var urls = imageUrls(images);
-      if (urls.length === 0) return;
+      if (urls === null || urls.length === 0) return;
       if (!box) box = buildLightbox();
       if (box.dialog.open) box.dialog.close();
       boxState = { frame: frame, urls: urls, index: 0 };

@@ -145,15 +145,52 @@ test('the template ignores replies that are not from a question frame or carry u
   ])
   // A reply from the page itself (not a question frame) is ignored.
   await page.evaluate((src) => window.postMessage({ type: 'abshot-print-images', v: 1, images: [{ src, width: 100, height: 100 }], grade: null }, '*'), png)
-  // A question frame that replies with an SVG or a script URL gets no image for it.
+  // A question frame whose reply holds any image the template cannot show (SVG, a script URL, or a
+  // data URL whose Base64 does not decode) keeps printing its own frame: no partial or empty copy.
+  const replyFrom = (images: string) => page.evaluate((list) => {
+    const frame = document.querySelector<HTMLIFrameElement>('iframe[data-slot="0"]')
+    if (!frame) throw new Error('missing slot')
+    frame.srcdoc = `<!doctype html><script>parent.postMessage({type:'abshot-print-images',v:1,images:${list},grade:null},'*')</script>`
+  }, images)
+  await replyFrom(`[{src:'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',width:1,height:1},{src:'javascript:alert(1)',width:1,height:1}]`)
+  await page.waitForTimeout(500)
+  await expect(page.locator('iframe.ppr-replaced')).toHaveCount(0)
+  await expect(page.locator('.ppr-print-copy')).toHaveCount(0)
+
+  // A good reply first, then a mixed one whose second image does not decode: the copy is dropped.
+  await replyFrom(JSON.stringify([{ src: png, width: 100, height: 100 }]))
+  await expect(page.locator('iframe.ppr-replaced')).toHaveCount(1)
+  await replyFrom(JSON.stringify([{ src: png, width: 100, height: 100 }, { src: 'data:image/png;base64,A', width: 1, height: 1 }]))
+  await expect(page.locator('iframe.ppr-replaced')).toHaveCount(0)
+  await expect(page.locator('.ppr-print-copy')).toHaveCount(0)
+})
+
+test('a reloaded question frame drops its old copy and hands over again', async ({ page }) => {
+  await page.goto('about:blank')
+  const png = await makePngDataUrl(page, 200, 100)
+  const questions = [
+    { mode: 'Review', answer: answerOf([{ src: png, width: 200, height: 100 }], '3|'), isTeacher: true },
+    { mode: 'Review', answer: '' },
+    { mode: 'Review', answer: '' },
+    { mode: 'Review', answer: '' },
+  ]
+  await mountTemplate(page, questions)
+  await expect(page.locator('iframe[data-slot="0"] + .ppr-print-copy')).toContainText('Current grade: 3 / 4.')
+  // Reload the first frame with the same document: it starts over and announces itself again.
   await page.evaluate(() => {
     const frame = document.querySelector<HTMLIFrameElement>('iframe[data-slot="0"]')
     if (!frame) throw new Error('missing slot')
-    frame.srcdoc = `<!doctype html><script>parent.postMessage({type:'abshot-print-images',v:1,images:[{src:'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',width:1,height:1},{src:'javascript:alert(1)',width:1,height:1}],grade:null},'*')</script>`
+    const doc = frame.srcdoc
+    frame.srcdoc = ''
+    frame.srcdoc = doc
   })
-  await expect.poll(() => page.locator('iframe.ppr-replaced').count()).toBe(1)
-  await expect(page.locator('.ppr-print-copy img')).toHaveCount(0)
-  await expect(page.locator('.ppr-print-copy')).toHaveCount(1)
+  await expect(page.locator('iframe[data-slot="0"] + .ppr-print-copy')).toHaveCount(1)
+  // The new load was asked again, so its grade changes still reach the printed copy.
+  const frame = page.frameLocator('iframe[data-slot="0"]')
+  await frame.getByLabel('Points').fill('4')
+  await frame.getByRole('button', { name: 'Save grade' }).click()
+  await expect(page.locator('iframe[data-slot="0"] + .ppr-print-copy')).toContainText('Current grade: 4 / 4.')
+  await expect(page.locator('.ppr-print-copy')).toHaveCount(4)
 })
 
 test('a grade change after the handoff updates the printed copy, and read-only questions announce themselves', async ({ page }) => {
