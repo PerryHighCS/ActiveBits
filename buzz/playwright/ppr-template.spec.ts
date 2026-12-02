@@ -152,15 +152,31 @@ test('the template ignores replies that are not from a question frame or carry u
     if (!frame) throw new Error('missing slot')
     frame.srcdoc = `<!doctype html><script>parent.postMessage({type:'abshot-print-images',v:1,images:${list},grade:null},'*')</script>`
   }, images)
+  // The template marks the frame after handling each reply, so every check waits for that reply.
+  const slot0 = page.locator('iframe[data-slot="0"]')
+  const handled = async (count: number, outcome: 'copied' | 'rejected') => {
+    await expect(slot0).toHaveAttribute('data-ppr-handoff-count', String(count))
+    await expect(slot0).toHaveAttribute('data-ppr-handoff', outcome)
+  }
   await replyFrom(`[{src:'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',width:1,height:1},{src:'javascript:alert(1)',width:1,height:1}]`)
-  await page.waitForTimeout(500)
+  await handled(1, 'rejected')
   await expect(page.locator('iframe.ppr-replaced')).toHaveCount(0)
   await expect(page.locator('.ppr-print-copy')).toHaveCount(0)
 
-  // A good reply first, then a mixed one whose second image does not decode: the copy is dropped.
+  // A good reply first, then a mixed one whose second image does not decode from Base64: the copy is dropped.
   await replyFrom(JSON.stringify([{ src: png, width: 100, height: 100 }]))
+  await handled(2, 'copied')
   await expect(page.locator('iframe.ppr-replaced')).toHaveCount(1)
   await replyFrom(JSON.stringify([{ src: png, width: 100, height: 100 }, { src: 'data:image/png;base64,A', width: 1, height: 1 }]))
+  await handled(3, 'rejected')
+  await expect(page.locator('iframe.ppr-replaced')).toHaveCount(0)
+  await expect(page.locator('.ppr-print-copy')).toHaveCount(0)
+
+  // Valid Base64 whose bytes are not an image ("hello") fails to decode as an image: same fallback.
+  await replyFrom(JSON.stringify([{ src: png, width: 100, height: 100 }]))
+  await handled(4, 'copied')
+  await replyFrom(JSON.stringify([{ src: 'data:image/png;base64,aGVsbG8=', width: 1, height: 1 }]))
+  await handled(5, 'rejected')
   await expect(page.locator('iframe.ppr-replaced')).toHaveCount(0)
   await expect(page.locator('.ppr-print-copy')).toHaveCount(0)
 })
@@ -251,13 +267,28 @@ test('inside the template an answering question stays compact and opens a full-w
   await expect(page.getByRole('heading', { name: 'Image 1 of 2' })).toBeVisible()
   // Full size: the 600x1200 image is not scaled down; the view scrolls instead.
   const image = page.locator('dialog.ppr-lightbox img')
-  expect(await image.evaluate((img) => Math.round(img.getBoundingClientRect().height))).toBe(1200)
+  // The new blob image loads asynchronously; wait for it to decode before measuring.
+  await expect.poll(() => image.evaluate(async (img: HTMLImageElement) => {
+    await img.decode().catch(() => undefined)
+    return Math.round(img.getBoundingClientRect().height)
+  })).toBe(1200)
   expect(await image.getAttribute('src')).toMatch(/^blob:/)
   await page.keyboard.press('ArrowRight')
   await expect(page.getByRole('heading', { name: 'Image 2 of 2' })).toBeVisible()
 
+  // A second open request while the lightbox is open replaces it without blanking it.
+  await frame.locator('body').evaluate((_body, src) => {
+    parent.postMessage({ type: 'abshot-lightbox-open', v: 1, index: 0, images: [{ src, width: 200, height: 100 }] }, '*')
+  }, small)
+  await expect(page.getByRole('heading', { name: 'Image 1 of 1' })).toBeVisible()
+  await expect.poll(() => image.evaluate(async (img: HTMLImageElement) => {
+    await img.decode().catch(() => undefined)
+    return img.getAttribute('src') !== null && img.naturalWidth === 200
+  })).toBe(true)
+  await expect(page.locator('dialog.ppr-lightbox')).toHaveAttribute('open', '')
+
   await page.keyboard.press('Escape')
-  await expect(dialog).toBeHidden()
+  await expect(page.locator('dialog.ppr-lightbox')).toBeHidden()
   // Focus returns to the thumbnail that is showing.
-  await expect(frame.getByRole('button', { name: 'View image 2 of 2 full size' })).toBeFocused()
+  await expect(frame.getByRole('button', { name: 'View image 1 of 2 full size' })).toBeFocused()
 })

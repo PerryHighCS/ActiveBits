@@ -149,39 +149,73 @@
       }
       if (reply.type !== REPLY || reply.v !== 1 || !Array.isArray(reply.images)) return;
 
-      // Every image must convert; otherwise the question keeps printing its own frame rather than a
-      // copy that would silently leave images out (or claim none were submitted).
+      // Every image must convert and decode; otherwise the question keeps printing its own frame
+      // rather than a copy that would silently leave images out (or claim none were submitted).
+      // Decoding is asynchronous, so only the newest reply for a frame may commit its copy.
+      var seq = (Number(frame.dataset.pprHandoffSeq) || 0) + 1;
+      frame.dataset.pprHandoffSeq = String(seq);
       var urls = imageUrls(reply.images);
       if (urls === null) {
-        removeCopy(frame);
+        rejectHandoff(frame);
         return;
       }
-      var copy = document.createElement('div');
-      copy.className = 'ppr-print-copy';
-      urls.forEach(function (url, index) {
+      var imgs = urls.map(function (url, index) {
         var img = document.createElement('img');
         img.src = url;
         img.alt = 'Image ' + (index + 1) + ' of ' + urls.length;
-        copy.appendChild(img);
+        return img;
       });
-      var images = urls;
-      if (images.length === 0) {
-        var none = document.createElement('p');
-        none.textContent = 'No images were submitted.';
-        copy.appendChild(none);
-      }
-      if (typeof reply.grade === 'string' && reply.grade !== '') {
-        var grade = document.createElement('p');
-        grade.textContent = reply.grade.slice(0, 200);
-        copy.appendChild(grade);
-      }
-
-      // A newer handoff (for example after a grade change) replaces the previous copy.
-      removeCopy(frame);
-      frame.insertAdjacentElement('afterend', copy);
-      frame.classList.add('ppr-replaced');
-      allowBreaksAround(frame);
+      Promise.all(imgs.map(decodeImage)).then(function () {
+        if (frame.dataset.pprHandoffSeq !== String(seq)) return revokeAll(urls);
+        var copy = document.createElement('div');
+        copy.className = 'ppr-print-copy';
+        imgs.forEach(function (img) { copy.appendChild(img); });
+        if (imgs.length === 0) {
+          var none = document.createElement('p');
+          none.textContent = 'No images were submitted.';
+          copy.appendChild(none);
+        }
+        if (typeof reply.grade === 'string' && reply.grade !== '') {
+          var grade = document.createElement('p');
+          grade.textContent = reply.grade.slice(0, 200);
+          copy.appendChild(grade);
+        }
+        // A newer handoff (for example after a grade change) replaces the previous copy.
+        removeCopy(frame);
+        frame.insertAdjacentElement('afterend', copy);
+        frame.classList.add('ppr-replaced');
+        allowBreaksAround(frame);
+        markHandoff(frame, 'copied');
+      }, function () {
+        revokeAll(urls);
+        if (frame.dataset.pprHandoffSeq === String(seq)) rejectHandoff(frame);
+      });
     });
+
+    function revokeAll(urls) {
+      urls.forEach(function (url) { URL.revokeObjectURL(url); });
+    }
+
+    // Resolves once the image has decoded (bytes that are not really an image reject).
+    function decodeImage(img) {
+      if (typeof img.decode === 'function') return img.decode();
+      return new Promise(function (resolve, reject) {
+        if (img.complete && img.naturalWidth > 0) { resolve(); return; }
+        img.addEventListener('load', function () { resolve(); }, { once: true });
+        img.addEventListener('error', function () { reject(new Error('image failed to load')); }, { once: true });
+      });
+    }
+
+    function rejectHandoff(frame) {
+      removeCopy(frame);
+      markHandoff(frame, 'rejected');
+    }
+
+    // Records the outcome of each handled reply on the frame (diagnostics and tests).
+    function markHandoff(frame, outcome) {
+      frame.dataset.pprHandoff = outcome;
+      frame.dataset.pprHandoffCount = String((Number(frame.dataset.pprHandoffCount) || 0) + 1);
+    }
 
     // All of the images as blob: URLs, or null when any of them cannot be shown (none are kept then).
     function imageUrls(list) {
@@ -190,7 +224,7 @@
       for (var i = 0; i < list.length; i += 1) {
         var url = list[i] && typeof list[i].src === 'string' ? imageUrl(list[i].src) : null;
         if (!url) {
-          urls.forEach(function (made) { URL.revokeObjectURL(made); });
+          revokeAll(urls);
           return null;
         }
         urls.push(url);
@@ -252,6 +286,8 @@
         if (event.key === 'ArrowRight') { event.preventDefault(); step(1); }
       });
       dialog.addEventListener('close', function () {
+        // A close event from an earlier open must not clear the state of a newer open.
+        if (dialog.open) return;
         var frame = boxState.frame;
         boxState.urls.forEach(function (url) { URL.revokeObjectURL(url); });
         boxState = { frame: null, urls: [], index: 0 };
@@ -289,6 +325,7 @@
       if (urls === null || urls.length === 0) return;
       if (!box) box = buildLightbox();
       if (box.dialog.open) box.dialog.close();
+      revokeAll(boxState.urls);
       boxState = { frame: frame, urls: urls, index: 0 };
       show(typeof index === 'number' && isFinite(index) ? Math.max(0, Math.min(urls.length - 1, Math.trunc(index))) : 0);
       box.dialog.showModal();
