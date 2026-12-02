@@ -26,7 +26,9 @@ html, body { margin: 0; padding: 0; }
 /* Remove: red circle × over the thumbnail's top-right corner. */
 .abshot-thumbnails .abshot-figure { position: relative; }
 .abshot-remove { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; padding: 0; border: 2px solid #fff; border-radius: 50%; background: #c62828; color: #fff; font: 700 16px/1 system-ui, sans-serif; display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); }
-.abshot-remove:hover { background: #a61b1b; }
+.abshot-remove:hover, .abshot-lightbox .abshot-lightbox-close:hover { background: #a61b1b; }
+/* Lightbox close: the same red circle, in the dialog's top-right corner. */
+.abshot-lightbox .abshot-lightbox-close { position: absolute; top: 6px; right: 6px; width: 28px; height: 28px; padding: 0; border: 2px solid #fff; border-radius: 50%; background: #c62828; color: #fff; font: 700 18px/1 system-ui, sans-serif; display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); }
 /* Focus outlines are inset: the question has no padding, so outside outlines would be clipped at the frame edge. */
 .abshot-grade button:focus-visible, .abshot-grade input:focus-visible { outline: 3px solid #f0b429; outline-offset: -3px; }
 .abshot-remove:focus-visible { outline: 3px solid #f0b429; outline-offset: 1px; }
@@ -49,7 +51,7 @@ html, body { margin: 0; padding: 0; }
 /* Anchored at the clicked thumbnail (top set by script): the frame grows to fit, never scrolls. */
 .abshot-lightbox { position: absolute; top: 0; left: 0; right: 0; margin: 0 auto; width: calc(100% - 16px); max-width: none; max-height: none; padding: 8px; border: 1px solid #9aa5b1; border-radius: 8px; background: #fff; color: #1f2933; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25); }
 .abshot-lightbox::backdrop { background: rgba(15, 23, 42, 0.55); }
-.abshot-lightbox-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
+.abshot-lightbox-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; padding-right: 36px; }
 .abshot-lightbox-title { margin: 0 auto 0 0; font-size: 14px; }
 .abshot-lightbox-bar button { font: inherit; font-size: 13px; padding: 3px 12px; border: 1px solid #9aa5b1; border-radius: 4px; background: #fff; cursor: pointer; }
 .abshot-lightbox-bar button:focus-visible { outline: 3px solid #f0b429; outline-offset: 2px; }

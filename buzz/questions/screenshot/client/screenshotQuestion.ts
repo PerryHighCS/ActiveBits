@@ -235,11 +235,11 @@ interface ScreenshotQuestionHooks {
           figure.append(img)
         }
         if (editable) {
-          // Red circle × in the thumbnail's top-right corner.
+          // Red circle with a trash can in the thumbnail's top-right corner.
           const remove = document.createElement('button')
           remove.type = 'button'
           remove.className = 'abshot-remove'
-          remove.textContent = '×'
+          remove.append(trashIcon())
           remove.setAttribute('aria-label', `Remove image ${index + 1}`)
           remove.title = `Remove image ${index + 1}`
           remove.addEventListener('click', () => removeImage(index))
@@ -320,6 +320,22 @@ interface ScreenshotQuestionHooks {
   function stepLightbox(delta: number): void {
     if (images.length === 0) return
     showLightboxImage((lightboxIndex + delta + images.length) % images.length)
+  }
+
+  /** Inline trash-can icon (lid, handle, body with two slots), decorative: the button is labelled. */
+  function trashIcon(): SVGSVGElement {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    svg.setAttribute('viewBox', '0 0 24 24')
+    svg.setAttribute('width', '14')
+    svg.setAttribute('height', '14')
+    svg.setAttribute('aria-hidden', 'true')
+    svg.setAttribute('focusable', 'false')
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+    path.setAttribute('fill', 'currentColor')
+    path.setAttribute('fill-rule', 'evenodd')
+    path.setAttribute('d', 'M9 2h6l1 2h4v2.5H4V4h4l1-2zM5.5 8h13l-1.2 14H6.7L5.5 8zm4 2.5v9h1.8v-9H9.5zm3.2 0v9h1.8v-9h-1.8z')
+    svg.append(path)
+    return svg
   }
 
   function removeImage(index: number): void {

@@ -180,9 +180,9 @@ test('answering view shows thumbnails that open an anchored lightbox', async ({ 
   const thumbBox = await thumbnail.evaluate((el) => el.getBoundingClientRect().toJSON() as DOMRect)
   expect(thumbBox.height).toBeLessThan(200)
 
-  // Remove control: a red circle × inside the thumbnail's top-right corner.
+  // Remove control: a red circle with a trash-can icon inside the thumbnail's top-right corner.
   const remove = frame.getByRole('button', { name: 'Remove image 2' })
-  await expect(remove).toHaveText('×')
+  await expect(remove.locator('svg[aria-hidden="true"] path')).toHaveCount(1)
   await expect(remove).toHaveCSS('border-radius', '50%')
   await expect(remove).toHaveCSS('background-color', 'rgb(198, 40, 40)')
   const removeBox = await remove.evaluate((el) => el.getBoundingClientRect().toJSON() as DOMRect)
@@ -210,11 +210,22 @@ test('answering view shows thumbnails that open an anchored lightbox', async ({ 
   expect(Math.abs(dialogTop - (thumbBox.top - 8))).toBeLessThan(4)
   const shownWidth = await dialog.getByRole('img', { name: 'Image 2 of 2' }).evaluate((img) => img.getBoundingClientRect().width)
   expect(shownWidth).toBeGreaterThan(thumbBox.width * 3)
-  await expect(dialog.getByRole('button', { name: 'Close' })).toBeFocused()
+  const close = dialog.getByRole('button', { name: 'Close' })
+  await expect(close).toBeFocused()
+  // Close: a red circle × in the dialog's top-right corner.
+  await expect(close).toHaveText('×')
+  await expect(close).toHaveCSS('border-radius', '50%')
+  await expect(close).toHaveCSS('background-color', 'rgb(198, 40, 40)')
+  const [closeBox, dialogBox] = await Promise.all([close.boundingBox(), dialog.boundingBox()])
+  expect(closeBox && dialogBox && dialogBox.x + dialogBox.width - (closeBox.x + closeBox.width)).toBeLessThan(12)
+  expect(closeBox && dialogBox && closeBox.y - dialogBox.y).toBeLessThan(12)
 
   await page.keyboard.press('ArrowRight')
   await expect(frame.getByRole('dialog', { name: 'Image 1 of 2' })).toBeVisible()
   await page.keyboard.press('Escape')
+  await expect(frame.getByRole('dialog')).toBeHidden()
+  await frame.getByRole('button', { name: 'View image 1 of 2 full size' }).click()
+  await frame.getByRole('dialog').getByRole('button', { name: 'Close' }).click()
   await expect(frame.getByRole('dialog')).toBeHidden()
   await expect(frame.getByRole('button', { name: 'View image 1 of 2 full size' })).toBeFocused()
   expect(await capturedAnswers(page)).toEqual([])
