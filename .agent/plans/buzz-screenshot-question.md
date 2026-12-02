@@ -72,6 +72,9 @@ reviews and grades the answers; ActiveBits stores nothing. Protocol:
 - [x] PPR template: instructions in the template (hidden in print), four titled questions, print handoff so screenshots print at full size and never cut
 - [x] Template **Print submission** button for read-only views (instructor views have no Buzz print button; printing a selection drops the frames): waits for every question's handoff (3 s cap), then prints the page
 - [ ] Live Buzz: the Print submission button appears for instructors viewing a submission with the template and prints full-size screenshots
+- [x] Template hides Buzz's print points boxes (`.question-score`)
+- [x] TEMPORARY student-name probe in the PPR template (console only, `[ppr-name-probe]`): CQ.getInfo() and the server request carry no name, but the Buzz page shows it
+- [ ] Live Buzz: run the name probe in an instructor view, pick a name source, print the name in the template, remove the probe
 - [ ] Live Buzz: PPR template print handoff (frames replaced in print, screenshots whole across page breaks)
 - [x] Template-hosted lightbox and compact answering view (`abshot-host`, `abshot-lightbox-open`); standalone questions take the fixed 500px after a 1.5s wait
 - [ ] Live Buzz: template lightbox opens over the page, focus returns to the thumbnail, answering frames stay compact

@@ -53,7 +53,7 @@ async function mountTemplate(page: Page, questions: SlotQuestion[]): Promise<voi
   let template = await response.text()
   let slot = 0
   // Like Buzz: each question is a titled block that print keeps on one page.
-  template = template.replace(/<a:question \/>/g, () => `<div class="buzz-question" style="break-inside:avoid"><div class="buzz-title">Q${slot + 1}</div><iframe class="q" data-slot="${slot++}" sandbox="allow-scripts" style="width:700px;height:900px;border:0"></iframe></div>`)
+  template = template.replace(/<a:question \/>/g, () => `<div class="buzz-question" style="break-inside:avoid"><div class="buzz-title">Q${slot + 1}</div><div class="question-score">Points: <input aria-label="Points" size="3"> / 4</div><iframe class="q" data-slot="${slot++}" sandbox="allow-scripts" style="width:700px;height:900px;border:0"></iframe></div>`)
   expect(slot).toBe(questions.length)
   await page.setContent(`<!doctype html><html><body>${template}</body></html>`)
   // Record the questions' ready announcements (registered before any frame loads).
@@ -104,8 +104,13 @@ test('in print the template hides prompts and frames and prints each screenshot 
   await expect(page.locator('.ppr-prompt').first()).toHaveCSS('padding-left', '16px')
   await expect(page.locator('.ppr-item').first()).toHaveCSS('padding-left', '16px')
 
+  await expect(page.locator('.question-score').first()).toBeVisible()
+
   await page.emulateMedia({ media: 'print' })
   await expect(page.locator('.ppr-prompt').first()).toBeHidden()
+  // Buzz's points boxes stay off the printout.
+  await expect(page.locator('.question-score')).toHaveCount(4)
+  for (const score of await page.locator('.question-score').all()) await expect(score).toBeHidden()
   await expect(page.locator('.ppr-item').first()).toHaveCSS('padding-left', '0px')
   await expect(page.locator('iframe.q').nth(0)).toBeHidden()
   await expect(page.locator('iframe.q').nth(2)).toBeVisible()
@@ -326,4 +331,33 @@ test('inside the template an answering question stays compact and opens a full-w
   await expect(page.locator('dialog.ppr-lightbox')).toBeHidden()
   // Focus returns to the thumbnail that is showing.
   await expect(frame.getByRole('button', { name: 'View image 1 of 2 full size' })).toBeFocused()
+})
+
+test('the temporary name probe logs name-like page elements, storage and API fields to the console only', async ({ page }) => {
+  await page.goto('/buzz')
+  await page.evaluate(() => {
+    localStorage.setItem('probe-profile', JSON.stringify({ user: { firstName: 'Ada', lastName: 'Lovelace', email: 'ada@example.test' } }))
+    localStorage.setItem('probe-token', JSON.stringify({ name: 'never-logged' }))
+  })
+  await page.route('**/probe-api/getuser', (route) => route.fulfill({
+    contentType: 'application/json',
+    body: JSON.stringify({ response: { user: { firstname: 'Grace', lastname: 'Hopper', token: 'never-logged' } } }),
+  }))
+  const lines: string[] = []
+  page.on('console', (message) => { if (message.text().startsWith('[ppr-name-probe]')) lines.push(message.text()) })
+  // The probe may not import anything; it only logs with console.log.
+  const sent: string[] = []
+  page.on('request', (request) => { if (!request.url().includes('/probe-api/')) sent.push(request.url()) })
+  const response = await page.request.get('/buzz/templates/ppr-assessment-template.html')
+  const template = (await response.text()).replace(/<a:question \/>/g, '<div class="buzz-question"></div>')
+  await page.setContent(`<!doctype html><html><body><header><span class="student-name">Katherine Johnson</span></header>${template}</body></html>`)
+  await page.evaluate(() => fetch('/probe-api/getuser').then((r) => r.text()))
+
+  await expect.poll(() => lines.join('\n')).toContain('Hopper')
+  const output = lines.join('\n')
+  expect(output).toContain('Katherine Johnson')
+  expect(output).toContain('Lovelace')
+  expect(output).not.toContain('never-logged')
+  expect(output).not.toContain('ada@example.test')
+  expect(sent).toEqual([])
 })
