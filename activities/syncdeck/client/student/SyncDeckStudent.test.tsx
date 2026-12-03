@@ -45,10 +45,13 @@ import { releaseResonanceAutoActivationClaim } from './SyncDeckStudent.js'
 import { buildStudentLocalNavigationPayloads } from './SyncDeckStudent.js'
 import {
   buildStudentLocalBoundaryRefreshPayload,
+  INITIAL_STUDENT_BOUNDARY_STATE,
   isInstructorBoundaryMutationCommand,
   resolveHostLocalBoundaryRefresh,
-  resolveInboundEffectiveMaxPosition,
+  resolveInboundInstructorGrant,
   resolveQueuedHostLocalBoundaryH,
+  resolveStudentEffectiveMaxPosition,
+  type StudentBoundaryState,
 } from './SyncDeckStudent.js'
 import { shouldPreferInstructorOverlaySelection } from './SyncDeckStudent.js'
 import { buildStudentEmbeddedSyncContextMessage } from './SyncDeckStudent.js'
@@ -2542,7 +2545,7 @@ void test('resolveQueuedHostLocalBoundaryH decision table', () => {
   }
 })
 
-void test('resolveInboundEffectiveMaxPosition decision table', () => {
+void test('resolveInboundInstructorGrant decision table', () => {
   const at = (h: number, v = 0, f = 0) => ({ h, v, f })
   const end = (h: number, v = 0) => ({ h, v, f: -1 })
   const envelope = (action: string, payload: unknown) => ({
@@ -2554,44 +2557,55 @@ void test('resolveInboundEffectiveMaxPosition decision table', () => {
     payload,
   })
   const command = (name: string, payload: Record<string, unknown> = {}) => envelope('command', { name, payload })
-  const instructor = at(5)
-  const releasedAhead = end(10)
+  const grant20 = end(20)
 
   const cases: Array<{
     name: string
     rawPayload: unknown
-    previousMaxPosition: { h: number; v: number; f: number } | null
+    instructorIndices: { h: number; v: number; f: number } | null
+    previousGrant: { h: number; v: number; f: number } | null
     expected: { h: number; v: number; f: number } | null
   }> = [
-    { name: 'chalkboard stroke keeps a release ahead of the instructor', rawPayload: envelope('chalkboardStroke', { stroke: { x: 1 } }), previousMaxPosition: releasedAhead, expected: releasedAhead },
-    { name: 'pause keeps previous max', rawPayload: envelope('paused', {}), previousMaxPosition: releasedAhead, expected: releasedAhead },
-    { name: 'unrelated command keeps previous max', rawPayload: command('toggleOverview'), previousMaxPosition: releasedAhead, expected: releasedAhead },
-    { name: 'non reveal-sync payload keeps previous max', rawPayload: { type: 'other' }, previousMaxPosition: releasedAhead, expected: releasedAhead },
-    { name: 'null payload keeps previous max', rawPayload: null, previousMaxPosition: null, expected: null },
-    { name: 'state with explicit boundary ahead uses the boundary', rawPayload: envelope('state', { indices: instructor, studentBoundary: at(10) }), previousMaxPosition: null, expected: releasedAhead },
-    { name: 'state without boundary follows the instructor', rawPayload: envelope('state', { indices: instructor }), previousMaxPosition: releasedAhead, expected: instructor },
-    { name: 'state past an old boundary uses the instructor', rawPayload: envelope('state', { indices: at(12), studentBoundary: at(10) }), previousMaxPosition: releasedAhead, expected: at(12) },
-    { name: 'boundary cleared follows the instructor', rawPayload: envelope('studentBoundaryChanged', { studentBoundary: null, indices: instructor }), previousMaxPosition: releasedAhead, expected: instructor },
-    { name: 'direct grant command ahead of instructor', rawPayload: command('allowStudentForwardTo', { indices: at(20) }), previousMaxPosition: instructor, expected: end(20) },
-    { name: 'direct setStudentBoundary command ahead of instructor', rawPayload: command('setStudentBoundary', { indices: at(20) }), previousMaxPosition: instructor, expected: end(20) },
-    { name: 'direct grant without indices keeps previous', rawPayload: command('setStudentBoundary'), previousMaxPosition: releasedAhead, expected: releasedAhead },
-    { name: 'clearBoundary command follows the instructor', rawPayload: command('clearBoundary'), previousMaxPosition: releasedAhead, expected: instructor },
-    { name: 'syncToInstructor command follows the instructor', rawPayload: command('syncToInstructor', { state: { indexh: 5, indexv: 0, indexf: 0 } }), previousMaxPosition: releasedAhead, expected: instructor },
-    { name: 'setState command follows the instructor', rawPayload: command('setState', { state: { indexh: 5, indexv: 0, indexf: 0 } }), previousMaxPosition: releasedAhead, expected: instructor },
-    { name: 'legacy slidechanged follows the instructor', rawPayload: { type: 'slidechanged', payload: { h: 5, v: 0, f: 0 } }, previousMaxPosition: releasedAhead, expected: instructor },
+    { name: 'boundary-free setState relay keeps the grant', rawPayload: command('setState', { state: { indexh: 13, indexv: 0, indexf: 0 } }), instructorIndices: at(13), previousGrant: grant20, expected: grant20 },
+    { name: 'chalkboard stroke keeps the grant', rawPayload: envelope('chalkboardStroke', { stroke: {} }), instructorIndices: at(12), previousGrant: grant20, expected: grant20 },
+    { name: 'pause keeps the grant', rawPayload: envelope('paused', {}), instructorIndices: at(12), previousGrant: grant20, expected: grant20 },
+    { name: 'unrelated command keeps the grant', rawPayload: command('toggleOverview'), instructorIndices: at(12), previousGrant: grant20, expected: grant20 },
+    { name: 'legacy slidechanged keeps the grant', rawPayload: { type: 'slidechanged', payload: { h: 13, v: 0, f: 0 } }, instructorIndices: at(13), previousGrant: grant20, expected: grant20 },
+    { name: 'non-object payload keeps no grant', rawPayload: null, instructorIndices: at(12), previousGrant: null, expected: null },
+    { name: 'state without studentBoundary field keeps the grant', rawPayload: envelope('state', { indices: at(13) }), instructorIndices: at(13), previousGrant: grant20, expected: grant20 },
+    { name: 'state stating a boundary sets the grant', rawPayload: envelope('state', { indices: at(12), studentBoundary: at(20, 0, 3) }), instructorIndices: at(12), previousGrant: null, expected: grant20 },
+    { name: 'state stating null clears the grant', rawPayload: envelope('state', { indices: at(12), studentBoundary: null }), instructorIndices: at(12), previousGrant: grant20, expected: null },
+    { name: 'ready stating a boundary sets the grant', rawPayload: envelope('ready', { indices: at(12), studentBoundary: at(20) }), instructorIndices: at(12), previousGrant: null, expected: grant20 },
+    { name: 'studentBoundaryChanged null clears the grant', rawPayload: envelope('studentBoundaryChanged', { studentBoundary: null, indices: at(12) }), instructorIndices: at(12), previousGrant: grant20, expected: null },
+    { name: 'direct allowStudentForwardTo sets the grant', rawPayload: command('allowStudentForwardTo', { indices: at(20) }), instructorIndices: at(12), previousGrant: null, expected: grant20 },
+    { name: 'direct setStudentBoundary sets the grant', rawPayload: command('setStudentBoundary', { indices: at(20) }), instructorIndices: at(12), previousGrant: null, expected: grant20 },
+    { name: 'direct grant without indices keeps the grant', rawPayload: command('setStudentBoundary'), instructorIndices: at(12), previousGrant: grant20, expected: grant20 },
+    { name: 'clearBoundary clears the grant', rawPayload: command('clearBoundary'), instructorIndices: at(12), previousGrant: grant20, expected: null },
+    { name: 'syncToInstructor clears the grant', rawPayload: command('syncToInstructor', { state: { indexh: 12 } }), instructorIndices: at(12), previousGrant: grant20, expected: null },
+    { name: 'instructor moving past the grant drops it', rawPayload: command('setState', { state: { indexh: 21, indexv: 0, indexf: 0 } }), instructorIndices: at(21), previousGrant: grant20, expected: null },
+    { name: 'instructor on the grant slide keeps it', rawPayload: command('setState', { state: { indexh: 20, indexv: 0, indexf: 2 } }), instructorIndices: at(20, 0, 2), previousGrant: grant20, expected: grant20 },
+    { name: 'instructor inside the released stack keeps it', rawPayload: command('setState', { state: { indexh: 20, indexv: 2, indexf: 0 } }), instructorIndices: at(20, 2), previousGrant: grant20, expected: grant20 },
   ]
 
   for (const testCase of cases) {
     assert.deepEqual(
-      resolveInboundEffectiveMaxPosition({
+      resolveInboundInstructorGrant({
         rawPayload: testCase.rawPayload,
-        instructorIndices: instructor,
-        previousMaxPosition: testCase.previousMaxPosition,
+        instructorIndices: testCase.instructorIndices,
+        previousGrant: testCase.previousGrant,
       }),
       testCase.expected,
       testCase.name,
     )
   }
+})
+
+void test('resolveStudentEffectiveMaxPosition derives the max from instructor position and grant', () => {
+  const at = (h: number, v = 0, f = 0) => ({ h, v, f })
+  assert.deepEqual(resolveStudentEffectiveMaxPosition(at(12), null), at(12), 'no grant: follow the instructor')
+  assert.deepEqual(resolveStudentEffectiveMaxPosition(at(12), { h: 20, v: 0, f: -1 }), { h: 20, v: 0, f: -1 }, 'grant ahead: the grant')
+  assert.deepEqual(resolveStudentEffectiveMaxPosition(null, { h: 20, v: 0, f: -1 }), { h: 20, v: 0, f: -1 }, 'unknown instructor: the grant')
+  assert.equal(resolveStudentEffectiveMaxPosition(null, null), null, 'nothing known')
 })
 
 void test('isInstructorBoundaryMutationCommand identifies direct boundary commands', () => {
@@ -2605,21 +2619,120 @@ void test('isInstructorBoundaryMutationCommand identifies direct boundary comman
   assert.equal(isInstructorBoundaryMutationCommand(null), false)
 })
 
-void test('instructor grant then boundary-free setState does not shrink tracked host boundary below the grant', () => {
-  // Host tracks a boundary at h=12; the instructor grants h=20 directly.
-  const grant = { type: 'reveal-sync', version: '2.0.0', action: 'command', payload: { name: 'allowStudentForwardTo', payload: { indices: { h: 20, v: 0, f: -1 } } } }
-  const afterGrant = resolveHostLocalBoundaryRefresh({
-    hostLocalBoundaryH: 12,
-    instructorBoundaryCommandForwarded: isInstructorBoundaryMutationCommand(grant),
-    maxPosition: resolveInboundEffectiveMaxPosition({ rawPayload: grant, instructorIndices: { h: 12, v: 0, f: 0 }, previousMaxPosition: { h: 12, v: 0, f: 0 } }),
-  })
-  assert.deepEqual(afterGrant, { nextHostLocalBoundaryH: null, refreshBoundary: null })
+/**
+ * Replays the student host's per-message boundary steps (grant update, derived
+ * max, host refresh, local overlay navigation) over a message sequence.
+ */
+function replayStudentBoundarySequence(steps: Array<
+  | { kind: 'instructor'; payload: unknown; instructorIndices: { h: number; v: number; f: number } }
+  | { kind: 'localNavigation' }
+>): { state: StudentBoundaryState; sentBoundaryH: number[] } {
+  let state: StudentBoundaryState = INITIAL_STUDENT_BOUNDARY_STATE
+  let instructorIndices: { h: number; v: number; f: number } | null = null
+  const sentBoundaryH: number[] = []
+  for (const step of steps) {
+    if (step.kind === 'localNavigation') {
+      const maxPosition = resolveStudentEffectiveMaxPosition(instructorIndices, state.instructorGrant)
+      if (maxPosition) {
+        sentBoundaryH.push(maxPosition.h)
+        state = { ...state, hostBoundaryH: maxPosition.h }
+      }
+      continue
+    }
+    instructorIndices = step.instructorIndices
+    state = {
+      ...state,
+      instructorGrant: resolveInboundInstructorGrant({
+        rawPayload: step.payload,
+        instructorIndices,
+        previousGrant: state.instructorGrant,
+      }),
+    }
+    const refresh = resolveHostLocalBoundaryRefresh({
+      hostLocalBoundaryH: state.hostBoundaryH,
+      instructorBoundaryCommandForwarded: toRevealBoundaryCommandMessage(step.payload, instructorIndices) != null
+        || isInstructorBoundaryMutationCommand(step.payload),
+      maxPosition: resolveStudentEffectiveMaxPosition(instructorIndices, state.instructorGrant),
+    })
+    if (refresh.refreshBoundary) {
+      sentBoundaryH.push(refresh.refreshBoundary.h)
+    }
+    state = { ...state, hostBoundaryH: refresh.nextHostLocalBoundaryH }
+  }
+  return { state, sentBoundaryH }
+}
 
-  // A later boundary-free instructor setState must not re-issue a host boundary.
-  const afterSetState = resolveHostLocalBoundaryRefresh({
-    hostLocalBoundaryH: afterGrant.nextHostLocalBoundaryH,
-    instructorBoundaryCommandForwarded: false,
-    maxPosition: { h: 12, v: 0, f: 0 },
-  })
-  assert.deepEqual(afterSetState, { nextHostLocalBoundaryH: null, refreshBoundary: null })
+const instructorStateMessage = (h: number, studentBoundaryH: number | null) => ({
+  type: 'reveal-sync',
+  version: '2.0.0',
+  action: 'state',
+  role: 'instructor',
+  source: 'reveal-iframe-sync',
+  payload: {
+    indices: { h, v: 0, f: 0 },
+    studentBoundary: studentBoundaryH == null ? null : { h: studentBoundaryH, v: 0, f: -1 },
+  },
+})
+const instructorSetStateRelay = (h: number) => ({
+  type: 'reveal-sync',
+  version: '2.0.0',
+  action: 'command',
+  role: 'instructor',
+  source: 'activebits-syncdeck-host',
+  payload: { name: 'setState', payload: { state: { indexh: h, indexv: 0, indexf: 0 } } },
+})
+const instructorDirectGrant = (h: number) => ({
+  type: 'reveal-sync',
+  version: '2.0.0',
+  action: 'command',
+  role: 'instructor',
+  source: 'activebits-syncdeck-host',
+  payload: { name: 'allowStudentForwardTo', payload: { indices: { h, v: 0, f: -1 } } },
+})
+
+void test('boundary sequence: grant, local Back, then boundary-free instructor setState keeps the grant', () => {
+  // Copilot review on #406: grant through h=20 with the instructor at h=12, the
+  // student presses Back, then the instructor advances to h=13 via a relayed setState.
+  const { state, sentBoundaryH } = replayStudentBoundarySequence([
+    { kind: 'instructor', payload: instructorStateMessage(12, 20), instructorIndices: { h: 12, v: 0, f: 0 } },
+    { kind: 'localNavigation' },
+    { kind: 'instructor', payload: instructorSetStateRelay(13), instructorIndices: { h: 13, v: 0, f: 0 } },
+  ])
+  assert.deepEqual(sentBoundaryH, [20], 'only the local navigation re-sends the grant; no shrink to 13')
+  assert.deepEqual(state.instructorGrant, { h: 20, v: 0, f: -1 })
+})
+
+void test('boundary sequence: direct grant then boundary-free setState does not shrink the boundary', () => {
+  const { sentBoundaryH } = replayStudentBoundarySequence([
+    { kind: 'instructor', payload: instructorSetStateRelay(12), instructorIndices: { h: 12, v: 0, f: 0 } },
+    { kind: 'localNavigation' },
+    { kind: 'instructor', payload: instructorDirectGrant(20), instructorIndices: { h: 12, v: 0, f: 0 } },
+    { kind: 'instructor', payload: instructorSetStateRelay(12), instructorIndices: { h: 12, v: 0, f: 0 } },
+    { kind: 'localNavigation' },
+    { kind: 'instructor', payload: instructorSetStateRelay(13), instructorIndices: { h: 13, v: 0, f: 0 } },
+  ])
+  assert.deepEqual(sentBoundaryH, [12, 20])
+})
+
+void test('boundary sequence: follow mode keeps the host boundary in step with the instructor (13 -> 10 regression)', () => {
+  const { sentBoundaryH, state } = replayStudentBoundarySequence([
+    { kind: 'instructor', payload: instructorSetStateRelay(9), instructorIndices: { h: 9, v: 0, f: 0 } },
+    { kind: 'localNavigation' },
+    { kind: 'instructor', payload: instructorSetStateRelay(10), instructorIndices: { h: 10, v: 0, f: 0 } },
+    { kind: 'instructor', payload: instructorSetStateRelay(11), instructorIndices: { h: 11, v: 0, f: 0 } },
+    { kind: 'instructor', payload: instructorSetStateRelay(12), instructorIndices: { h: 12, v: 0, f: 0 } },
+  ])
+  assert.deepEqual(sentBoundaryH, [9, 10, 11, 12])
+  assert.equal(state.hostBoundaryH, 12)
+})
+
+void test('boundary sequence: instructor passing the grant returns to following the instructor', () => {
+  const { sentBoundaryH, state } = replayStudentBoundarySequence([
+    { kind: 'instructor', payload: instructorStateMessage(12, 14), instructorIndices: { h: 12, v: 0, f: 0 } },
+    { kind: 'localNavigation' },
+    { kind: 'instructor', payload: instructorSetStateRelay(13), instructorIndices: { h: 13, v: 0, f: 0 } },
+    { kind: 'instructor', payload: instructorSetStateRelay(15), instructorIndices: { h: 15, v: 0, f: 0 } },
+  ])
+  assert.deepEqual(sentBoundaryH, [14, 15])
+  assert.equal(state.instructorGrant, null)
 })

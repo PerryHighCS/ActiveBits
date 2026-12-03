@@ -866,36 +866,6 @@ export function extractIndicesFromRevealStateMessage(rawPayload: unknown): { h: 
     ?? extractIndicesFromRevealStateObject(payload)
 }
 
-function computeBoundaryDetails(
-  rawPayload: unknown,
-  fallbackInstructorIndices: { h: number; v: number; f: number } | null,
-): {
-  instructorIndices: { h: number; v: number; f: number } | null
-  setBoundary: { h: number; v: number; f: number } | null
-  effectiveBoundary: { h: number; v: number; f: number } | null
-} | null {
-  if (!isPlainObject(rawPayload)) {
-    return null
-  }
-
-  const message = rawPayload as RevealSyncEnvelope
-  if (message.type !== 'reveal-sync' || !isPlainObject(message.payload)) {
-    return null
-  }
-
-  const payload = message.payload as RevealStateIndicesPayload
-  const instructorIndices = normalizeIndices(payload.indices) ?? fallbackInstructorIndices
-  const rawSetBoundary = normalizeIndices(payload.studentBoundary)
-  const setBoundary = rawSetBoundary ? toSlideEndBoundary(rawSetBoundary) : null
-  const effectiveBoundary = resolveEffectiveBoundary(instructorIndices, setBoundary)
-
-  return {
-    instructorIndices,
-    setBoundary,
-    effectiveBoundary,
-  }
-}
-
 const INSTRUCTOR_BOUNDARY_GRANT_COMMAND_NAMES = new Set(['setStudentBoundary', 'allowStudentForwardTo'])
 const INSTRUCTOR_BOUNDARY_RESET_COMMAND_NAMES = new Set(['clearBoundary', 'syncToInstructor'])
 
@@ -910,58 +880,80 @@ export function isInstructorBoundaryMutationCommand(rawPayload: unknown): boolea
   return name != null && (INSTRUCTOR_BOUNDARY_GRANT_COMMAND_NAMES.has(name) || name === 'clearBoundary')
 }
 
+type BoundaryIndices = { h: number; v: number; f: number }
+
 /**
- * The student's effective forward max after an inbound instructor payload.
+ * Boundary state the student host owns for one presentation iframe.
  *
- * Only payloads that carry instructor position or boundary information may
- * change it. Anything else (chalkboard relays, pause state, unrelated commands)
- * keeps the previous max, so an unrelated message cannot shrink a release that
- * runs ahead of the instructor's current slide.
+ * Owner: SyncDeckStudent. The instructor's explicit release and the host's own
+ * issued boundary live in one record so neither is re-derived from whichever
+ * message arrived last. The student's effective forward max is always derived
+ * from the instructor position plus `instructorGrant`
+ * (`resolveStudentEffectiveMaxPosition`), never stored separately.
  */
-export function resolveInboundEffectiveMaxPosition(params: {
+export interface StudentBoundaryState {
+  /** Instructor-owned explicit release (end-of-slide form), or null when none is in effect. */
+  instructorGrant: BoundaryIndices | null
+  /** Horizontal index of the explicit boundary this host last sent to the deck itself, or null. */
+  hostBoundaryH: number | null
+}
+
+export const INITIAL_STUDENT_BOUNDARY_STATE: StudentBoundaryState = {
+  instructorGrant: null,
+  hostBoundaryH: null,
+}
+
+/**
+ * The instructor's explicit release after an inbound instructor payload.
+ *
+ * Only payloads that state the instructor's boundary may change it: `state`,
+ * `ready` and `studentBoundaryChanged` envelopes that include a `studentBoundary`
+ * field (null clears it), and direct grant or clear commands. Everything else,
+ * including boundary-free `setState` relays and chalkboard messages, keeps the
+ * previous grant. A grant the instructor has moved past no longer applies.
+ */
+export function resolveInboundInstructorGrant(params: {
   rawPayload: unknown
-  instructorIndices: { h: number; v: number; f: number } | null
-  previousMaxPosition: { h: number; v: number; f: number } | null
-}): { h: number; v: number; f: number } | null {
-  const { rawPayload, instructorIndices, previousMaxPosition } = params
-  if (!isPlainObject(rawPayload)) {
-    return previousMaxPosition
+  instructorIndices: BoundaryIndices | null
+  previousGrant: BoundaryIndices | null
+}): BoundaryIndices | null {
+  const { rawPayload, instructorIndices, previousGrant } = params
+  let grant = previousGrant
+
+  if (isRevealSyncMessage(rawPayload) && isPlainObject(rawPayload.payload)) {
+    const action = rawPayload.action
+    const payload = rawPayload.payload as Record<string, unknown>
+    if (action === 'state' || action === 'ready' || action === 'studentBoundaryChanged') {
+      if (Object.hasOwn(payload, 'studentBoundary')) {
+        const stated = normalizeIndices(payload.studentBoundary)
+        grant = stated ? toSlideEndBoundary(stated) : null
+      }
+    } else if (action === 'command') {
+      const name = typeof payload.name === 'string' ? payload.name : null
+      if (name != null && INSTRUCTOR_BOUNDARY_GRANT_COMMAND_NAMES.has(name)) {
+        const grantPayload = isPlainObject(payload.payload) ? payload.payload as { indices?: unknown } : null
+        const stated = normalizeIndices(grantPayload?.indices ?? grantPayload)
+        if (stated) {
+          grant = toSlideEndBoundary(stated)
+        }
+      } else if (name != null && INSTRUCTOR_BOUNDARY_RESET_COMMAND_NAMES.has(name)) {
+        grant = null
+      }
+    }
   }
 
-  if ((rawPayload as { type?: unknown }).type === 'slidechanged') {
-    return instructorIndices ?? previousMaxPosition
+  if (grant && instructorIndices && hasExceededReleasedBoundary(instructorIndices, grant)) {
+    return null
   }
+  return grant
+}
 
-  const message = rawPayload as RevealSyncEnvelope
-  if (message.type !== 'reveal-sync' || !isPlainObject(message.payload)) {
-    return previousMaxPosition
-  }
-
-  if (message.action === 'state' || message.action === 'ready' || message.action === 'studentBoundaryChanged') {
-    return computeBoundaryDetails(rawPayload, instructorIndices)?.effectiveBoundary ?? previousMaxPosition
-  }
-
-  if (message.action !== 'command') {
-    return previousMaxPosition
-  }
-
-  const command = message.payload as { name?: unknown; payload?: unknown }
-  const name = typeof command.name === 'string' ? command.name : null
-  if (name != null && INSTRUCTOR_BOUNDARY_GRANT_COMMAND_NAMES.has(name)) {
-    const grantPayload = isPlainObject(command.payload) ? command.payload as { indices?: unknown } : null
-    const grant = normalizeIndices(grantPayload?.indices ?? grantPayload)
-    return grant
-      ? resolveEffectiveBoundary(instructorIndices, toSlideEndBoundary(grant))
-      : previousMaxPosition
-  }
-
-  if (name != null && INSTRUCTOR_BOUNDARY_RESET_COMMAND_NAMES.has(name)) {
-    return instructorIndices ?? previousMaxPosition
-  }
-
-  return extractIndicesFromRevealStateMessage(rawPayload) != null
-    ? (instructorIndices ?? previousMaxPosition)
-    : previousMaxPosition
+/** The student's effective forward max: the instructor position, or a release ahead of it. */
+export function resolveStudentEffectiveMaxPosition(
+  instructorIndices: BoundaryIndices | null,
+  instructorGrant: BoundaryIndices | null,
+): BoundaryIndices | null {
+  return resolveEffectiveBoundary(instructorIndices, instructorGrant)
 }
 
 export function toRevealCommandMessage(rawPayload: unknown): Record<string, unknown> | RevealCommandMessage | null {
@@ -2155,11 +2147,8 @@ const SyncDeckStudent: FC = () => {
   const pendingPayloadQueueRef = useRef<unknown[]>([])
   const localStudentIndicesRef = useRef<{ h: number; v: number; f: number } | null>(null)
   const lastInstructorIndicesRef = useRef<{ h: number; v: number; f: number } | null>(null)
-  const lastEffectiveMaxPositionRef = useRef<{ h: number; v: number; f: number } | null>(null)
-  // Horizontal index of the explicit boundary this host last sent to the
-  // presentation iframe on its own (local overlay navigation). See
-  // resolveHostLocalBoundaryRefresh.
-  const hostLocalBoundaryHRef = useRef<number | null>(null)
+  // Instructor release plus the host's own issued boundary; see StudentBoundaryState.
+  const studentBoundaryStateRef = useRef<StudentBoundaryState>(INITIAL_STUDENT_BOUNDARY_STATE)
   const latestInstructorPayloadRef = useRef<unknown>(null)
   const activeDrawingToolModeRef = useRef<SyncDeckDrawingToolMode>('none')
   const pendingDrawingToolModeRef = useRef<SyncDeckDrawingToolMode | null>(null)
@@ -2617,17 +2606,24 @@ const SyncDeckStudent: FC = () => {
           setBacktrackOptOut(false)
         }
 
-        lastEffectiveMaxPositionRef.current = resolveInboundEffectiveMaxPosition({
-          rawPayload: parsed.payload,
-          instructorIndices: lastInstructorIndicesRef.current,
-          previousMaxPosition: lastEffectiveMaxPositionRef.current,
-        })
+        studentBoundaryStateRef.current = {
+          ...studentBoundaryStateRef.current,
+          instructorGrant: resolveInboundInstructorGrant({
+            rawPayload: parsed.payload,
+            instructorIndices: lastInstructorIndicesRef.current,
+            previousGrant: studentBoundaryStateRef.current.instructorGrant,
+          }),
+        }
+        const effectiveMaxPosition = resolveStudentEffectiveMaxPosition(
+          lastInstructorIndicesRef.current,
+          studentBoundaryStateRef.current.instructorGrant,
+        )
 
         if (
           shouldResetBacktrackOptOutByMaxPosition(
             studentBacktrackOptOutRef.current,
             localStudentIndicesRef.current,
-            lastEffectiveMaxPositionRef.current,
+            effectiveMaxPosition,
           )
         ) {
           setBacktrackOptOut(false)
@@ -2647,12 +2643,15 @@ const SyncDeckStudent: FC = () => {
         // Send before forwarding the instructor's setState so the iframe never
         // sees the student past a stale host-issued boundary.
         const hostLocalBoundaryRefresh = resolveHostLocalBoundaryRefresh({
-          hostLocalBoundaryH: hostLocalBoundaryHRef.current,
+          hostLocalBoundaryH: studentBoundaryStateRef.current.hostBoundaryH,
           instructorBoundaryCommandForwarded: boundaryCommand != null
             || isInstructorBoundaryMutationCommand(parsed.payload),
-          maxPosition: lastEffectiveMaxPositionRef.current ?? lastInstructorIndicesRef.current,
+          maxPosition: effectiveMaxPosition,
         })
-        hostLocalBoundaryHRef.current = hostLocalBoundaryRefresh.nextHostLocalBoundaryH
+        studentBoundaryStateRef.current = {
+          ...studentBoundaryStateRef.current,
+          hostBoundaryH: hostLocalBoundaryRefresh.nextHostLocalBoundaryH,
+        }
         if (hostLocalBoundaryRefresh.refreshBoundary) {
           sendPayloadToIframe(buildStudentLocalBoundaryRefreshPayload(hostLocalBoundaryRefresh.refreshBoundary))
           traceSync('refresh_host_local_boundary', {
@@ -2702,7 +2701,7 @@ const SyncDeckStudent: FC = () => {
             sendPayloadToIframe(revealCommand)
             if (isSyncToInstructorCommand(revealCommand)) {
               // syncToInstructor clears any explicit boundary in the iframe.
-              hostLocalBoundaryHRef.current = null
+              studentBoundaryStateRef.current = { ...studentBoundaryStateRef.current, hostBoundaryH: null }
             }
             traceSync('forward_reveal_command_to_iframe', {
               action: (revealCommand as { payload?: { name?: unknown } }).payload?.name as string | undefined,
@@ -2856,7 +2855,10 @@ const SyncDeckStudent: FC = () => {
           suppressFallbackToInstructorRef.current = false
         }
 
-        const maxPosition = lastEffectiveMaxPositionRef.current ?? instructorIndices
+        const maxPosition = resolveStudentEffectiveMaxPosition(
+          instructorIndices,
+          studentBoundaryStateRef.current.instructorGrant,
+        )
         const isInstructorDrivenLocalMove = isExpectedInstructorDrivenLocalMove(
           expectedInstructorLocalTargetRef.current,
           localIndices,
@@ -3131,7 +3133,10 @@ const SyncDeckStudent: FC = () => {
     // A freshly loaded deck has no explicit boundary of its own, but payloads
     // queued before its ready signal are still delivered, including any host
     // boundary. Track the boundary the deck will actually hold.
-    hostLocalBoundaryHRef.current = resolveQueuedHostLocalBoundaryH(pendingPayloadQueueRef.current)
+    studentBoundaryStateRef.current = {
+      ...studentBoundaryStateRef.current,
+      hostBoundaryH: resolveQueuedHostLocalBoundaryH(pendingPayloadQueueRef.current),
+    }
     const bootstrapPayloads = isStandaloneSession
       ? buildStandaloneBootstrapCommandMessages()
       : [buildStudentRoleCommandMessage()]
@@ -3677,13 +3682,16 @@ const SyncDeckStudent: FC = () => {
       suppressFallbackToInstructorRef.current = true
       localStudentIndicesRef.current = optimisticIndices
       setStudentIndicesState(optimisticIndices)
-      const maxPosition = lastEffectiveMaxPositionRef.current ?? lastInstructorIndicesRef.current
+      const maxPosition = resolveStudentEffectiveMaxPosition(
+        lastInstructorIndicesRef.current,
+        studentBoundaryStateRef.current.instructorGrant,
+      )
       const payloads = buildStudentLocalNavigationPayloads({
         optimisticIndices,
         maxPosition,
       })
       if (maxPosition) {
-        hostLocalBoundaryHRef.current = maxPosition.h
+        studentBoundaryStateRef.current = { ...studentBoundaryStateRef.current, hostBoundaryH: maxPosition.h }
       }
       for (const payload of payloads) {
         sendPayloadToIframe(payload)
