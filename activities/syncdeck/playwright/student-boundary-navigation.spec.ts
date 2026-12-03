@@ -321,8 +321,10 @@ test.describe('SyncDeck student boundary navigation', () => {
       // The instructor deck's next state broadcast follows on the same socket, so once it
       // reaches the deck the relayed move has been handled; it must not have shrunk the
       // boundary to the instructor's slide.
+      // `max` is already 6 before either update arrives, so wait for the broadcast's own
+      // newly logged boundary command rather than for the deck's state.
       await sendInstructorState(instructorPage, 4, 6)
-      await expect.poll(async () => (await deckState(frame)).max).toBe(6)
+      await expect.poll(async () => commandsSince(frame, beforeAdvance)).toContain('setStudentBoundary:6')
       expect(await commandsSince(frame, beforeAdvance)).not.toContain('setStudentBoundary:4')
 
       await pressRepeatedly(frame, 'ArrowRight', 6)
