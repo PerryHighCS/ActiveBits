@@ -10,8 +10,10 @@
     "ghcr.io/devcontainers-extra/features/ripgrep:1": {},
     "ghcr.io/devcontainers/features/common-utils:2": {
       "username": "vscode"
+    },
+    "ghcr.io/devcontainers-extra/features/apt-packages:1": {
+      "packages": "xclip,xsel,wl-clipboard"
     }
-
   },
   "postCreateCommand": "bash .devcontainer/post-create.sh ${containerWorkspaceFolder}",
   "postStartCommand": "post_start_failed=0; if ! bash .devcontainer/post-start-bootstrap.sh \"${containerWorkspaceFolder}\"; then echo 'Post-start bootstrap failed'; post_start_failed=1; fi; if ! bash .devcontainer/setup-dev.sh; then echo 'Setup script failed'; post_start_failed=1; fi; if [ $post_start_failed -ne 0 ]; then echo 'Post-start completed with warnings'; fi",
@@ -51,7 +53,9 @@
         }
       },
       "extensions": [
-        "dbaeumer.vscode-eslint"
+        "dbaeumer.vscode-eslint",
+        "anthropic.claude-code",
+        "openai.chatgpt"
       ]
     }
   },
