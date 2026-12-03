@@ -43,7 +43,13 @@ import { shouldAutoActivateReleasedResonanceQuestions } from './SyncDeckStudent.
 import { tryClaimReleasedResonanceAutoActivation } from './SyncDeckStudent.js'
 import { releaseResonanceAutoActivationClaim } from './SyncDeckStudent.js'
 import { buildStudentLocalNavigationPayloads } from './SyncDeckStudent.js'
-import { buildStudentLocalBoundaryRefreshPayload, resolveHostLocalBoundaryRefresh, resolveQueuedHostLocalBoundaryH } from './SyncDeckStudent.js'
+import {
+  buildStudentLocalBoundaryRefreshPayload,
+  isInstructorBoundaryMutationCommand,
+  resolveHostLocalBoundaryRefresh,
+  resolveInboundEffectiveMaxPosition,
+  resolveQueuedHostLocalBoundaryH,
+} from './SyncDeckStudent.js'
 import { shouldPreferInstructorOverlaySelection } from './SyncDeckStudent.js'
 import { buildStudentEmbeddedSyncContextMessage } from './SyncDeckStudent.js'
 import { shouldShowInstructorPendingActivityNotice } from './SyncDeckStudent.js'
@@ -2534,4 +2540,86 @@ void test('resolveQueuedHostLocalBoundaryH decision table', () => {
   for (const testCase of cases) {
     assert.equal(resolveQueuedHostLocalBoundaryH(testCase.queue), testCase.expected, testCase.name)
   }
+})
+
+void test('resolveInboundEffectiveMaxPosition decision table', () => {
+  const at = (h: number, v = 0, f = 0) => ({ h, v, f })
+  const end = (h: number, v = 0) => ({ h, v, f: -1 })
+  const envelope = (action: string, payload: unknown) => ({
+    type: 'reveal-sync',
+    version: '2.0.0',
+    action,
+    role: 'instructor',
+    source: 'reveal-iframe-sync',
+    payload,
+  })
+  const command = (name: string, payload: Record<string, unknown> = {}) => envelope('command', { name, payload })
+  const instructor = at(5)
+  const releasedAhead = end(10)
+
+  const cases: Array<{
+    name: string
+    rawPayload: unknown
+    previousMaxPosition: { h: number; v: number; f: number } | null
+    expected: { h: number; v: number; f: number } | null
+  }> = [
+    { name: 'chalkboard stroke keeps a release ahead of the instructor', rawPayload: envelope('chalkboardStroke', { stroke: { x: 1 } }), previousMaxPosition: releasedAhead, expected: releasedAhead },
+    { name: 'pause keeps previous max', rawPayload: envelope('paused', {}), previousMaxPosition: releasedAhead, expected: releasedAhead },
+    { name: 'unrelated command keeps previous max', rawPayload: command('toggleOverview'), previousMaxPosition: releasedAhead, expected: releasedAhead },
+    { name: 'non reveal-sync payload keeps previous max', rawPayload: { type: 'other' }, previousMaxPosition: releasedAhead, expected: releasedAhead },
+    { name: 'null payload keeps previous max', rawPayload: null, previousMaxPosition: null, expected: null },
+    { name: 'state with explicit boundary ahead uses the boundary', rawPayload: envelope('state', { indices: instructor, studentBoundary: at(10) }), previousMaxPosition: null, expected: releasedAhead },
+    { name: 'state without boundary follows the instructor', rawPayload: envelope('state', { indices: instructor }), previousMaxPosition: releasedAhead, expected: instructor },
+    { name: 'state past an old boundary uses the instructor', rawPayload: envelope('state', { indices: at(12), studentBoundary: at(10) }), previousMaxPosition: releasedAhead, expected: at(12) },
+    { name: 'boundary cleared follows the instructor', rawPayload: envelope('studentBoundaryChanged', { studentBoundary: null, indices: instructor }), previousMaxPosition: releasedAhead, expected: instructor },
+    { name: 'direct grant command ahead of instructor', rawPayload: command('allowStudentForwardTo', { indices: at(20) }), previousMaxPosition: instructor, expected: end(20) },
+    { name: 'direct setStudentBoundary command ahead of instructor', rawPayload: command('setStudentBoundary', { indices: at(20) }), previousMaxPosition: instructor, expected: end(20) },
+    { name: 'direct grant without indices keeps previous', rawPayload: command('setStudentBoundary'), previousMaxPosition: releasedAhead, expected: releasedAhead },
+    { name: 'clearBoundary command follows the instructor', rawPayload: command('clearBoundary'), previousMaxPosition: releasedAhead, expected: instructor },
+    { name: 'syncToInstructor command follows the instructor', rawPayload: command('syncToInstructor', { state: { indexh: 5, indexv: 0, indexf: 0 } }), previousMaxPosition: releasedAhead, expected: instructor },
+    { name: 'setState command follows the instructor', rawPayload: command('setState', { state: { indexh: 5, indexv: 0, indexf: 0 } }), previousMaxPosition: releasedAhead, expected: instructor },
+    { name: 'legacy slidechanged follows the instructor', rawPayload: { type: 'slidechanged', payload: { h: 5, v: 0, f: 0 } }, previousMaxPosition: releasedAhead, expected: instructor },
+  ]
+
+  for (const testCase of cases) {
+    assert.deepEqual(
+      resolveInboundEffectiveMaxPosition({
+        rawPayload: testCase.rawPayload,
+        instructorIndices: instructor,
+        previousMaxPosition: testCase.previousMaxPosition,
+      }),
+      testCase.expected,
+      testCase.name,
+    )
+  }
+})
+
+void test('isInstructorBoundaryMutationCommand identifies direct boundary commands', () => {
+  const command = (name: string) => ({ type: 'reveal-sync', version: '2.0.0', action: 'command', payload: { name, payload: {} } })
+  assert.equal(isInstructorBoundaryMutationCommand(command('setStudentBoundary')), true)
+  assert.equal(isInstructorBoundaryMutationCommand(command('allowStudentForwardTo')), true)
+  assert.equal(isInstructorBoundaryMutationCommand(command('clearBoundary')), true)
+  assert.equal(isInstructorBoundaryMutationCommand(command('syncToInstructor')), false, 'checked after forwarding instead')
+  assert.equal(isInstructorBoundaryMutationCommand(command('setState')), false)
+  assert.equal(isInstructorBoundaryMutationCommand({ type: 'reveal-sync', action: 'state', payload: { indices: { h: 1, v: 0, f: 0 } } }), false)
+  assert.equal(isInstructorBoundaryMutationCommand(null), false)
+})
+
+void test('instructor grant then boundary-free setState does not shrink tracked host boundary below the grant', () => {
+  // Host tracks a boundary at h=12; the instructor grants h=20 directly.
+  const grant = { type: 'reveal-sync', version: '2.0.0', action: 'command', payload: { name: 'allowStudentForwardTo', payload: { indices: { h: 20, v: 0, f: -1 } } } }
+  const afterGrant = resolveHostLocalBoundaryRefresh({
+    hostLocalBoundaryH: 12,
+    instructorBoundaryCommandForwarded: isInstructorBoundaryMutationCommand(grant),
+    maxPosition: resolveInboundEffectiveMaxPosition({ rawPayload: grant, instructorIndices: { h: 12, v: 0, f: 0 }, previousMaxPosition: { h: 12, v: 0, f: 0 } }),
+  })
+  assert.deepEqual(afterGrant, { nextHostLocalBoundaryH: null, refreshBoundary: null })
+
+  // A later boundary-free instructor setState must not re-issue a host boundary.
+  const afterSetState = resolveHostLocalBoundaryRefresh({
+    hostLocalBoundaryH: afterGrant.nextHostLocalBoundaryH,
+    instructorBoundaryCommandForwarded: false,
+    maxPosition: { h: 12, v: 0, f: 0 },
+  })
+  assert.deepEqual(afterSetState, { nextHostLocalBoundaryH: null, refreshBoundary: null })
 })

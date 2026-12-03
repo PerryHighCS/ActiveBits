@@ -390,8 +390,12 @@ through activity-specific props.
   later instructor `setState` syncs, and remote syncs skip boundary enforcement. The host therefore
   records the horizontal index of its own boundary and, on every inbound instructor payload,
   re-sends it before forwarding the instructor `setState` whenever the effective instructor max has
-  moved to another slide (`resolveHostLocalBoundaryRefresh`). Tracking stops when an
-  instructor-owned boundary command or `syncToInstructor` is forwarded. When the presentation iframe
+  moved to another slide (`resolveHostLocalBoundaryRefresh`). The effective max only changes on
+  payloads that carry instructor position or boundary information (`resolveInboundEffectiveMaxPosition`);
+  chalkboard relays and other unrelated messages keep it, so they cannot shrink a release ahead of
+  the instructor. Tracking stops when any instructor-owned boundary change reaches the iframe:
+  a boundary converted from an instructor state payload, a direct `setStudentBoundary`,
+  `allowStudentForwardTo` or `clearBoundary` command, or a forwarded `syncToInstructor`. When the presentation iframe
   loads, the tracker is reset to the host boundary still waiting in the pre-ready payload queue, or
   cleared if none is queued (`resolveQueuedHostLocalBoundaryH`). Without this, a student pulled past
   a stale boundary is snapped back to it on their next local move and loses the forward control.
