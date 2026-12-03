@@ -37,6 +37,7 @@ import {
   resolveAcceptedEntryParticipantToken,
 } from './acceptedEntryParticipants.js'
 import { consumeSessionDataToken } from './sessionTokenUtils.js'
+import { resolveActivityPrincipalFromCookies } from './activityCapabilities.js'
 
 export interface SessionRecord extends SharedSession<Record<string, unknown>> {
   [key: string]: unknown
@@ -701,6 +702,31 @@ export async function createSession(
   return session
 }
 
+/**
+ * Decides whether a live-session entry request comes from a participant the
+ * session already knows, so the shared entry flow may skip the waiting-room UI.
+ *
+ * Either credential is sufficient:
+ * - an accepted waiting-room handoff cookie that has not yet been claimed by the
+ *   activity (one-shot, revoked by activities on registration), or
+ * - an unexpired participant activity capability cookie, which activities issue
+ *   when they register the participant. Without this second case a returning
+ *   participant (page refresh, or a SyncDeck embedded iframe remounting after the
+ *   student navigates away and back) is sent through the waiting room again and
+ *   re-enters under a brand-new participant id.
+ */
+export function isReturningSessionEntryParticipant(
+  session: Pick<SessionRecord, 'data'>,
+  sessionId: string,
+  cookies: Record<string, unknown> | undefined,
+): boolean {
+  if (resolveAcceptedEntryParticipantToken(session, cookies?.[getSessionParticipantCookieName(sessionId)])) {
+    return true
+  }
+  const principal = resolveActivityPrincipalFromCookies(session, sessionId, 'participant', cookies)
+  return typeof principal?.subjectId === 'string' && principal.subjectId.length > 0
+}
+
 function setNoStore(response: ResponseLike): void {
   response.set?.('Cache-Control', 'no-store')
 }
@@ -721,10 +747,7 @@ export function setupSessionRoutes(app: {
 
     const activityName = typeof session.type === 'string' ? session.type : ''
     const waitingRoomFieldCount = activityName ? getActivityWaitingRoomFieldCount(activityName) : 0
-    const participantAuthenticated = Boolean(resolveAcceptedEntryParticipantToken(
-      session,
-      req.cookies?.[getSessionParticipantCookieName(sessionId)],
-    ))
+    const participantAuthenticated = isReturningSessionEntryParticipant(session, sessionId, req.cookies)
     const payload = {
       ...buildSessionEntryStatus({
         sessionId,

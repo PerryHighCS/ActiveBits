@@ -384,6 +384,28 @@ through activity-specific props.
   the server session's sliding TTL remains authoritative and the passcode itself never enters
   browser storage. Persistent SyncDeck links continue to recover through the remembered persistent
   teacher cookie.
+- The SyncDeck student host keeps any student boundary it sets itself in step with the instructor.
+  Local overlay navigation sends `setState` and then `setStudentBoundary(instructor max)`, which the
+  syncdeck-reveal runtime stores as an *explicit* boundary; explicit boundaries are never advanced by
+  later instructor `setState` syncs, and remote syncs skip boundary enforcement. The host therefore
+  records the horizontal index of its own boundary and, on every inbound instructor payload,
+  re-sends it before forwarding the instructor `setState` whenever the effective instructor max has
+  moved to another slide (`resolveHostLocalBoundaryRefresh`). All boundary inputs live in one
+  record, `StudentBoundaryState` (`instructorGrant` and `hostBoundaryH`), owned by the student host.
+  The effective max is never stored: it is always derived from the last instructor position and the
+  grant (`resolveStudentEffectiveMaxPosition`). The grant only changes on payloads that state it, an
+  instructor `state`/`ready`/`studentBoundaryChanged` payload with a `studentBoundary` field, a direct
+  grant command, or a `clearBoundary`/`syncToInstructor` reset (`resolveInboundInstructorGrant`), and
+  it is dropped once the instructor passes it. The instructor position used for these decisions also
+  updates from the `indices` of a `studentBoundaryChanged` payload (`resolveInboundInstructorIndices`),
+  so a grant change is never judged against a stale position. Boundary-free `setState` relays, chalkboard relays and
+  other messages keep it, so neither they nor local overlay navigation can shrink a release ahead of
+  the instructor. Tracking stops when any instructor-owned boundary change reaches the iframe:
+  a boundary converted from an instructor state payload, a direct `setStudentBoundary`,
+  `allowStudentForwardTo` or `clearBoundary` command, or a forwarded `syncToInstructor`. When the presentation iframe
+  loads, the tracker is reset to the host boundary still waiting in the pre-ready payload queue, or
+  cleared if none is queued (`resolveQueuedHostLocalBoundaryH`). Without this, a student pulled past
+  a stale boundary is snapped back to it on their next local move and loses the forward control.
 
 `client/index.ts` (components/footer only, lazy-loaded chunk):
 ```typescript
@@ -774,6 +796,16 @@ and `.agent/knowledge/activity-runtime-threat-model.md` for the full contract.
   for the Slice C adapter work.)
 - **Activities own**: domain state, projections, and handlers, invoked only
   after the platform has resolved a principal.
+- **Returning participants**: activities that register participants revoke the
+  one-shot accepted-entry handoff and issue a participant capability instead.
+  `GET /api/session/:sessionId/entry` therefore reports
+  `participantAuthenticated: true` for either an unclaimed accepted-entry token or
+  an unexpired `participant` capability with a subject
+  (`isReturningSessionEntryParticipant` in `server/core/sessions.ts`), and the
+  shared entry flow skips the waiting room for that browser. A participant who
+  refreshes, or whose SyncDeck embedded iframe remounts after navigating away and
+  back, then re-registers under the same id instead of entering the waiting room
+  again and being minted a new participant.
 - **Java Format Practice** is the first migrated activity (Slice A): `POST
   /create` issues the manager capability cookie, manager REST + WebSocket
   surfaces require it, `POST /stats` requires the participant cookie, and both
