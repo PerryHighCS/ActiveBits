@@ -1,4 +1,4 @@
-import React from 'react'
+import type React from 'react'
 import ProgressBar from './ProgressBar'
 import './RouteLegend.css'
 import { ROUTE_TYPES } from '../utils/routeTypes'

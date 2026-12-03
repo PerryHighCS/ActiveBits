@@ -15,9 +15,12 @@ bash .devcontainer/setup-dev.sh --no-wait-valkey
 
 npm install --workspaces --include-workspace-root
 
+# Uses the lockfile's @playwright/test version, so the browsers always match the
+# test runner (a devcontainer feature would pin a separate version and drift).
+# The variable name predates Chromium being included; it skips both browsers.
 if [[ "${ACTIVEBITS_SKIP_PLAYWRIGHT_WEBKIT_INSTALL:-0}" == "1" ]]; then
-  echo "ℹ️ Skipping Playwright WebKit install (ACTIVEBITS_SKIP_PLAYWRIGHT_WEBKIT_INSTALL=1)."
+  echo "ℹ️ Skipping Playwright browser install (ACTIVEBITS_SKIP_PLAYWRIGHT_WEBKIT_INSTALL=1)."
 else
-  echo "🌐 Installing Playwright WebKit browser and host dependencies..."
-  npx playwright install --with-deps webkit
+  echo "🌐 Installing Playwright Chromium and WebKit browsers and host dependencies..."
+  npx playwright install --with-deps chromium webkit
 fi

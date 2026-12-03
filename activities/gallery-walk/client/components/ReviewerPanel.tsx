@@ -1,5 +1,5 @@
 import Button from '@src/components/ui/Button';
-import React from 'react';
+import type React from 'react';
 import ReviewerFeedbackForm from './ReviewerFeedbackForm.js';
 import ReviewerIdentityForm from './ReviewerIdentityForm.js';
 

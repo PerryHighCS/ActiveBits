@@ -1,4 +1,5 @@
-import React, { useMemo, useState, useEffect } from 'react'
+import type React from 'react';
+import { useMemo, useState, useEffect } from 'react'
 import { generateTerrainPattern } from '../utils/terrainGenerator'
 import './CityMap.css'
 import { ROUTE_TYPES } from '../utils/routeTypes'

@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
-import React, { useMemo } from 'react';
+import type React from 'react';
+import { useMemo } from 'react';
 import { hashStringFNV1a, normalizeKeyPart, toKeyLabel } from '../../shared/keyUtils.js';
 import { getTimestampMeta } from '../manager/managerUtils.js';
 
