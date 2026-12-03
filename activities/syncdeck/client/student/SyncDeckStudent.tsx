@@ -1982,6 +1982,46 @@ export function resolveHostLocalBoundaryRefresh(params: {
   return { nextHostLocalBoundaryH: maxPosition.h, refreshBoundary: maxPosition }
 }
 
+/**
+ * Horizontal index of the host-issued boundary the iframe will hold once the
+ * pending payload queue is flushed, or null when it will hold none.
+ *
+ * Payloads sent before the presentation signals ready are queued and survive
+ * the iframe load event, so the load-time tracker reset must read this queue
+ * instead of assuming the fresh deck holds no host boundary. Payloads are
+ * applied in order: a later instructor-owned boundary command (setStudentBoundary
+ * or allowStudentForwardTo from the instructor, clearBoundary, syncToInstructor)
+ * replaces an earlier host boundary.
+ */
+export function resolveQueuedHostLocalBoundaryH(queue: readonly unknown[]): number | null {
+  let hostBoundaryH: number | null = null
+  for (const entry of queue) {
+    if (!isRevealSyncMessage(entry) || entry.action !== 'command' || !isPlainObject(entry.payload)) {
+      continue
+    }
+    const command = entry.payload as { name?: unknown; payload?: unknown }
+    const name = command.name
+    // Only this student host builds commands with role 'student'; relayed
+    // instructor commands carry role 'instructor'.
+    if (name === 'setStudentBoundary' && entry.source === 'activebits-syncdeck-host' && entry.role === 'student') {
+      const indices = isPlainObject(command.payload)
+        ? normalizeIndices((command.payload as { indices?: unknown }).indices)
+        : null
+      hostBoundaryH = indices ? indices.h : null
+      continue
+    }
+    if (
+      name === 'setStudentBoundary'
+      || name === 'allowStudentForwardTo'
+      || name === 'clearBoundary'
+      || name === 'syncToInstructor'
+    ) {
+      hostBoundaryH = null
+    }
+  }
+  return hostBoundaryH
+}
+
 export function buildStudentLocalBoundaryRefreshPayload(
   maxPosition: { h: number; v: number; f: number },
 ): Record<string, unknown> {
@@ -3019,8 +3059,10 @@ const SyncDeckStudent: FC = () => {
 
   const handleIframeLoad = useCallback(() => {
     hasSeenIframeReadySignalRef.current = false
-    // A freshly loaded deck has no explicit boundary.
-    hostLocalBoundaryHRef.current = null
+    // A freshly loaded deck has no explicit boundary of its own, but payloads
+    // queued before its ready signal are still delivered, including any host
+    // boundary. Track the boundary the deck will actually hold.
+    hostLocalBoundaryHRef.current = resolveQueuedHostLocalBoundaryH(pendingPayloadQueueRef.current)
     const bootstrapPayloads = isStandaloneSession
       ? buildStandaloneBootstrapCommandMessages()
       : [buildStudentRoleCommandMessage()]

@@ -43,7 +43,7 @@ import { shouldAutoActivateReleasedResonanceQuestions } from './SyncDeckStudent.
 import { tryClaimReleasedResonanceAutoActivation } from './SyncDeckStudent.js'
 import { releaseResonanceAutoActivationClaim } from './SyncDeckStudent.js'
 import { buildStudentLocalNavigationPayloads } from './SyncDeckStudent.js'
-import { buildStudentLocalBoundaryRefreshPayload, resolveHostLocalBoundaryRefresh } from './SyncDeckStudent.js'
+import { buildStudentLocalBoundaryRefreshPayload, resolveHostLocalBoundaryRefresh, resolveQueuedHostLocalBoundaryH } from './SyncDeckStudent.js'
 import { shouldPreferInstructorOverlaySelection } from './SyncDeckStudent.js'
 import { buildStudentEmbeddedSyncContextMessage } from './SyncDeckStudent.js'
 import { shouldShowInstructorPendingActivityNotice } from './SyncDeckStudent.js'
@@ -2495,4 +2495,43 @@ void test('buildStudentLocalBoundaryRefreshPayload canonicalizes to the end of t
   assert.equal(payload.action, 'command')
   assert.equal(payload.payload?.name, 'setStudentBoundary')
   assert.deepEqual(payload.payload?.payload?.indices, { h: 12, v: 0, f: -1 })
+})
+
+void test('resolveQueuedHostLocalBoundaryH decision table', () => {
+  const hostBoundary = (h: number) => buildStudentLocalBoundaryRefreshPayload({ h, v: 0, f: 0 })
+  const command = (name: string, extra: Record<string, unknown> = {}, payload: Record<string, unknown> = {}) => ({
+    type: 'reveal-sync',
+    version: '2.0.0',
+    action: 'command',
+    source: 'activebits-syncdeck-host',
+    role: 'instructor',
+    ...extra,
+    payload: { name, payload },
+  })
+  const instructorRelayedBoundary = command('setStudentBoundary', {}, { indices: { h: 4, v: 0, f: -1 } })
+  const iframeSyncBoundary = command('setStudentBoundary', { source: 'reveal-iframe-sync' }, { indices: { h: 4, v: 0, f: -1 } })
+  const localNavigation = buildStudentLocalNavigationPayloads({
+    optimisticIndices: { h: 7, v: 0, f: -1 },
+    maxPosition: { h: 9, v: 0, f: 2 },
+  })
+
+  const cases: Array<{ name: string; queue: unknown[]; expected: number | null }> = [
+    { name: 'empty queue', queue: [], expected: null },
+    { name: 'queued host boundary', queue: [hostBoundary(9)], expected: 9 },
+    { name: 'queued local navigation (setState + host boundary)', queue: localNavigation, expected: 9 },
+    { name: 'later host boundary wins', queue: [hostBoundary(9), hostBoundary(12)], expected: 12 },
+    { name: 'later clearBoundary replaces host boundary', queue: [hostBoundary(9), command('clearBoundary')], expected: null },
+    { name: 'later syncToInstructor replaces host boundary', queue: [hostBoundary(9), command('syncToInstructor', {}, { state: { indexh: 12 } })], expected: null },
+    { name: 'later instructor-relayed boundary replaces host boundary', queue: [hostBoundary(9), instructorRelayedBoundary], expected: null },
+    { name: 'later iframe-sync boundary replaces host boundary', queue: [hostBoundary(9), iframeSyncBoundary], expected: null },
+    { name: 'later allowStudentForwardTo replaces host boundary', queue: [hostBoundary(9), command('allowStudentForwardTo', {}, { indices: { h: 10, v: 0, f: -1 } })], expected: null },
+    { name: 'host boundary after instructor boundary is tracked', queue: [instructorRelayedBoundary, hostBoundary(11)], expected: 11 },
+    { name: 'unrelated queued commands are ignored', queue: [hostBoundary(9), command('setState', { role: 'student' }, { state: { indexh: 3 } }), command('toggleOverview')], expected: 9 },
+    { name: 'non reveal-sync payloads are ignored', queue: [null, 'text', { type: 'other' }, hostBoundary(5)], expected: 5 },
+    { name: 'host boundary without indices is not tracked', queue: [command('setStudentBoundary', { role: 'student' })], expected: null },
+  ]
+
+  for (const testCase of cases) {
+    assert.equal(resolveQueuedHostLocalBoundaryH(testCase.queue), testCase.expected, testCase.name)
+  }
 })

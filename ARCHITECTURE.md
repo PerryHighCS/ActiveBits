@@ -384,6 +384,17 @@ through activity-specific props.
   the server session's sliding TTL remains authoritative and the passcode itself never enters
   browser storage. Persistent SyncDeck links continue to recover through the remembered persistent
   teacher cookie.
+- The SyncDeck student host keeps any student boundary it sets itself in step with the instructor.
+  Local overlay navigation sends `setState` and then `setStudentBoundary(instructor max)`, which the
+  syncdeck-reveal runtime stores as an *explicit* boundary; explicit boundaries are never advanced by
+  later instructor `setState` syncs, and remote syncs skip boundary enforcement. The host therefore
+  records the horizontal index of its own boundary and, on every inbound instructor payload,
+  re-sends it before forwarding the instructor `setState` whenever the effective instructor max has
+  moved to another slide (`resolveHostLocalBoundaryRefresh`). Tracking stops when an
+  instructor-owned boundary command or `syncToInstructor` is forwarded. When the presentation iframe
+  loads, the tracker is reset to the host boundary still waiting in the pre-ready payload queue, or
+  cleared if none is queued (`resolveQueuedHostLocalBoundaryH`). Without this, a student pulled past
+  a stale boundary is snapped back to it on their next local move and loses the forward control.
 
 `client/index.ts` (components/footer only, lazy-loaded chunk):
 ```typescript
@@ -774,6 +785,16 @@ and `.agent/knowledge/activity-runtime-threat-model.md` for the full contract.
   for the Slice C adapter work.)
 - **Activities own**: domain state, projections, and handlers, invoked only
   after the platform has resolved a principal.
+- **Returning participants**: activities that register participants revoke the
+  one-shot accepted-entry handoff and issue a participant capability instead.
+  `GET /api/session/:sessionId/entry` therefore reports
+  `participantAuthenticated: true` for either an unclaimed accepted-entry token or
+  an unexpired `participant` capability with a subject
+  (`isReturningSessionEntryParticipant` in `server/core/sessions.ts`), and the
+  shared entry flow skips the waiting room for that browser. A participant who
+  refreshes, or whose SyncDeck embedded iframe remounts after navigating away and
+  back, then re-registers under the same id instead of entering the waiting room
+  again and being minted a new participant.
 - **Java Format Practice** is the first migrated activity (Slice A): `POST
   /create` issues the manager capability cookie, manager REST + WebSocket
   surfaces require it, `POST /stats` requires the participant cookie, and both
