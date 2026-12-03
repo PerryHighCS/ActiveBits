@@ -396,7 +396,9 @@ through activity-specific props.
   grant (`resolveStudentEffectiveMaxPosition`). The grant only changes on payloads that state it, an
   instructor `state`/`ready`/`studentBoundaryChanged` payload with a `studentBoundary` field, a direct
   grant command, or a `clearBoundary`/`syncToInstructor` reset (`resolveInboundInstructorGrant`), and
-  it is dropped once the instructor passes it. Boundary-free `setState` relays, chalkboard relays and
+  it is dropped once the instructor passes it. The instructor position used for these decisions also
+  updates from the `indices` of a `studentBoundaryChanged` payload (`resolveInboundInstructorIndices`),
+  so a grant change is never judged against a stale position. Boundary-free `setState` relays, chalkboard relays and
   other messages keep it, so neither they nor local overlay navigation can shrink a release ahead of
   the instructor. Tracking stops when any instructor-owned boundary change reaches the iframe:
   a boundary converted from an instructor state payload, a direct `setStudentBoundary`,

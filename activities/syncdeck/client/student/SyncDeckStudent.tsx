@@ -866,6 +866,37 @@ export function extractIndicesFromRevealStateMessage(rawPayload: unknown): { h: 
     ?? extractIndicesFromRevealStateObject(payload)
 }
 
+/**
+ * Instructor position to use for boundary decisions after an inbound payload.
+ * Besides the position-bearing messages `extractIndicesFromRevealStateMessage`
+ * understands, an instructor `studentBoundaryChanged` envelope carries the
+ * instructor's current `indices`; it must update the position before the grant is
+ * evaluated, or a grant can be judged against a stale position. Anything else keeps
+ * the previous position. This only feeds the boundary record; it does not make
+ * students follow the instructor.
+ */
+export function resolveInboundInstructorIndices(
+  rawPayload: unknown,
+  previousIndices: { h: number; v: number; f: number } | null,
+): { h: number; v: number; f: number } | null {
+  const positionIndices = extractIndicesFromRevealStateMessage(rawPayload)
+  if (positionIndices) {
+    return positionIndices
+  }
+  if (isPlainObject(rawPayload)) {
+    const message = rawPayload as RevealSyncEnvelope
+    if (
+      message.type === 'reveal-sync'
+      && message.action === 'studentBoundaryChanged'
+      && (typeof message.role !== 'string' || message.role === 'instructor')
+      && isPlainObject(message.payload)
+    ) {
+      return normalizeIndices((message.payload as RevealStateIndicesPayload).indices) ?? previousIndices
+    }
+  }
+  return previousIndices
+}
+
 const INSTRUCTOR_BOUNDARY_GRANT_COMMAND_NAMES = new Set(['setStudentBoundary', 'allowStudentForwardTo'])
 const INSTRUCTOR_BOUNDARY_RESET_COMMAND_NAMES = new Set(['clearBoundary', 'syncToInstructor'])
 
@@ -2606,6 +2637,10 @@ const SyncDeckStudent: FC = () => {
           setBacktrackOptOut(false)
         }
 
+        lastInstructorIndicesRef.current = resolveInboundInstructorIndices(
+          parsed.payload,
+          lastInstructorIndicesRef.current,
+        )
         studentBoundaryStateRef.current = {
           ...studentBoundaryStateRef.current,
           instructorGrant: resolveInboundInstructorGrant({

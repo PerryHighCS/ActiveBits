@@ -49,6 +49,7 @@ import {
   isInstructorBoundaryMutationCommand,
   resolveHostLocalBoundaryRefresh,
   resolveInboundInstructorGrant,
+  resolveInboundInstructorIndices,
   resolveQueuedHostLocalBoundaryH,
   resolveStudentEffectiveMaxPosition,
   type StudentBoundaryState,
@@ -2624,7 +2625,7 @@ void test('isInstructorBoundaryMutationCommand identifies direct boundary comman
  * max, host refresh, local overlay navigation) over a message sequence.
  */
 function replayStudentBoundarySequence(steps: Array<
-  | { kind: 'instructor'; payload: unknown; instructorIndices: { h: number; v: number; f: number } }
+  | { kind: 'instructor'; payload: unknown }
   | { kind: 'localNavigation' }
 >): { state: StudentBoundaryState; sentBoundaryH: number[] } {
   let state: StudentBoundaryState = INITIAL_STUDENT_BOUNDARY_STATE
@@ -2639,7 +2640,7 @@ function replayStudentBoundarySequence(steps: Array<
       }
       continue
     }
-    instructorIndices = step.instructorIndices
+    instructorIndices = resolveInboundInstructorIndices(step.payload, instructorIndices)
     state = {
       ...state,
       instructorGrant: resolveInboundInstructorGrant({
@@ -2694,9 +2695,9 @@ void test('boundary sequence: grant, local Back, then boundary-free instructor s
   // Copilot review on #406: grant through h=20 with the instructor at h=12, the
   // student presses Back, then the instructor advances to h=13 via a relayed setState.
   const { state, sentBoundaryH } = replayStudentBoundarySequence([
-    { kind: 'instructor', payload: instructorStateMessage(12, 20), instructorIndices: { h: 12, v: 0, f: 0 } },
+    { kind: 'instructor', payload: instructorStateMessage(12, 20) },
     { kind: 'localNavigation' },
-    { kind: 'instructor', payload: instructorSetStateRelay(13), instructorIndices: { h: 13, v: 0, f: 0 } },
+    { kind: 'instructor', payload: instructorSetStateRelay(13) },
   ])
   assert.deepEqual(sentBoundaryH, [20], 'only the local navigation re-sends the grant; no shrink to 13')
   assert.deepEqual(state.instructorGrant, { h: 20, v: 0, f: -1 })
@@ -2704,23 +2705,23 @@ void test('boundary sequence: grant, local Back, then boundary-free instructor s
 
 void test('boundary sequence: direct grant then boundary-free setState does not shrink the boundary', () => {
   const { sentBoundaryH } = replayStudentBoundarySequence([
-    { kind: 'instructor', payload: instructorSetStateRelay(12), instructorIndices: { h: 12, v: 0, f: 0 } },
+    { kind: 'instructor', payload: instructorSetStateRelay(12) },
     { kind: 'localNavigation' },
-    { kind: 'instructor', payload: instructorDirectGrant(20), instructorIndices: { h: 12, v: 0, f: 0 } },
-    { kind: 'instructor', payload: instructorSetStateRelay(12), instructorIndices: { h: 12, v: 0, f: 0 } },
+    { kind: 'instructor', payload: instructorDirectGrant(20) },
+    { kind: 'instructor', payload: instructorSetStateRelay(12) },
     { kind: 'localNavigation' },
-    { kind: 'instructor', payload: instructorSetStateRelay(13), instructorIndices: { h: 13, v: 0, f: 0 } },
+    { kind: 'instructor', payload: instructorSetStateRelay(13) },
   ])
   assert.deepEqual(sentBoundaryH, [12, 20])
 })
 
 void test('boundary sequence: follow mode keeps the host boundary in step with the instructor (13 -> 10 regression)', () => {
   const { sentBoundaryH, state } = replayStudentBoundarySequence([
-    { kind: 'instructor', payload: instructorSetStateRelay(9), instructorIndices: { h: 9, v: 0, f: 0 } },
+    { kind: 'instructor', payload: instructorSetStateRelay(9) },
     { kind: 'localNavigation' },
-    { kind: 'instructor', payload: instructorSetStateRelay(10), instructorIndices: { h: 10, v: 0, f: 0 } },
-    { kind: 'instructor', payload: instructorSetStateRelay(11), instructorIndices: { h: 11, v: 0, f: 0 } },
-    { kind: 'instructor', payload: instructorSetStateRelay(12), instructorIndices: { h: 12, v: 0, f: 0 } },
+    { kind: 'instructor', payload: instructorSetStateRelay(10) },
+    { kind: 'instructor', payload: instructorSetStateRelay(11) },
+    { kind: 'instructor', payload: instructorSetStateRelay(12) },
   ])
   assert.deepEqual(sentBoundaryH, [9, 10, 11, 12])
   assert.equal(state.hostBoundaryH, 12)
@@ -2728,11 +2729,54 @@ void test('boundary sequence: follow mode keeps the host boundary in step with t
 
 void test('boundary sequence: instructor passing the grant returns to following the instructor', () => {
   const { sentBoundaryH, state } = replayStudentBoundarySequence([
-    { kind: 'instructor', payload: instructorStateMessage(12, 14), instructorIndices: { h: 12, v: 0, f: 0 } },
+    { kind: 'instructor', payload: instructorStateMessage(12, 14) },
     { kind: 'localNavigation' },
-    { kind: 'instructor', payload: instructorSetStateRelay(13), instructorIndices: { h: 13, v: 0, f: 0 } },
-    { kind: 'instructor', payload: instructorSetStateRelay(15), instructorIndices: { h: 15, v: 0, f: 0 } },
+    { kind: 'instructor', payload: instructorSetStateRelay(13) },
+    { kind: 'instructor', payload: instructorSetStateRelay(15) },
   ])
   assert.deepEqual(sentBoundaryH, [14, 15])
   assert.equal(state.instructorGrant, null)
+})
+
+const instructorBoundaryChanged = (instructorH: number, studentBoundaryH: number | null) => ({
+  type: 'reveal-sync',
+  version: '2.0.0',
+  action: 'studentBoundaryChanged',
+  role: 'instructor',
+  source: 'reveal-iframe-sync',
+  payload: {
+    reason: 'instructorSet',
+    indices: { h: instructorH, v: 0, f: 0 },
+    studentBoundary: studentBoundaryH == null ? null : { h: studentBoundaryH, v: 0, f: 0 },
+  },
+})
+
+void test('resolveInboundInstructorIndices decision table', () => {
+  const at = (h: number, v = 0, f = 0) => ({ h, v, f })
+  const cases: Array<{ name: string; rawPayload: unknown; previous: { h: number; v: number; f: number } | null; expected: { h: number; v: number; f: number } | null }> = [
+    { name: 'state message uses its indices', rawPayload: instructorStateMessage(7, null), previous: at(12), expected: at(7) },
+    { name: 'setState relay uses its state', rawPayload: instructorSetStateRelay(13), previous: at(12), expected: at(13) },
+    { name: 'studentBoundaryChanged uses its indices', rawPayload: instructorBoundaryChanged(5, 10), previous: at(12), expected: at(5) },
+    { name: 'studentBoundaryChanged clear uses its indices', rawPayload: instructorBoundaryChanged(5, null), previous: at(12), expected: at(5) },
+    { name: 'studentBoundaryChanged without indices keeps previous', rawPayload: { type: 'reveal-sync', action: 'studentBoundaryChanged', role: 'instructor', payload: { studentBoundary: null } }, previous: at(12), expected: at(12) },
+    { name: 'student-role studentBoundaryChanged keeps previous', rawPayload: { ...instructorBoundaryChanged(5, 10), role: 'student' }, previous: at(12), expected: at(12) },
+    { name: 'direct grant command keeps previous', rawPayload: instructorDirectGrant(20), previous: at(12), expected: at(12) },
+    { name: 'chalkboard stroke keeps previous', rawPayload: { type: 'reveal-sync', action: 'chalkboardStroke', role: 'instructor', payload: {} }, previous: at(12), expected: at(12) },
+    { name: 'nothing known stays unknown', rawPayload: null, previous: null, expected: null },
+  ]
+  for (const testCase of cases) {
+    assert.deepEqual(resolveInboundInstructorIndices(testCase.rawPayload, testCase.previous), testCase.expected, testCase.name)
+  }
+})
+
+void test('boundary sequence: release reduced after the instructor moved back is judged at the new position', () => {
+  // Copilot review on #406: last broadcast at h=12 with a release through h=20; the
+  // instructor moves back to h=5 and reduces the release to h=10 via studentBoundaryChanged.
+  const { state, sentBoundaryH } = replayStudentBoundarySequence([
+    { kind: 'instructor', payload: instructorStateMessage(12, 20) },
+    { kind: 'instructor', payload: instructorBoundaryChanged(5, 10) },
+    { kind: 'localNavigation' },
+  ])
+  assert.deepEqual(state.instructorGrant, { h: 10, v: 0, f: -1 }, 'the reduced grant is kept, not discarded as passed')
+  assert.deepEqual(sentBoundaryH, [10], 'local navigation re-sends the reduced release, not the stale h=12')
 })
