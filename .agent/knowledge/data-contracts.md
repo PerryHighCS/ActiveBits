@@ -1,5 +1,25 @@
 # Data Contracts
 
+## SyncDeck student: host-issued boundaries track the instructor
+
+- Date: 2026-12-02
+- Area: activities | syncdeck | student host ↔ syncdeck-reveal runtime
+- Contract: When `SyncDeckStudent` sends its own `setStudentBoundary` (local overlay navigation), it records that boundary's horizontal index. On every later inbound instructor payload it must call `resolveHostLocalBoundaryRefresh`. If the effective instructor max has moved to another `h`, it re-sends `setStudentBoundary` before forwarding the instructor `setState`. Tracking stops when an instructor boundary command (`setStudentBoundary` or `clearBoundary`) or a `syncToInstructor` is forwarded, and when the presentation iframe reloads.
+- Why it matters: syncdeck-reveal treats any `setStudentBoundary` as an explicit boundary, and later `setState` syncs never advance one. Remote `setState` moves skip enforcement, so a student pulled ahead of a stale boundary looks fine until their first local move. Then `enforceStudentNavigationBoundary` snaps them back to the stale boundary slide and hides the forward control. Observed in class: back from slide 13 landed on slide 10, and the student could not move forward again until they used fast-forward.
+- Validation rules: Decision table `resolveHostLocalBoundaryRefresh decision table` in `activities/syncdeck/client/student/SyncDeckStudent.test.tsx`.
+- Evidence: `activities/syncdeck/client/student/SyncDeckStudent.tsx`; syncdeck-reveal `reveal-iframe-sync.js` (`setStudentBoundary`, `enforceStudentNavigationBoundary`, `applyCommand` capture rules).
+- Owner: Claude
+
+## Live-session entry: returning participants skip the waiting room
+
+- Date: 2026-12-02
+- Area: server | session entry | resonance | commissioned-ideas | syncdeck embedded
+- Contract: `GET /api/session/:sessionId/entry` returns `participantAuthenticated: true` when `isReturningSessionEntryParticipant` (`server/core/sessions.ts`) accepts the request: either an unclaimed accepted-entry handoff cookie (`activebits_participant_*`) or an unexpired `participant` activity capability cookie with a `subjectId`. `SessionRouter` uses that flag to skip `render-ui` waiting-room preflight.
+- Why it matters: Activities revoke the one-shot accepted-entry handoff when they register a participant (Resonance, Commissioned Ideas). Before this, a participant who came back without a fresh handoff token was sent through the waiting room again and got a new `participantId`, so they showed up twice. That happened after a page refresh, or when a SyncDeck embedded iframe remounted after the student navigated off the activity slide and back. With the capability cookie accepted, the activity mounts and re-registers under its stored id, and the server reuses the cookie's principal.
+- Validation rules: Decision table in `server/sessionEntryRoutes.test.ts` covers no/empty cookies, valid/unknown handoff, participant capability with/without subject, manager capability in the participant slot, expired capability, cross-session capability, and non-string cookie values.
+- Evidence: `server/core/sessions.ts`; `server/sessionEntryRoutes.test.ts`; `client/src/components/common/sessionEntryRenderUtils.ts`
+- Owner: Claude
+
 ## MobCode live-session defaults
 
 - Date: 2026-08-19

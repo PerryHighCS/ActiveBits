@@ -43,6 +43,7 @@ import { shouldAutoActivateReleasedResonanceQuestions } from './SyncDeckStudent.
 import { tryClaimReleasedResonanceAutoActivation } from './SyncDeckStudent.js'
 import { releaseResonanceAutoActivationClaim } from './SyncDeckStudent.js'
 import { buildStudentLocalNavigationPayloads } from './SyncDeckStudent.js'
+import { buildStudentLocalBoundaryRefreshPayload, resolveHostLocalBoundaryRefresh } from './SyncDeckStudent.js'
 import { shouldPreferInstructorOverlaySelection } from './SyncDeckStudent.js'
 import { buildStudentEmbeddedSyncContextMessage } from './SyncDeckStudent.js'
 import { shouldShowInstructorPendingActivityNotice } from './SyncDeckStudent.js'
@@ -2430,4 +2431,68 @@ void test('resolveCurrentSlideNavigationCapability ignores stale iframe navigati
     }),
     true,
   )
+})
+
+void test('resolveHostLocalBoundaryRefresh decision table', () => {
+  const at = (h: number, v = 0, f = 0) => ({ h, v, f })
+  const cases: Array<{
+    name: string
+    input: Parameters<typeof resolveHostLocalBoundaryRefresh>[0]
+    expected: ReturnType<typeof resolveHostLocalBoundaryRefresh>
+  }> = [
+    {
+      name: 'no host boundary outstanding: nothing to refresh',
+      input: { hostLocalBoundaryH: null, instructorBoundaryCommandForwarded: false, maxPosition: at(12) },
+      expected: { nextHostLocalBoundaryH: null, refreshBoundary: null },
+    },
+    {
+      name: 'instructor advanced past stale host boundary (slide 10 -> 13): refresh',
+      input: { hostLocalBoundaryH: 9, instructorBoundaryCommandForwarded: false, maxPosition: at(12, 0, 2) },
+      expected: { nextHostLocalBoundaryH: 12, refreshBoundary: at(12, 0, 2) },
+    },
+    {
+      name: 'instructor moved back behind host boundary: refresh down',
+      input: { hostLocalBoundaryH: 12, instructorBoundaryCommandForwarded: false, maxPosition: at(11) },
+      expected: { nextHostLocalBoundaryH: 11, refreshBoundary: at(11) },
+    },
+    {
+      name: 'same horizontal slide (fragment or vertical move): no refresh',
+      input: { hostLocalBoundaryH: 12, instructorBoundaryCommandForwarded: false, maxPosition: at(12, 2, 3) },
+      expected: { nextHostLocalBoundaryH: 12, refreshBoundary: null },
+    },
+    {
+      name: 'unknown max position: keep tracking without refresh',
+      input: { hostLocalBoundaryH: 12, instructorBoundaryCommandForwarded: false, maxPosition: null },
+      expected: { nextHostLocalBoundaryH: 12, refreshBoundary: null },
+    },
+    {
+      name: 'instructor boundary command took over: stop tracking',
+      input: { hostLocalBoundaryH: 9, instructorBoundaryCommandForwarded: true, maxPosition: at(12) },
+      expected: { nextHostLocalBoundaryH: null, refreshBoundary: null },
+    },
+    {
+      name: 'instructor boundary command with nothing tracked: stay untracked',
+      input: { hostLocalBoundaryH: null, instructorBoundaryCommandForwarded: true, maxPosition: at(12) },
+      expected: { nextHostLocalBoundaryH: null, refreshBoundary: null },
+    },
+    {
+      name: 'title slide boundary (h = 0) is still tracked',
+      input: { hostLocalBoundaryH: 0, instructorBoundaryCommandForwarded: false, maxPosition: at(1) },
+      expected: { nextHostLocalBoundaryH: 1, refreshBoundary: at(1) },
+    },
+  ]
+
+  for (const testCase of cases) {
+    assert.deepEqual(resolveHostLocalBoundaryRefresh(testCase.input), testCase.expected, testCase.name)
+  }
+})
+
+void test('buildStudentLocalBoundaryRefreshPayload canonicalizes to the end of the horizontal slide', () => {
+  const payload = buildStudentLocalBoundaryRefreshPayload({ h: 12, v: 2, f: 3 }) as {
+    action?: unknown
+    payload?: { name?: unknown; payload?: { indices?: unknown } }
+  }
+  assert.equal(payload.action, 'command')
+  assert.equal(payload.payload?.name, 'setStudentBoundary')
+  assert.deepEqual(payload.payload?.payload?.indices, { h: 12, v: 0, f: -1 })
 })
