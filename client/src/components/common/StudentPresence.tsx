@@ -1,3 +1,6 @@
+// Activity tests import this file from outside the activities tsconfig, so tsx
+// compiles it with the classic JSX runtime, which needs React in scope at runtime.
+// eslint-disable-next-line @typescript-eslint/consistent-type-imports
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { getStudentPresenceEmptyMessage } from './studentPresenceUtils'
 import type { StudentPresenceEntry } from './studentPresenceUtils'

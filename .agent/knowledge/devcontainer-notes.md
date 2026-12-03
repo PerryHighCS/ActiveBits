@@ -14,6 +14,13 @@ Track durable local-development and devcontainer behavior that future contributo
 ## Entries
 
 - Date: 2026-12-03
+- Change: `.devcontainer/post-create.sh` now installs both Playwright browser projects the e2e config uses, `npx playwright install --with-deps chromium webkit`, instead of WebKit only. `ACTIVEBITS_SKIP_PLAYWRIGHT_WEBKIT_INSTALL=1` still skips the step and now skips both browsers.
+- Risk: First devcontainer creation downloads one more browser. Installing through the project's own Playwright keeps browser builds matched to the locked `@playwright/test` version; a devcontainer feature would pin a separate version and drift on each Playwright bump.
+- Evidence: `.devcontainer/post-create.sh`; `bash -n .devcontainer/post-create.sh`; `npm run test:e2e` (137 passed, 27 skipped) after installing both browsers for Playwright 1.65.2.
+- Follow-up action: None.
+- Owner: Claude
+
+- Date: 2026-12-03
 - Change: Both devcontainer profiles now install the Claude Code (`anthropic.claude-code`) and Codex (`openai.chatgpt`) VS Code extensions through `customizations.vscode.extensions`, and the clipboard tools `xclip`, `xsel` and `wl-clipboard` through `ghcr.io/devcontainers-extra/features/apt-packages:1`. The privileged lockfile pins the apt-packages feature digest.
 - Risk: The clipboard tools need a host display connection (`DISPLAY` or `WAYLAND_DISPLAY`) to reach the host clipboard; a plain devcontainer has neither, so tools that look for them can find the binaries but may still fail to copy. Termux:API is Android-only and is not applicable here.
 - Evidence: `.devcontainer/devcontainer.json`; `.devcontainer/privileged/devcontainer.json`; `.devcontainer/privileged/devcontainer-lock.json`; marketplace lookup of both extension ids (verified publishers).
