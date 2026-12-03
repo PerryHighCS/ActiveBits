@@ -476,3 +476,11 @@ Several review findings were tests that passed only because the double was more 
 - Failure injection runs the mutation before throwing, so code that logs or binds inside the callback gets caught.
 
 When a test checks "X does not happen", make sure the fixture would otherwise make X happen. For example, a ballot test must use a voter who is eligible, or the voter check hides the rule under test.
+
+## SyncDeck student host: fixture-deck Playwright pattern
+
+- Date: 2026-12-03
+- `activities/syncdeck/playwright/student-boundary-navigation.spec.ts` covers the student host ↔ presentation iframe boundary contract end to end. It serves an inline fixture deck through `context.route` at an `https://slides.example/...` presentation URL. The fixture follows the syncdeck-reveal student boundary rules and keeps a command log on `window.__deck`. An instructor WebSocket, opened in a second browser context, drives the host. An embedded activity started on a slide makes the host render its overlay arrows there.
+- The fixture must post `ready` after the document `load` event, as Reveal.js does. The host resets its ready tracking in the iframe `onLoad`, so a `ready` sent while the script parses is discarded, and every later payload stays queued.
+- To show that a boundary-free message did not shrink the boundary, follow it with a message on the same instructor socket that the deck does receive, and use that as an ordering barrier. A `state` broadcast always states the grant, so it cannot stand in for the manager's boundary-free `setState` relay.
+- Check a new browser regression by temporarily disabling the fix and confirming the spec fails.
