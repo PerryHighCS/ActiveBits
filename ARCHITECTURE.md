@@ -434,9 +434,14 @@ through activity-specific props.
   back. The host never sends its boundary while the student is on that boundary's top-level slide
   (`shouldDeferHostBoundary`): after every command but a position sync, the runtime resets the
   exact lock to the student's current position on the boundary slide, so the boundary would lock
-  a student who is behind it at their current fragment. The takeover records the max as
-  host-owned without sending it, and the refresh, which also runs on the student's own position
-  updates, sends a held-back boundary once the student leaves that slide. The refresh for an
+  a student who is behind it at their current fragment. With no host boundary the takeover records
+  the max as host-owned without sending it (the deck's follow-mode boundary is already there); a
+  stale host boundary stays recorded. The refresh, which also runs on the student's own position
+  updates, sends a held-back boundary once the student leaves that slide. When a held-back
+  boundary is stale and a forwarded instructor `setState` lands the student exactly at the max
+  (for example the instructor moves back to the student's slide), the host forwards it as
+  `syncToInstructor` instead (`shouldHandStaleHostBoundaryToInstructorSync`), so the deck drops the
+  stale boundary and follows at the corrected max with no exact lock. The refresh for an
   instructor payload judges this by the deck's position before the payload, since following the
   instructor updates the host's record of the student position before the deck moves. All boundary inputs live in one
   record, `StudentBoundaryState` (`instructorGrant` and `hostBoundary`), owned by the student host.
