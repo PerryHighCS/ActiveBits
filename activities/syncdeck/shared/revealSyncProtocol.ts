@@ -60,3 +60,25 @@ export function assessRevealSyncProtocolCompatibility(version: unknown): RevealS
     reason: 'compatible',
   }
 }
+
+/** First reveal-iframe-sync runtime version that accepts `syncInstructorPosition`. */
+export const INSTRUCTOR_POSITION_SYNC_MIN_VERSION = '2.2.0'
+
+/**
+ * True when a deck that announced `version` (the reveal-sync envelope version of
+ * its `ready` message) accepts the `syncInstructorPosition` command: version
+ * 2.2.0 or later within the supported major version. Missing or malformed
+ * versions are treated as older runtimes.
+ */
+export function supportsInstructorPositionSync(version: unknown): boolean {
+  if (typeof version !== 'string') {
+    return false
+  }
+  const match = /^(\d+)\.(\d+)(?:\.\d+)?(?:[-+].*)?$/.exec(version.trim())
+  if (!match) {
+    return false
+  }
+  const major = Number(match[1])
+  const minor = Number(match[2])
+  return major === REVEAL_SYNC_PROTOCOL_MAJOR && minor >= 2
+}

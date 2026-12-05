@@ -51,6 +51,9 @@ import {
   resolveLocalBacktrackBoundaryTakeover,
   shouldDeferHostBoundary,
   shouldHandStaleHostBoundaryToInstructorSync,
+  resolveBacktrackSuppressedInstructorSync,
+  shouldRetireExpiredInstructorGrant,
+  resolveDeckInstructorPositionSyncSupport,
   toSyncToInstructorCommand,
   resolveInboundInstructorGrant,
   resolveInboundInstructorIndices,
@@ -2535,58 +2538,144 @@ void test('resolveLocalBacktrackBoundaryTakeover decision table', () => {
   }> = [
     {
       name: 'keyboard Back to an earlier slide with no host boundary: send the exact max now',
-      input: { hostBoundary: null, localPosition: at(11), maxPosition: at(13, 0, 2) },
+      input: { hostBoundary: null, localPosition: at(11), maxPosition: at(13, 0, 2), deckSupportsInstructorPositionSync: false },
       expected: { nextHostBoundary: at(13, 0, 2), sendBoundary: at(13, 0, 2) },
     },
     {
       name: 'instructor release ahead of the instructor: send the release',
-      input: { hostBoundary: null, localPosition: at(12, 0, 1), maxPosition: at(20, 0, -1) },
+      input: { hostBoundary: null, localPosition: at(12, 0, 1), maxPosition: at(20, 0, -1), deckSupportsInstructorPositionSync: false },
       expected: { nextHostBoundary: at(20, 0, -1), sendBoundary: at(20, 0, -1) },
     },
     {
       name: 'fragment Back on the instructor slide: own the max, send nothing (it would lock the current fragment)',
-      input: { hostBoundary: null, localPosition: at(6, 0, 1), maxPosition: at(6, 0, 2) },
+      input: { hostBoundary: null, localPosition: at(6, 0, 1), maxPosition: at(6, 0, 2), deckSupportsInstructorPositionSync: false },
       expected: { nextHostBoundary: at(6, 0, 2), sendBoundary: null },
     },
     {
       name: 'fragment Back on an end-of-slide release slide: own it, send nothing (it would snap)',
-      input: { hostBoundary: null, localPosition: at(20, 0, 0), maxPosition: at(20, 0, -1) },
+      input: { hostBoundary: null, localPosition: at(20, 0, 0), maxPosition: at(20, 0, -1), deckSupportsInstructorPositionSync: false },
       expected: { nextHostBoundary: at(20, 0, -1), sendBoundary: null },
     },
     {
       name: 'vertical Back within the instructor slide stack: send the max',
-      input: { hostBoundary: null, localPosition: at(6, 1, 0), maxPosition: at(6, 2, 0) },
+      input: { hostBoundary: null, localPosition: at(6, 1, 0), maxPosition: at(6, 2, 0), deckSupportsInstructorPositionSync: false },
       expected: { nextHostBoundary: at(6, 2, 0), sendBoundary: at(6, 2, 0) },
     },
     {
       name: 'host already owns the max (overlay Back earlier): nothing changes',
-      input: { hostBoundary: at(13, 1, 0), localPosition: at(10), maxPosition: at(13, 1, 0) },
+      input: { hostBoundary: at(13, 1, 0), localPosition: at(10), maxPosition: at(13, 1, 0), deckSupportsInstructorPositionSync: false },
       expected: { nextHostBoundary: at(13, 1, 0), sendBoundary: null },
     },
     {
       name: 'host owns a stale boundary: move it to the max',
-      input: { hostBoundary: at(11), localPosition: at(10), maxPosition: at(13) },
+      input: { hostBoundary: at(11), localPosition: at(10), maxPosition: at(13), deckSupportsInstructorPositionSync: false },
       expected: { nextHostBoundary: at(13), sendBoundary: at(13) },
     },
     {
       name: 'fragment Back on the slide with a stale host boundary: keep the stale one so the refresh still sends the max',
-      input: { hostBoundary: at(6, 0, 1), localPosition: at(6, 0, 1), maxPosition: at(6, 0, 2) },
+      input: { hostBoundary: at(6, 0, 1), localPosition: at(6, 0, 1), maxPosition: at(6, 0, 2), deckSupportsInstructorPositionSync: false },
       expected: { nextHostBoundary: at(6, 0, 1), sendBoundary: null },
     },
     {
       name: 'unknown max position: nothing changes',
-      input: { hostBoundary: null, localPosition: at(4), maxPosition: null },
+      input: { hostBoundary: null, localPosition: at(4), maxPosition: null, deckSupportsInstructorPositionSync: false },
       expected: { nextHostBoundary: null, sendBoundary: null },
     },
     {
       name: 'fragment Back on the title slide (h = 0): own the max, send nothing',
-      input: { hostBoundary: null, localPosition: at(0, 0, 0), maxPosition: at(0, 0, 1) },
+      input: { hostBoundary: null, localPosition: at(0, 0, 0), maxPosition: at(0, 0, 1), deckSupportsInstructorPositionSync: false },
       expected: { nextHostBoundary: at(0, 0, 1), sendBoundary: null },
+    },
+    {
+      name: 'deck accepts syncInstructorPosition, Back to an earlier slide: no takeover (the host forwards the instructor position)',
+      input: { hostBoundary: null, localPosition: at(11), maxPosition: at(13, 0, 2), deckSupportsInstructorPositionSync: true },
+      expected: { nextHostBoundary: null, sendBoundary: null },
+    },
+    {
+      name: 'deck accepts syncInstructorPosition, host owns a stale boundary: left to the refresh',
+      input: { hostBoundary: at(11), localPosition: at(10), maxPosition: at(13), deckSupportsInstructorPositionSync: true },
+      expected: { nextHostBoundary: at(11), sendBoundary: null },
     },
   ]
 
   for (const testCase of cases) {
     assert.deepEqual(resolveLocalBacktrackBoundaryTakeover(testCase.input), testCase.expected, testCase.name)
+  }
+})
+
+void test('resolveDeckInstructorPositionSyncSupport decision table', () => {
+  const deckMessage = (version: unknown, extra: Record<string, unknown> = {}) => ({
+    type: 'reveal-sync',
+    version,
+    action: 'ready',
+    role: 'student',
+    source: 'reveal-iframe-sync',
+    payload: {},
+    ...extra,
+  })
+  const cases: Array<{ name: string; previous: boolean; message: unknown; expected: boolean }> = [
+    { name: '2.2.0 deck', previous: false, message: deckMessage('2.2.0'), expected: true },
+    { name: 'later 2.x deck', previous: false, message: deckMessage('2.4.1'), expected: true },
+    { name: '2.1.0 deck', previous: false, message: deckMessage('2.1.0'), expected: false },
+    { name: 'deck reports an older version after a newer one (replaced deck)', previous: true, message: deckMessage('2.1.0'), expected: false },
+    { name: 'deck message without a version keeps the answer', previous: true, message: deckMessage(undefined), expected: true },
+    { name: 'host-built envelope keeps the answer', previous: false, message: deckMessage('2.2.0', { source: 'activebits-syncdeck-host' }), expected: false },
+    { name: 'embedded activity message keeps the answer', previous: true, message: { type: 'activebits-embedded', version: '1.0.0' }, expected: true },
+    { name: 'not an object', previous: false, message: 'ready', expected: false },
+    { name: 'null', previous: true, message: null, expected: true },
+  ]
+  for (const testCase of cases) {
+    assert.equal(resolveDeckInstructorPositionSyncSupport(testCase.previous, testCase.message), testCase.expected, testCase.name)
+  }
+})
+
+void test('resolveBacktrackSuppressedInstructorSync decision table', () => {
+  const at = (h: number, v = 0, f = 0) => ({ h, v, f })
+  const base = {
+    suppressForwardSyncByBacktrack: true,
+    suppressForwardSyncByVerticalIndependence: false,
+    deckSupportsInstructorPositionSync: true,
+    instructorIndices: at(7, 0, 2) as { h: number; v: number; f: number } | null,
+  }
+  const sent = resolveBacktrackSuppressedInstructorSync(base)
+  assert.deepEqual((sent as { payload?: unknown } | null)?.payload, {
+    name: 'syncInstructorPosition',
+    payload: { state: { indexh: 7, indexv: 0, indexf: 2 } },
+  }, 'backtracked student on a 2.2.0 deck gets the instructor position')
+  assert.equal((sent as { type?: unknown }).type, 'reveal-sync')
+  assert.equal((sent as { action?: unknown }).action, 'command')
+
+  const dropped: Array<[string, Partial<typeof base>]> = [
+    ['older deck: the boundary takeover handles it', { deckSupportsInstructorPositionSync: false }],
+    ['not suppressed by a backtrack', { suppressForwardSyncByBacktrack: false }],
+    ['also held back for vertical independence', { suppressForwardSyncByVerticalIndependence: true }],
+    ['command without an instructor position', { instructorIndices: null }],
+  ]
+  for (const [name, override] of dropped) {
+    assert.equal(resolveBacktrackSuppressedInstructorSync({ ...base, ...override }), null, name)
+  }
+})
+
+void test('shouldRetireExpiredInstructorGrant decision table', () => {
+  const at = (h: number, v = 0, f = 0) => ({ h, v, f })
+  const base = {
+    previousGrant: at(14, 0, -1) as { h: number; v: number; f: number } | null,
+    nextGrant: null as { h: number; v: number; f: number } | null,
+    instructorBoundaryCommandForwarded: false,
+    hostBoundary: null as { h: number; v: number; f: number } | null,
+    deckSupportsInstructorPositionSync: true,
+  }
+  const cases: Array<[string, Partial<typeof base>, boolean]> = [
+    ['release expired on a boundary-free payload, 2.2.0 deck: clear it', {}, true],
+    ['older deck: the takeover and refresh handle it', { deckSupportsInstructorPositionSync: false }, false],
+    ['release still in place', { nextGrant: at(14, 0, -1) }, false],
+    ['release replaced by a new one', { nextGrant: at(18, 0, -1) }, false],
+    ['no release before this payload', { previousGrant: null }, false],
+    ['the payload carried its own boundary command', { instructorBoundaryCommandForwarded: true }, false],
+    ['host owns the deck boundary (the refresh moves it)', { hostBoundary: at(14) }, false],
+  ]
+  for (const [name, override, expected] of cases) {
+    assert.equal(shouldRetireExpiredInstructorGrant({ ...base, ...override }), expected, name)
   }
 })
 
@@ -2717,7 +2806,12 @@ function replayHeldBackBoundarySequence(handOffOnForward: boolean): {
   }
 
   // Fragment Back starts a backtrack on the slide.
-  const takeover = resolveLocalBacktrackBoundaryTakeover({ hostBoundary, localPosition: at(6, 0, 1), maxPosition })
+  const takeover = resolveLocalBacktrackBoundaryTakeover({
+    hostBoundary,
+    localPosition: at(6, 0, 1),
+    maxPosition,
+    deckSupportsInstructorPositionSync: false,
+  })
   send(takeover.sendBoundary)
   hostBoundary = takeover.nextHostBoundary
 

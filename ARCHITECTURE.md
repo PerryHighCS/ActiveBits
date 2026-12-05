@@ -441,7 +441,18 @@ through activity-specific props.
   boundary is stale and a forwarded instructor `setState` lands the student exactly at the max
   (for example the instructor moves back to the student's slide), the host forwards it as
   `syncToInstructor` instead (`shouldHandStaleHostBoundaryToInstructorSync`), so the deck drops the
-  stale boundary and follows at the corrected max with no exact lock. The refresh for an
+  stale boundary and follows at the corrected max with no exact lock.
+  Decks running reveal-iframe-sync 2.2.0 or later take a simpler path. The host learns the runtime
+  version from the deck's own messages (`resolveDeckInstructorPositionSyncSupport`, reset to "older
+  runtime" on each iframe load). For such a deck, an instructor sync that a backtrack suppresses is
+  sent as `syncInstructorPosition` instead of being dropped (`resolveBacktrackSuppressedInstructorSync`):
+  the deck records the instructor position, moving its follow-mode boundary and exact fragment lock,
+  without moving the student. A local backtrack then takes no boundary over. Overlay navigation
+  still sends its own boundary, which the refresh keeps in step as above. Position syncs never move
+  an explicit boundary, so when an instructor release expires on a boundary-free payload (a relayed
+  `setState` past it) and the host does not own the deck's boundary, the host sends `clearBoundary`
+  before that payload's position sync (`shouldRetireExpiredInstructorGrant`); the sync then
+  captures the follow-mode boundary at the instructor. The refresh for an
   instructor payload judges this by the deck's position before the payload, since following the
   instructor updates the host's record of the student position before the deck moves. All boundary inputs live in one
   record, `StudentBoundaryState` (`instructorGrant` and `hostBoundary`), owned by the student host.
