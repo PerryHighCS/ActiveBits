@@ -3,7 +3,6 @@ import test from 'node:test'
 import {
   REVEAL_SYNC_PROTOCOL_VERSION,
   assessRevealSyncProtocolCompatibility,
-  supportsInstructorPositionSync,
 } from './revealSyncProtocol.js'
 
 void test('assessRevealSyncProtocolCompatibility accepts matching major versions', () => {
@@ -41,24 +40,27 @@ void test('assessRevealSyncProtocolCompatibility rejects major mismatches', () =
   assert.equal(result.reason, 'major-mismatch')
 })
 
-void test('supportsInstructorPositionSync decision table', () => {
-  const cases: Array<[unknown, boolean, string]> = [
-    ['2.2.0', true, 'first supporting version'],
-    ['2.2.7', true, 'later patch'],
-    ['2.10.0', true, 'two-digit minor compares numerically'],
-    ['2.2', true, 'major.minor only'],
-    ['2.2.0-beta.1', true, 'prerelease suffix'],
-    [' 2.3.1 ', true, 'surrounding whitespace'],
-    ['2.1.9', false, 'older minor'],
-    ['2.0.0', false, 'older runtime'],
-    ['1.9.0', false, 'older major'],
-    ['3.0.0', false, 'unsupported major'],
-    ['', false, 'empty'],
-    ['latest', false, 'not a version'],
-    [null, false, 'missing'],
-    [220, false, 'not a string'],
+void test('assessRevealSyncProtocolCompatibility decision table', () => {
+  const cases: Array<[unknown, string, string]> = [
+    ['2.2.0', 'compatible', 'minimum supported version'],
+    ['2.2.7', 'compatible', 'later patch'],
+    ['2.10.0', 'compatible', 'two-digit minor compares numerically'],
+    ['2.2', 'compatible', 'major.minor only'],
+    ['2.2.0-beta.1', 'compatible', 'prerelease suffix'],
+    [' 2.3.1 ', 'compatible', 'surrounding whitespace'],
+    ['2.1.9', 'below-minimum-version', 'runtime without syncInstructorPosition'],
+    ['2.0.0', 'below-minimum-version', 'older runtime'],
+    ['1.9.0', 'major-mismatch', 'older major'],
+    ['3.0.0', 'major-mismatch', 'newer major'],
+    ['', 'invalid-version', 'empty'],
+    ['latest', 'invalid-version', 'not a version'],
+    ['2', 'invalid-version', 'major only'],
+    [null, 'missing-version', 'missing'],
+    [220, 'missing-version', 'not a string'],
   ]
-  for (const [version, expected, name] of cases) {
-    assert.equal(supportsInstructorPositionSync(version), expected, name)
+  for (const [version, reason, name] of cases) {
+    const result = assessRevealSyncProtocolCompatibility(version)
+    assert.equal(result.reason, reason, name)
+    assert.equal(result.compatible, reason === 'compatible', name)
   }
 })

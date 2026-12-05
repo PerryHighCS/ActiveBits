@@ -145,6 +145,7 @@ Key Value memory. Do not log capability tokens, secrets, or full bearer URLs.
 | High Valkey latency | Place services in the same region, check capacity, then consider a larger Key Value plan. |
 | SyncDeck iframe is blocked | Serve the presentation over HTTPS; ordinary non-loopback HTTP content is blocked from the HTTPS app. |
 | Embedded YouTube reports error 153 | Preserve the SyncDeck referrer policy and allow YouTube resources in any content blocker. |
+| SyncDeck students who step back cannot move forward to the instructor | Presentations must load syncdeck-reveal 2.2.0 or later. Look for `warn_instructor_ws_payload_incompatible_protocol` with reason `below-minimum-version` in the logs, and update the deck's bundled runtime or load it from the SyncDeck-Reveal GitHub Pages build. |
 
 ## Backup and recovery
 

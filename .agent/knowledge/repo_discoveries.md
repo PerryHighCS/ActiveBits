@@ -15,8 +15,8 @@ Use this log for durable findings that future contributors and agents should reu
 
 - Date: 2026-12-05
 - Area: activities
-- Discovery: When an instructor sync reaches `SyncDeckStudent` before the presentation iframe is ready, the host records the instructor position as the student's local position. The deck's `ready` status then reports the slide it started on (slide 0, or the URL hash slide), and the host treats that as a local move backward, which turns on the backtrack opt-out (and, since the keyboard-backtrack fix, takes the boundary over). Seen in Chromium in `student-boundary-navigation.spec.ts`; WebKit's ordering usually avoids it.
-- Why it matters: It self-heals, since the queued instructor `setState` moves the deck to the instructor slide and the opt-out resets at the max. But browser tests must not assume the first host-issued boundary command comes after the student's first key press, and logs from a student's first load can show a backtrack the student did not make.
+- Discovery: When an instructor sync reaches `SyncDeckStudent` before the presentation iframe is ready, the host records the instructor position as the student's local position. The deck's `ready` status then reports the slide it started on (slide 0, or the URL hash slide), and the host treats that as a local move backward, which turns on the backtrack opt-out (since #410 the host sends no boundary for a keyboard backtrack, so only the opt-out is affected). Seen in Chromium in `student-boundary-navigation.spec.ts`; WebKit's ordering usually avoids it.
+- Why it matters: It self-heals, since the queued instructor `setState` moves the deck to the instructor slide and the opt-out resets at the max. But browser tests should start from a `syncToInstructor` so the student is not backtracked, and logs from a student's first load can show a backtrack the student did not make.
 - Evidence: `[SyncDeck][StudentLocalIndicesUpdate]` from 6 to 0 right after the first inbound `setState` in the Chromium run.
 - Follow-up action: Consider ignoring the `ready` status as a local move when deciding the backtrack opt-out.
 - Owner:
@@ -1928,8 +1928,8 @@ Use this log for durable findings that future contributors and agents should reu
 
 - Date: 2026-12-05
 - Area: activities (SyncDeck student host <-> syncdeck-reveal runtime)
-- Discovery: Every reveal-iframe-sync message a deck posts carries the runtime's `IFRAME_SYNC_VERSION` as the envelope `version` (2.2.0 added `syncInstructorPosition`). The host-side `REVEAL_SYNC_PROTOCOL_VERSION` (2.1.0) is only what ActiveBits stamps on messages it builds, and the compatibility check is major-only, so feature detection must read the deck's messages (`source: 'reveal-iframe-sync'`), not the host constant. Decks load the runtime from GitHub Pages or a bundled copy, so old and new runtimes coexist.
-- Why it matters: Gate new runtime commands per loaded deck and reset the answer on iframe load; keep the older-runtime path until bundled copies are gone.
-- Evidence: `resolveDeckInstructorPositionSyncSupport` in `activities/syncdeck/client/student/SyncDeckStudent.tsx`; SyncDeck-Reveal#28.
-- Follow-up action: Retire the host boundary takeover once no deck in use loads a pre-2.2.0 runtime.
+- Discovery: Every reveal-iframe-sync message a deck posts carries the runtime's `IFRAME_SYNC_VERSION` as the envelope `version` (2.2.0 added `syncInstructorPosition`). The host-side `REVEAL_SYNC_PROTOCOL_VERSION` is only what ActiveBits stamps on messages it builds; a deck's runtime version is the envelope `version` of its own messages (`source: 'reveal-iframe-sync'`). Decks load the runtime from GitHub Pages or a bundled copy, so a stale bundled copy can lag behind the published one.
+- Why it matters: To require a newer runtime, raise `REVEAL_SYNC_PROTOCOL_MIN_VERSION` (logged as `below-minimum-version`) rather than detecting features per deck. Per-deck detection was tried for 2.2.0 and removed once 2.1.0 decks were retired: decisions made for payloads queued before the deck reported its version needed extra rules.
+- Evidence: `activities/syncdeck/shared/revealSyncProtocol.ts`; SyncDeck-Reveal#28; ActiveBits #410.
+- Follow-up action: None.
 - Owner: Claude
