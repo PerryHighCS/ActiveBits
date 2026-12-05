@@ -431,10 +431,14 @@ through activity-specific props.
   same way (`resolveLocalBacktrackBoundaryTakeover`): a backtracked student no longer receives
   instructor `setState` syncs, which are what advance the runtime's follow-mode boundary, so without
   a host boundary the student could not move past the instructor's position from when they went
-  back. The takeover sends nothing when the runtime would count the student as past the max
-  (`isPositionPastRequestedBoundary`, for example a fragment Back on an end-of-slide release
-  slide), since `setStudentBoundary` would snap them back; it records the max as host-owned
-  instead. All boundary inputs live in one
+  back. The host never sends its boundary while the student is on that boundary's top-level slide
+  (`shouldDeferHostBoundary`): after every command but a position sync, the runtime resets the
+  exact lock to the student's current position on the boundary slide, so the boundary would lock
+  a student who is behind it at their current fragment. The takeover records the max as
+  host-owned without sending it, and the refresh, which also runs on the student's own position
+  updates, sends a held-back boundary once the student leaves that slide. The refresh for an
+  instructor payload judges this by the deck's position before the payload, since following the
+  instructor updates the host's record of the student position before the deck moves. All boundary inputs live in one
   record, `StudentBoundaryState` (`instructorGrant` and `hostBoundary`), owned by the student host.
   The effective max is never stored: it is always derived from the last instructor position and the
   grant (`resolveStudentEffectiveMaxPosition`). The grant only changes on payloads that state it, an
