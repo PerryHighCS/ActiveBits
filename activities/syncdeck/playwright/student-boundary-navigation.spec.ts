@@ -1,4 +1,4 @@
-import { expect, test, type Browser, type BrowserContext, type Frame, type Page } from '@playwright/test'
+import { expect, test, type Browser, type BrowserContext, type ConsoleMessage, type Frame, type Page } from '@playwright/test'
 
 /**
  * Browser regression for the SyncDeck student host <-> presentation boundary
@@ -11,12 +11,23 @@ import { expect, test, type Browser, type BrowserContext, type Frame, type Page 
  * - remote commands skip enforcement; a local (keyboard) move past the boundary
  *   snaps back to it;
  * - `syncToInstructor` drops the explicit boundary;
+ * - slide FRAGMENT_SLIDE_H has fragments `f` -1..LAST_FRAGMENT_F. As in the runtime, a
+ *   boundary on that slide keeps the requested fragment as an exact lock (local
+ *   Forward stops there), a follow-mode `setState` sets the lock to the synced
+ *   fragment, and `setStudentBoundary` snaps a student who is past the requested
+ *   position (a later slide, or a later fragment on the boundary slide) back to it.
+ *   After any other command, including `setStudentBoundary`, a student on the
+ *   boundary slide has the lock reset to their current fragment
+ *   (`syncExactBoundaryFragmentLock`);
+ * - like the runtime, it reports its position after a remote position command;
  * - like Reveal.js hash navigation, the current slide survives a reload.
  * It keeps a command log so the test can check what reached the iframe and in
  * which order.
  */
 const DECK_URL = 'https://slides.example/boundary-deck/'
 const SLIDE_COUNT = 20
+const FRAGMENT_SLIDE_H = 9
+const LAST_FRAGMENT_F = 2
 
 const FIXTURE_DECK_HTML = `<!DOCTYPE html>
 <html><head><title>Boundary fixture deck</title></head>
@@ -24,9 +35,11 @@ const FIXTURE_DECK_HTML = `<!DOCTYPE html>
 <script>
   // Like Reveal.js with hash navigation, the current slide survives a reload.
   const restoredH = Number.parseInt(window.location.hash.replace('#/', ''), 10)
-  const state = { h: Number.isFinite(restoredH) ? restoredH : 0, max: null, explicit: false, log: [] }
+  const FS = ${FRAGMENT_SLIDE_H}
+  const LAST_F = ${LAST_FRAGMENT_F}
+  const state = { h: Number.isFinite(restoredH) ? restoredH : 0, f: -1, max: null, exactF: null, explicit: false, log: [] }
   window.__deck = state
-  const indices = () => ({ h: state.h, v: 0, f: 0 })
+  const indices = () => ({ h: state.h, v: 0, f: state.h === FS ? state.f : 0 })
   const post = (action, payload) => window.parent.postMessage({
     type: 'reveal-sync', version: '2.1.0', action, role: 'student',
     source: 'reveal-iframe-sync', ts: Date.now(), payload,
@@ -38,13 +51,23 @@ const FIXTURE_DECK_HTML = `<!DOCTYPE html>
   const render = () => {
     document.getElementById('slide').textContent = 'Slide ' + state.h
     document.body.dataset.h = String(state.h)
+    document.body.dataset.f = String(state.f)
     document.body.dataset.max = state.max == null ? '' : String(state.max)
     window.history.replaceState(null, '', '#/' + state.h)
   }
   const localMove = (delta) => {
-    const next = state.h + delta
-    if (next < 0 || next >= ${SLIDE_COUNT}) return
-    state.h = state.max != null && next > state.max ? state.max : next
+    const nextF = state.f + delta
+    if (state.h === FS && nextF >= -1 && nextF <= LAST_F) {
+      if (delta > 0 && state.max === FS && state.exactF != null && nextF > state.exactF) return
+      state.f = nextF
+    } else {
+      const next = state.h + delta
+      if (next < 0 || next >= ${SLIDE_COUNT}) return
+      const target = state.max != null && next > state.max ? state.max : next
+      if (target === state.h) return
+      state.h = target
+      if (state.h === FS) state.f = delta > 0 ? -1 : LAST_F
+    }
     render()
     post('state', status())
   }
@@ -54,20 +77,37 @@ const FIXTURE_DECK_HTML = `<!DOCTYPE html>
   })
   window.addEventListener('message', (event) => {
     const message = event.data
+    if (message && message.type === 'test-barrier') {
+      state.log.push('barrier:' + message.id)
+      return
+    }
     if (!message || message.type !== 'reveal-sync' || message.action !== 'command') return
     const name = message.payload && message.payload.name
+    let remoteMoved = false
     const payload = (message.payload && message.payload.payload) || {}
     if (name === 'setState' || name === 'syncToInstructor') {
       const target = payload.state && Number.isFinite(payload.state.indexh) ? payload.state.indexh : state.h
       if (name === 'syncToInstructor') state.explicit = false
       state.h = target
+      if (target === FS) state.f = Number.isFinite(payload.state.indexf) ? payload.state.indexf : -1
       if (!state.explicit) state.max = target
+      if (state.max === FS && target === FS) state.exactF = state.f
       state.log.push(name + ':' + target)
+      // Like the runtime, report the position a remote move landed on.
+      remoteMoved = true
     } else if (name === 'setStudentBoundary' || name === 'allowStudentForwardTo') {
       const target = payload.indices || payload
+      const targetV = Number.isFinite(target.v) ? target.v : 0
+      const targetF = Number.isFinite(target.f) ? target.f : -1
+      const past = state.h > target.h
+        || (state.h === target.h && target.h === FS && targetV === 0 && state.f > targetF)
       state.max = target.h
       state.explicit = true
-      if (state.h > state.max) state.h = state.max
+      state.exactF = target.h === FS && targetV === 0 ? targetF : null
+      if (past) {
+        state.h = target.h
+        if (target.h === FS) state.f = targetF
+      }
       state.log.push(name + ':' + target.h)
       post('studentBoundaryChanged', { reason: name, studentBoundary: { h: state.max, v: 0, f: -1 } })
     } else if (name === 'clearBoundary') {
@@ -78,7 +118,11 @@ const FIXTURE_DECK_HTML = `<!DOCTYPE html>
     } else {
       state.log.push(String(name))
     }
+    if (name !== 'setState' && name !== 'syncToInstructor' && state.max === FS && state.h === FS) {
+      state.exactF = state.f
+    }
     render()
+    if (remoteMoved) post('state', status())
   })
   render()
   // Reveal.js announces ready after the deck initializes, which is after the
@@ -135,8 +179,8 @@ async function connectInstructorSocket(page: Page, session: CreatedSession): Pro
 }
 
 /** Broadcasts an instructor deck `state` envelope, as the instructor's deck iframe would. */
-async function sendInstructorState(page: Page, h: number, studentBoundaryH: number | null): Promise<void> {
-  await page.evaluate(({ h, studentBoundaryH }) => {
+async function sendInstructorState(page: Page, h: number, studentBoundaryH: number | null, f = 0): Promise<void> {
+  await page.evaluate(({ h, studentBoundaryH, f }) => {
     const ws = (window as unknown as { __instructorSocket: WebSocket }).__instructorSocket
     ws.send(JSON.stringify({
       type: 'syncdeck-state-update',
@@ -148,12 +192,12 @@ async function sendInstructorState(page: Page, h: number, studentBoundaryH: numb
         source: 'reveal-iframe-sync',
         ts: Date.now(),
         payload: {
-          indices: { h, v: 0, f: 0 },
+          indices: { h, v: 0, f },
           studentBoundary: studentBoundaryH == null ? null : { h: studentBoundaryH, v: 0, f: -1 },
         },
       },
     }))
-  }, { h, studentBoundaryH })
+  }, { h, studentBoundaryH, f })
 }
 
 /**
@@ -178,6 +222,29 @@ async function sendInstructorSetStateRelay(page: Page, h: number): Promise<void>
   }, h)
 }
 
+/**
+ * Broadcasts an instructor `syncToInstructor` command. It clears any boundary the
+ * student host took over (including one taken during page load, when the deck's
+ * ready status can read as a backtrack), so a test starts from follow mode.
+ */
+async function sendInstructorSyncToInstructor(page: Page, h: number, f: number): Promise<void> {
+  await page.evaluate(({ h, f }) => {
+    const ws = (window as unknown as { __instructorSocket: WebSocket }).__instructorSocket
+    ws.send(JSON.stringify({
+      type: 'syncdeck-state-update',
+      payload: {
+        type: 'reveal-sync',
+        version: '2.1.0',
+        action: 'command',
+        role: 'instructor',
+        source: 'activebits-syncdeck-host',
+        ts: Date.now(),
+        payload: { name: 'syncToInstructor', payload: { state: { indexh: h, indexv: 0, indexf: f } } },
+      },
+    }))
+  }, { h, f })
+}
+
 async function openStudent(page: Page, sessionId: string): Promise<Frame> {
   await page.goto(`/${sessionId}`)
   await page.getByRole('textbox', { name: 'Display Name *' }).fill('Ada')
@@ -195,10 +262,10 @@ function deckFrame(page: Page): Frame {
   return frame
 }
 
-async function deckState(frame: Frame): Promise<{ h: number; max: number | null; explicit: boolean; log: string[] }> {
+async function deckState(frame: Frame): Promise<{ h: number; f: number; max: number | null; explicit: boolean; log: string[] }> {
   return await frame.evaluate(() => {
-    const state = (window as unknown as { __deck: { h: number; max: number | null; explicit: boolean; log: string[] } }).__deck
-    return { h: state.h, max: state.max, explicit: state.explicit, log: [...state.log] }
+    const state = (window as unknown as { __deck: { h: number; f: number; max: number | null; explicit: boolean; log: string[] } }).__deck
+    return { h: state.h, f: state.f, max: state.max, explicit: state.explicit, log: [...state.log] }
   })
 }
 
@@ -206,6 +273,92 @@ async function pressInDeck(frame: Frame, key: 'ArrowLeft' | 'ArrowRight'): Promi
   await frame.evaluate((pressedKey) => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: pressedKey }))
   }, key)
+}
+
+interface ReportedIndices {
+  h: number
+  v: number
+  f: number
+}
+
+/**
+ * Collects the indices a student-host console event reports under \`field\`, so a
+ * wait can match the event for one specific position instead of any earlier one.
+ */
+function collectHostReports(page: Page, label: string, field: string): { reports: ReportedIndices[]; stop: () => void } {
+  const reports: ReportedIndices[] = []
+  const onConsole = (message: ConsoleMessage) => {
+    if (!message.text().includes(label)) {
+      return
+    }
+    void message.args()[1]?.jsonValue().then((details: unknown) => {
+      const indices = (details as Record<string, unknown> | null)?.[field] as ReportedIndices | null | undefined
+      if (indices) {
+        reports.push(indices)
+      }
+    }).catch(() => undefined)
+  }
+  page.on('console', onConsole)
+  return { reports, stop: () => page.off('console', onConsole) }
+}
+
+/**
+ * Presses a key in the deck and waits until the student host has handled the
+ * position update for that key press (matched by the position it reports), so
+ * any boundary command it sends in response is already on its way before the
+ * test's next step.
+ */
+async function pressAndAwaitHost(page: Page, frame: Frame, key: 'ArrowLeft' | 'ArrowRight'): Promise<void> {
+  const { reports, stop } = collectHostReports(page, '[SyncDeck][StudentLocalIndicesUpdate]', 'localIndices')
+  try {
+    await pressInDeck(frame, key)
+    const { h, f } = await deckState(frame)
+    const expectedF = h === FRAGMENT_SLIDE_H ? f : 0
+    await expect.poll(() => reports.some((indices) => indices.h === h && indices.f === expectedF)).toBe(true)
+  } finally {
+    stop()
+  }
+  await flushHostToDeck(page, frame)
+}
+
+/**
+ * Sends an instructor state update and waits until the student host has handled
+ * it (matched by the instructor position it reports), then until everything the
+ * host sent the deck in response has arrived.
+ */
+async function sendInstructorStateAndAwaitHost(
+  instructorPage: Page,
+  studentPage: Page,
+  frame: Frame,
+  h: number,
+  studentBoundaryH: number | null,
+  f = 0,
+): Promise<void> {
+  const { reports, stop } = collectHostReports(studentPage, '[SyncDeck][StudentInboundInstructorIndices]', 'instructorIndices')
+  try {
+    await sendInstructorState(instructorPage, h, studentBoundaryH, f)
+    await expect.poll(() => reports.some((indices) => indices.h === h && indices.f === f)).toBe(true)
+  } finally {
+    stop()
+  }
+  await flushHostToDeck(studentPage, frame)
+}
+
+let barrierCount = 0
+
+/**
+ * Waits until every message the student page has already posted to the deck has
+ * arrived: messages from one window to another are delivered in order, so a
+ * barrier posted now is logged after them.
+ */
+async function flushHostToDeck(page: Page, frame: Frame): Promise<void> {
+  barrierCount += 1
+  const id = barrierCount
+  await page.evaluate((barrierId) => {
+    const deck = document.querySelector<HTMLIFrameElement>('iframe[title="SyncDeck Student Presentation"]')
+    deck?.contentWindow?.postMessage({ type: 'test-barrier', id: barrierId }, '*')
+  }, id)
+  await expect.poll(async () => (await deckState(frame)).log).toContain(`barrier:${id}`)
 }
 
 async function setUp(browser: Browser, activitySlideH: number) {
@@ -239,11 +392,12 @@ async function pressRepeatedly(frame: Frame, key: 'ArrowLeft' | 'ArrowRight', ti
   }
 }
 
-async function expectDeck(frame: Frame, expected: { h?: number; max?: number | null }): Promise<void> {
+async function expectDeck(frame: Frame, expected: { h?: number; f?: number; max?: number | null }): Promise<void> {
   await expect.poll(async () => {
     const state = await deckState(frame)
     return {
       ...(expected.h === undefined ? {} : { h: state.h }),
+      ...(expected.f === undefined ? {} : { f: state.f }),
       ...(expected.max === undefined ? {} : { max: state.max }),
     }
   }).toEqual(expected)
@@ -299,6 +453,168 @@ test.describe('SyncDeck student boundary navigation', () => {
       await expectDeck(frame, { h: 3 })
       await pressRepeatedly(frame, 'ArrowRight', 5)
       await expectDeck(frame, { h: 5, max: 5 })
+    } finally {
+      await close()
+    }
+  })
+
+  test('keyboard Back alone, then an instructor advance, still lets the student reach the instructor', async ({ browser }) => {
+    const { instructorPage, sessionId, studentPage, close } = await setUp(browser, 3)
+    try {
+      await sendInstructorState(instructorPage, 6, null)
+      const frame = await openStudent(studentPage, sessionId)
+      await expectDeck(frame, { h: 6, max: 6 })
+
+      // Keyboard Back with no overlay navigation first: the host stops forwarding the
+      // instructor's moves, so it must hold its own boundary at the instructor's slide.
+      // (The host can already take it over during load, when the deck's ready status
+      // reports the slide it started on, so check the deck's state, not one command.)
+      await pressRepeatedly(frame, 'ArrowLeft', 2)
+      await expectDeck(frame, { h: 4, max: 6 })
+      await expect.poll(async () => (await deckState(frame)).explicit).toBe(true)
+
+      // The instructor advances: the backtracked student is not moved, but the host
+      // advances its boundary before the relayed move is dropped.
+      const beforeAdvance = (await deckState(frame)).log.length
+      await sendInstructorState(instructorPage, 7, null)
+      await expectDeck(frame, { h: 4, max: 7 })
+      expect(await commandsSince(frame, beforeAdvance)).toEqual(['setStudentBoundary:7'])
+
+      await pressRepeatedly(frame, 'ArrowRight', 5)
+      await expectDeck(frame, { h: 7, max: 7 })
+    } finally {
+      await close()
+    }
+  })
+
+  test('an instructor moving back to the student slide lowers the boundary the host took over', async ({ browser }) => {
+    const { instructorPage, sessionId, studentPage, close } = await setUp(browser, 3)
+    try {
+      await sendInstructorState(instructorPage, 12, null)
+      const frame = await openStudent(studentPage, sessionId)
+      await expectDeck(frame, { h: 12, max: 12 })
+      await sendInstructorSyncToInstructor(instructorPage, 12, 0)
+      await expect.poll(async () => (await deckState(frame)).log).toContain('syncToInstructor:12')
+
+      // Keyboard Back: the host takes the boundary over at the instructor's slide.
+      await pressAndAwaitHost(studentPage, frame, 'ArrowLeft')
+      await expectDeck(frame, { h: 11, max: 12 })
+      await expect.poll(async () => (await deckState(frame)).explicit).toBe(true)
+
+      // The instructor moves back to the student's slide. A boundary sent now would be
+      // held back (the student is on its slide), so the host forwards the sync as
+      // syncToInstructor: the deck drops the stale boundary and follows at slide 11.
+      const beforeReduction = (await deckState(frame)).log.length
+      await sendInstructorStateAndAwaitHost(instructorPage, studentPage, frame, 11, null)
+      expect(await commandsSince(frame, beforeReduction)).toEqual(['syncToInstructor:11'])
+      await expectDeck(frame, { h: 11, max: 11 })
+      expect((await deckState(frame)).explicit).toBe(false)
+
+      // Forward stays on the instructor's slide.
+      await pressInDeck(frame, 'ArrowRight')
+      await expectDeck(frame, { h: 11, max: 11 })
+    } finally {
+      await close()
+    }
+  })
+
+  test('keyboard fragment Back on the instructor slide keeps its fragments, and the boundary follows the instructor', async ({ browser }) => {
+    const { instructorPage, sessionId, studentPage, close } = await setUp(browser, 3)
+    try {
+      await sendInstructorState(instructorPage, FRAGMENT_SLIDE_H, null, 2)
+      const frame = await openStudent(studentPage, sessionId)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 2, max: FRAGMENT_SLIDE_H })
+      await sendInstructorSyncToInstructor(instructorPage, FRAGMENT_SLIDE_H, 2)
+      await expect.poll(async () => (await deckState(frame)).log).toContain(`syncToInstructor:${FRAGMENT_SLIDE_H}`)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 2, max: FRAGMENT_SLIDE_H })
+
+      // Fragment Back then Forward on the instructor's slide. A host boundary sent while
+      // the student is on its slide would lock them at fragment 1 (the runtime resets the
+      // lock to the current fragment after the command), so Forward must still reach 2.
+      await pressAndAwaitHost(studentPage, frame, 'ArrowLeft')
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 1 })
+      await pressInDeck(frame, 'ArrowRight')
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 2 })
+
+      // Back again; the instructor moves on. The backtracked student stays put, the
+      // host moves the boundary to the new slide, and Forward reaches it.
+      await pressInDeck(frame, 'ArrowLeft')
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 1 })
+      await sendInstructorState(instructorPage, FRAGMENT_SLIDE_H + 1, null)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 1, max: FRAGMENT_SLIDE_H + 1 })
+      await pressRepeatedly(frame, 'ArrowRight', 4)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H + 1, max: FRAGMENT_SLIDE_H + 1 })
+
+      // Caught up and following, with the host still owning the boundary: the next
+      // instructor slide must move the boundary before the relayed move, or the deck
+      // keeps the old one and a local move snaps the student back to it.
+      await sendInstructorState(instructorPage, FRAGMENT_SLIDE_H + 2, null)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H + 2, max: FRAGMENT_SLIDE_H + 2 })
+      await pressInDeck(frame, 'ArrowRight')
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H + 2, max: FRAGMENT_SLIDE_H + 2 })
+    } finally {
+      await close()
+    }
+  })
+
+  test('keyboard Back to an earlier slide still reaches the fragments the instructor has shown', async ({ browser }) => {
+    const { instructorPage, sessionId, studentPage, close } = await setUp(browser, 3)
+    try {
+      await sendInstructorState(instructorPage, FRAGMENT_SLIDE_H, null, 1)
+      const frame = await openStudent(studentPage, sessionId)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 1, max: FRAGMENT_SLIDE_H })
+      await sendInstructorSyncToInstructor(instructorPage, FRAGMENT_SLIDE_H, 1)
+      await expect.poll(async () => (await deckState(frame)).log).toContain(`syncToInstructor:${FRAGMENT_SLIDE_H}`)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 1, max: FRAGMENT_SLIDE_H })
+
+      // Back past the slide start to the previous slide, then Forward again: the
+      // host boundary carries the instructor's fragment, so fragments 0 and 1 show
+      // and fragment 2 stays locked.
+      await pressRepeatedly(frame, 'ArrowLeft', 3)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H - 1 })
+      await pressRepeatedly(frame, 'ArrowRight', 4)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 1, max: FRAGMENT_SLIDE_H })
+
+      // Back again, then the instructor shows the next fragment. The backtracked
+      // student gets no instructor setState, so the host moves its boundary to the
+      // new fragment and Forward reaches it.
+      await pressRepeatedly(frame, 'ArrowLeft', 2)
+      await pressAndAwaitHost(studentPage, frame, 'ArrowLeft')
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H - 1 })
+      const beforeAdvance = (await deckState(frame)).log.length
+      await sendInstructorStateAndAwaitHost(instructorPage, studentPage, frame, FRAGMENT_SLIDE_H, null, 2)
+      expect(await commandsSince(frame, beforeAdvance)).toEqual([`setStudentBoundary:${FRAGMENT_SLIDE_H}`])
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H - 1 })
+      await pressRepeatedly(frame, 'ArrowRight', 5)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 2 })
+    } finally {
+      await close()
+    }
+  })
+
+  test('a boundary held back while the student is on its slide is sent once they leave it', async ({ browser }) => {
+    const { instructorPage, sessionId, studentPage, close } = await setUp(browser, 3)
+    try {
+      await sendInstructorState(instructorPage, FRAGMENT_SLIDE_H, null, 1)
+      const frame = await openStudent(studentPage, sessionId)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 1, max: FRAGMENT_SLIDE_H })
+      await sendInstructorSyncToInstructor(instructorPage, FRAGMENT_SLIDE_H, 1)
+      await expect.poll(async () => (await deckState(frame)).log).toContain(`syncToInstructor:${FRAGMENT_SLIDE_H}`)
+
+      // Fragment Back, then the instructor shows the next fragment while the student is
+      // still on the slide: the host holds the new boundary back.
+      await pressAndAwaitHost(studentPage, frame, 'ArrowLeft')
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 0 })
+      const beforeAdvance = (await deckState(frame)).log.length
+      await sendInstructorStateAndAwaitHost(instructorPage, studentPage, frame, FRAGMENT_SLIDE_H, null, 2)
+      expect(await commandsSince(frame, beforeAdvance)).toEqual([])
+
+      // Leaving the slide sends it, so coming back the student reaches the new fragment.
+      await pressRepeatedly(frame, 'ArrowLeft', 2)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H - 1 })
+      await expect.poll(async () => commandsSince(frame, beforeAdvance)).toEqual([`setStudentBoundary:${FRAGMENT_SLIDE_H}`])
+      await pressRepeatedly(frame, 'ArrowRight', 5)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 2 })
     } finally {
       await close()
     }

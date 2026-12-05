@@ -736,14 +736,20 @@ function buildClearBoundaryCommand(message: RevealSyncEnvelope): RevealCommandMe
   return buildBoundaryCommandEnvelope(message, 'clearBoundary')
 }
 
+/**
+ * A boundary this host issues itself carries the exact position it allows. The
+ * reveal-iframe-sync runtime stores the boundary per horizontal slide but keeps
+ * the requested top-level fragment as an exact lock on that slide, so an
+ * end-of-slide `f: -1` would hide every fragment the instructor has shown there.
+ */
 function buildOutboundSetStudentBoundaryCommand(
   indices: { h: number; v: number; f: number },
 ): Record<string, unknown> {
   return buildRevealCommandMessage('setStudentBoundary', {
     indices: {
       h: indices.h,
-      v: 0,
-      f: CANONICAL_BOUNDARY_FRAGMENT_INDEX,
+      v: indices.v,
+      f: indices.f,
     },
   })
 }
@@ -925,13 +931,42 @@ type BoundaryIndices = { h: number; v: number; f: number }
 export interface StudentBoundaryState {
   /** Instructor-owned explicit release (end-of-slide form), or null when none is in effect. */
   instructorGrant: BoundaryIndices | null
-  /** Horizontal index of the explicit boundary this host last sent to the deck itself, or null. */
-  hostBoundaryH: number | null
+  /**
+   * Position of the boundary this host owns in the deck (one it sent, or one a
+   * same-slide backtrack left in place), or null when the host owns none.
+   */
+  hostBoundary: BoundaryIndices | null
 }
 
 export const INITIAL_STUDENT_BOUNDARY_STATE: StudentBoundaryState = {
   instructorGrant: null,
-  hostBoundaryH: null,
+  hostBoundary: null,
+}
+
+function isSameBoundaryPosition(a: BoundaryIndices | null, b: BoundaryIndices | null): boolean {
+  if (a == null || b == null) {
+    return a === b
+  }
+  return a.h === b.h && a.v === b.v && a.f === b.f
+}
+
+/**
+ * True when a host-issued boundary must wait because the student is on that
+ * boundary's top-level slide.
+ *
+ * After every command except a position sync (`setState`, `syncToInstructor`,
+ * `slide`), including `setStudentBoundary` itself, the reveal-iframe-sync runtime
+ * resets the exact fragment lock to the student's current position whenever the
+ * student is on the boundary's top-level slide (`syncExactBoundaryFragmentLock`).
+ * A boundary sent then would lock a student who is behind it at their current
+ * fragment, and snap one who is past it. Sent while the student is on another
+ * slide (or down a vertical stack), it keeps the requested exact position.
+ */
+export function shouldDeferHostBoundary(
+  localPosition: BoundaryIndices | null,
+  boundary: BoundaryIndices,
+): boolean {
+  return localPosition != null && localPosition.h === boundary.h && localPosition.v === 0
 }
 
 /**
@@ -2046,36 +2081,135 @@ export function buildStudentLocalNavigationPayloads(params: {
  * `setState` syncs. Without a refresh the iframe keeps the old max while
  * instructor syncs pull the student past it; the student's next local move then
  * trips the runtime's boundary enforcement, which snaps them back to the stale
- * boundary slide and hides the forward control.
+ * boundary slide and hides the forward control. The refresh also follows
+ * fragment and vertical moves on the same slide: the runtime's exact lock on the
+ * boundary slide comes from the requested fragment, and a backtracked student
+ * receives no instructor `setState` that would move it.
  *
- * Owner: SyncDeck student host. Invariant: while `hostLocalBoundaryH` is set,
- * the iframe's explicit boundary horizontal index equals the latest effective
- * instructor max. An instructor-owned boundary command (set or clear) takes the
- * boundary over, so the host stops tracking it.
+ * Call it on every inbound instructor payload and on every local position update
+ * from the deck. A boundary that `shouldDeferHostBoundary` holds back is not
+ * recorded, so a later call sends it once the student leaves that slide.
+ *
+ * Owner: SyncDeck student host. Invariant: while `hostLocalBoundary` is set, the
+ * iframe holds a host-owned boundary at that position (one the host sent, or the
+ * follow-mode boundary a same-slide backtrack left in place; see
+ * `resolveLocalBacktrackBoundaryTakeover`). An instructor-owned boundary command
+ * (set or clear) takes the boundary over, so the host stops tracking it.
  */
 export function resolveHostLocalBoundaryRefresh(params: {
-  hostLocalBoundaryH: number | null
+  hostLocalBoundary: BoundaryIndices | null
   instructorBoundaryCommandForwarded: boolean
-  maxPosition: { h: number; v: number; f: number } | null
+  maxPosition: BoundaryIndices | null
+  localPosition: BoundaryIndices | null
 }): {
-  nextHostLocalBoundaryH: number | null
-  refreshBoundary: { h: number; v: number; f: number } | null
+  nextHostLocalBoundary: BoundaryIndices | null
+  refreshBoundary: BoundaryIndices | null
 } {
-  const { hostLocalBoundaryH, instructorBoundaryCommandForwarded, maxPosition } = params
-  if (hostLocalBoundaryH == null || instructorBoundaryCommandForwarded) {
-    return { nextHostLocalBoundaryH: null, refreshBoundary: null }
+  const { hostLocalBoundary, instructorBoundaryCommandForwarded, maxPosition, localPosition } = params
+  if (hostLocalBoundary == null || instructorBoundaryCommandForwarded) {
+    return { nextHostLocalBoundary: null, refreshBoundary: null }
   }
 
-  if (!maxPosition || maxPosition.h === hostLocalBoundaryH) {
-    return { nextHostLocalBoundaryH: hostLocalBoundaryH, refreshBoundary: null }
+  if (
+    !maxPosition
+    || isSameBoundaryPosition(maxPosition, hostLocalBoundary)
+    || shouldDeferHostBoundary(localPosition, maxPosition)
+  ) {
+    return { nextHostLocalBoundary: hostLocalBoundary, refreshBoundary: null }
   }
 
-  return { nextHostLocalBoundaryH: maxPosition.h, refreshBoundary: maxPosition }
+  return { nextHostLocalBoundary: maxPosition, refreshBoundary: maxPosition }
 }
 
 /**
- * Horizontal index of the host-issued boundary the iframe will hold once the
- * pending payload queue is flushed, or null when it will hold none.
+ * Boundary takeover when a local (keyboard, touch or deck control) move starts a
+ * student backtrack.
+ *
+ * While the student is backtracked the host stops forwarding instructor
+ * `setState` syncs, and without an explicit boundary those syncs are the only
+ * thing that advances the reveal-iframe-sync follow-mode boundary. A student who
+ * went back with the deck's own controls would otherwise keep the boundary of the
+ * instructor's position at the time they went back, and could not move forward
+ * past it after the instructor advanced. Taking the boundary over, as overlay
+ * navigation does, lets `resolveHostLocalBoundaryRefresh` keep it at the
+ * instructor's effective max.
+ *
+ * Owner: SyncDeck student host. Call it only for a local move that started a
+ * backtrack. Rules:
+ * - On another slide than the max's top-level slide, send `setStudentBoundary(max)`
+ *   now. It keeps its exact position, so the instructor's shown fragments stay
+ *   reachable.
+ * - On the max's top-level slide (a fragment backtrack), send nothing
+ *   (`shouldDeferHostBoundary`): the runtime would lock the student at their
+ *   current fragment. With no host boundary the deck holds the follow-mode
+ *   boundary at the max, so record the max as host-owned. A stale host boundary
+ *   stays recorded, so the refresh still sends the max once the student moves to
+ *   another slide.
+ * - With no effective max, or when the host already owns that boundary, change
+ *   nothing.
+ */
+export function resolveLocalBacktrackBoundaryTakeover(params: {
+  hostBoundary: BoundaryIndices | null
+  localPosition: BoundaryIndices
+  maxPosition: BoundaryIndices | null
+}): {
+  nextHostBoundary: BoundaryIndices | null
+  sendBoundary: BoundaryIndices | null
+} {
+  const { hostBoundary, localPosition, maxPosition } = params
+  if (!maxPosition || isSameBoundaryPosition(hostBoundary, maxPosition)) {
+    return { nextHostBoundary: hostBoundary, sendBoundary: null }
+  }
+  if (shouldDeferHostBoundary(localPosition, maxPosition)) {
+    // Keep a stale host boundary: the deck still holds it, and recording the max
+    // would make the refresh treat the held-back update as already sent.
+    return { nextHostBoundary: hostBoundary ?? maxPosition, sendBoundary: null }
+  }
+  return { nextHostBoundary: maxPosition, sendBoundary: maxPosition }
+}
+
+/**
+ * True when a forwarded instructor \`setState\` must go to the deck as
+ * \`syncToInstructor\` to hand a stale host boundary back to follow mode.
+ *
+ * \`shouldDeferHostBoundary\` holds a new boundary back while the student is on
+ * its top-level slide, so when the instructor's max comes down to that slide
+ * (or moves on it) the deck keeps the stale explicit host boundary, and a
+ * forwarded \`setState\` does not move an explicit boundary. When the forwarded
+ * sync lands the student exactly at the effective max, \`syncToInstructor\`
+ * clears the explicit boundary and captures the follow-mode boundary at that
+ * position: the deck enforces the corrected max with no exact lock left at an
+ * earlier fragment. Syncs that land elsewhere, and suppressed ones, keep the
+ * deferral.
+ *
+ * Owner: SyncDeck student host. Call it after the boundary refresh for each
+ * instructor command about to be forwarded; when it returns true the host no
+ * longer owns a boundary.
+ */
+export function shouldHandStaleHostBoundaryToInstructorSync(params: {
+  hostBoundary: BoundaryIndices | null
+  forwardedCommandName: string | null
+  landingPosition: BoundaryIndices | null
+  maxPosition: BoundaryIndices | null
+}): boolean {
+  const { hostBoundary, forwardedCommandName, landingPosition, maxPosition } = params
+  return hostBoundary != null
+    && forwardedCommandName === 'setState'
+    && maxPosition != null
+    && !isSameBoundaryPosition(hostBoundary, maxPosition)
+    && isSameBoundaryPosition(landingPosition, maxPosition)
+}
+
+/** The same reveal command envelope with its command renamed to \`syncToInstructor\`. */
+export function toSyncToInstructorCommand(command: object): Record<string, unknown> {
+  const payload = (command as { payload?: unknown }).payload
+  const inner = isPlainObject(payload) ? payload : {}
+  return { ...command, payload: { ...inner, name: 'syncToInstructor' } }
+}
+
+/**
+ * Position of the host-issued boundary the iframe will hold once the pending
+ * payload queue is flushed, or null when it will hold none.
  *
  * Payloads sent before the presentation signals ready are queued and survive
  * the iframe load event, so the load-time tracker reset must read this queue
@@ -2084,8 +2218,8 @@ export function resolveHostLocalBoundaryRefresh(params: {
  * or allowStudentForwardTo from the instructor, clearBoundary, syncToInstructor)
  * replaces an earlier host boundary.
  */
-export function resolveQueuedHostLocalBoundaryH(queue: readonly unknown[]): number | null {
-  let hostBoundaryH: number | null = null
+export function resolveQueuedHostLocalBoundary(queue: readonly unknown[]): BoundaryIndices | null {
+  let hostBoundary: BoundaryIndices | null = null
   for (const entry of queue) {
     if (!isRevealSyncMessage(entry) || entry.action !== 'command' || !isPlainObject(entry.payload)) {
       continue
@@ -2098,7 +2232,7 @@ export function resolveQueuedHostLocalBoundaryH(queue: readonly unknown[]): numb
       const indices = isPlainObject(command.payload)
         ? normalizeIndices((command.payload as { indices?: unknown }).indices)
         : null
-      hostBoundaryH = indices ? indices.h : null
+      hostBoundary = indices
       continue
     }
     if (
@@ -2107,10 +2241,10 @@ export function resolveQueuedHostLocalBoundaryH(queue: readonly unknown[]): numb
       || name === 'clearBoundary'
       || name === 'syncToInstructor'
     ) {
-      hostBoundaryH = null
+      hostBoundary = null
     }
   }
-  return hostBoundaryH
+  return hostBoundary
 }
 
 export function buildStudentLocalBoundaryRefreshPayload(
@@ -2599,6 +2733,10 @@ const SyncDeckStudent: FC = () => {
           return
         }
 
+        // The deck's position before this payload: following the instructor below
+        // updates the local position ahead of the deck, but the boundary refresh is
+        // sent before the forwarded setState moves the deck.
+        const deckPositionBeforeSync = localStudentIndicesRef.current
         const instructorIndices = extractIndicesFromRevealStateMessage(parsed.payload)
         if (instructorIndices) {
           latestInstructorPayloadRef.current = parsed.payload
@@ -2678,14 +2816,15 @@ const SyncDeckStudent: FC = () => {
         // Send before forwarding the instructor's setState so the iframe never
         // sees the student past a stale host-issued boundary.
         const hostLocalBoundaryRefresh = resolveHostLocalBoundaryRefresh({
-          hostLocalBoundaryH: studentBoundaryStateRef.current.hostBoundaryH,
+          hostLocalBoundary: studentBoundaryStateRef.current.hostBoundary,
+          localPosition: deckPositionBeforeSync,
           instructorBoundaryCommandForwarded: boundaryCommand != null
             || isInstructorBoundaryMutationCommand(parsed.payload),
           maxPosition: effectiveMaxPosition,
         })
         studentBoundaryStateRef.current = {
           ...studentBoundaryStateRef.current,
-          hostBoundaryH: hostLocalBoundaryRefresh.nextHostLocalBoundaryH,
+          hostBoundary: hostLocalBoundaryRefresh.nextHostLocalBoundary,
         }
         if (hostLocalBoundaryRefresh.refreshBoundary) {
           sendPayloadToIframe(buildStudentLocalBoundaryRefreshPayload(hostLocalBoundaryRefresh.refreshBoundary))
@@ -2733,13 +2872,21 @@ const SyncDeckStudent: FC = () => {
             if (incomingInstructorIndices) {
               expectedInstructorLocalTargetRef.current = incomingInstructorIndices
             }
-            sendPayloadToIframe(revealCommand)
-            if (isSyncToInstructorCommand(revealCommand)) {
+            const forwardedCommand = shouldHandStaleHostBoundaryToInstructorSync({
+              hostBoundary: studentBoundaryStateRef.current.hostBoundary,
+              forwardedCommandName: extractRevealCommandName(revealCommand),
+              landingPosition: incomingInstructorIndices,
+              maxPosition: effectiveMaxPosition,
+            })
+              ? toSyncToInstructorCommand(revealCommand)
+              : revealCommand
+            sendPayloadToIframe(forwardedCommand)
+            if (isSyncToInstructorCommand(forwardedCommand)) {
               // syncToInstructor clears any explicit boundary in the iframe.
-              studentBoundaryStateRef.current = { ...studentBoundaryStateRef.current, hostBoundaryH: null }
+              studentBoundaryStateRef.current = { ...studentBoundaryStateRef.current, hostBoundary: null }
             }
             traceSync('forward_reveal_command_to_iframe', {
-              action: (revealCommand as { payload?: { name?: unknown } }).payload?.name as string | undefined,
+              action: extractRevealCommandName(forwardedCommand) ?? undefined,
             })
           } else {
             traceSync('drop_forward_sync_due_to_backtrack_opt_out', {
@@ -2909,6 +3056,37 @@ const SyncDeckStudent: FC = () => {
           expectedInstructorLocalTargetRef.current = null
         } else if (shouldEnableLocalBacktrackOptOut) {
           setBacktrackOptOut(true)
+          const takeover = resolveLocalBacktrackBoundaryTakeover({
+            hostBoundary: studentBoundaryStateRef.current.hostBoundary,
+            localPosition: localIndices,
+            maxPosition,
+          })
+          studentBoundaryStateRef.current = { ...studentBoundaryStateRef.current, hostBoundary: takeover.nextHostBoundary }
+          if (takeover.sendBoundary) {
+            sendPayloadToIframe(buildStudentLocalBoundaryRefreshPayload(takeover.sendBoundary))
+            traceSync('take_over_boundary_on_local_backtrack', {
+              action: 'setStudentBoundary',
+            })
+          }
+        }
+
+        // A host boundary held back while the student was on its slide is sent
+        // once they leave it.
+        const localBoundaryRefresh = resolveHostLocalBoundaryRefresh({
+          hostLocalBoundary: studentBoundaryStateRef.current.hostBoundary,
+          instructorBoundaryCommandForwarded: false,
+          maxPosition,
+          localPosition: localIndices,
+        })
+        studentBoundaryStateRef.current = {
+          ...studentBoundaryStateRef.current,
+          hostBoundary: localBoundaryRefresh.nextHostLocalBoundary,
+        }
+        if (localBoundaryRefresh.refreshBoundary) {
+          sendPayloadToIframe(buildStudentLocalBoundaryRefreshPayload(localBoundaryRefresh.refreshBoundary))
+          traceSync('refresh_host_local_boundary_after_local_move', {
+            action: 'setStudentBoundary',
+          })
         }
 
         console.info('[SyncDeck][StudentLocalIndicesUpdate]', {
@@ -3170,7 +3348,7 @@ const SyncDeckStudent: FC = () => {
     // boundary. Track the boundary the deck will actually hold.
     studentBoundaryStateRef.current = {
       ...studentBoundaryStateRef.current,
-      hostBoundaryH: resolveQueuedHostLocalBoundaryH(pendingPayloadQueueRef.current),
+      hostBoundary: resolveQueuedHostLocalBoundary(pendingPayloadQueueRef.current),
     }
     const bootstrapPayloads = isStandaloneSession
       ? buildStandaloneBootstrapCommandMessages()
@@ -3726,7 +3904,7 @@ const SyncDeckStudent: FC = () => {
         maxPosition,
       })
       if (maxPosition) {
-        studentBoundaryStateRef.current = { ...studentBoundaryStateRef.current, hostBoundaryH: maxPosition.h }
+        studentBoundaryStateRef.current = { ...studentBoundaryStateRef.current, hostBoundary: maxPosition }
       }
       for (const payload of payloads) {
         sendPayloadToIframe(payload)

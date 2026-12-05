@@ -48,9 +48,13 @@ import {
   INITIAL_STUDENT_BOUNDARY_STATE,
   isInstructorBoundaryMutationCommand,
   resolveHostLocalBoundaryRefresh,
+  resolveLocalBacktrackBoundaryTakeover,
+  shouldDeferHostBoundary,
+  shouldHandStaleHostBoundaryToInstructorSync,
+  toSyncToInstructorCommand,
   resolveInboundInstructorGrant,
   resolveInboundInstructorIndices,
-  resolveQueuedHostLocalBoundaryH,
+  resolveQueuedHostLocalBoundary,
   resolveStudentEffectiveMaxPosition,
   type StudentBoundaryState,
 } from './SyncDeckStudent.js'
@@ -1810,8 +1814,8 @@ void test('buildStudentLocalNavigationPayloads restores released boundary after 
   assert.equal(payloads[1]?.payload?.name, 'setStudentBoundary')
   assert.deepEqual(payloads[1]?.payload?.payload?.indices, {
     h: 2,
-    v: 0,
-    f: -1,
+    v: 1,
+    f: 0,
   })
 })
 
@@ -2452,43 +2456,68 @@ void test('resolveHostLocalBoundaryRefresh decision table', () => {
   }> = [
     {
       name: 'no host boundary outstanding: nothing to refresh',
-      input: { hostLocalBoundaryH: null, instructorBoundaryCommandForwarded: false, maxPosition: at(12) },
-      expected: { nextHostLocalBoundaryH: null, refreshBoundary: null },
+      input: { hostLocalBoundary: null, instructorBoundaryCommandForwarded: false, maxPosition: at(12), localPosition: at(10) },
+      expected: { nextHostLocalBoundary: null, refreshBoundary: null },
     },
     {
       name: 'instructor advanced past stale host boundary (slide 10 -> 13): refresh',
-      input: { hostLocalBoundaryH: 9, instructorBoundaryCommandForwarded: false, maxPosition: at(12, 0, 2) },
-      expected: { nextHostLocalBoundaryH: 12, refreshBoundary: at(12, 0, 2) },
+      input: { hostLocalBoundary: at(9), instructorBoundaryCommandForwarded: false, maxPosition: at(12, 0, 2), localPosition: at(9) },
+      expected: { nextHostLocalBoundary: at(12, 0, 2), refreshBoundary: at(12, 0, 2) },
     },
     {
       name: 'instructor moved back behind host boundary: refresh down',
-      input: { hostLocalBoundaryH: 12, instructorBoundaryCommandForwarded: false, maxPosition: at(11) },
-      expected: { nextHostLocalBoundaryH: 11, refreshBoundary: at(11) },
+      input: { hostLocalBoundary: at(12), instructorBoundaryCommandForwarded: false, maxPosition: at(11), localPosition: at(12) },
+      expected: { nextHostLocalBoundary: at(11), refreshBoundary: at(11) },
     },
     {
-      name: 'same horizontal slide (fragment or vertical move): no refresh',
-      input: { hostLocalBoundaryH: 12, instructorBoundaryCommandForwarded: false, maxPosition: at(12, 2, 3) },
-      expected: { nextHostLocalBoundaryH: 12, refreshBoundary: null },
+      name: 'instructor showed another fragment while the student is on an earlier slide: refresh the exact fragment',
+      input: { hostLocalBoundary: at(12, 0, 1), instructorBoundaryCommandForwarded: false, maxPosition: at(12, 0, 2), localPosition: at(10) },
+      expected: { nextHostLocalBoundary: at(12, 0, 2), refreshBoundary: at(12, 0, 2) },
+    },
+    {
+      name: 'instructor showed another fragment while the student is on that slide: hold it back, keep the old record',
+      input: { hostLocalBoundary: at(12, 0, 1), instructorBoundaryCommandForwarded: false, maxPosition: at(12, 0, 2), localPosition: at(12, 0, 0) },
+      expected: { nextHostLocalBoundary: at(12, 0, 1), refreshBoundary: null },
+    },
+    {
+      name: 'held-back boundary is sent once the student leaves the slide',
+      input: { hostLocalBoundary: at(12, 0, 1), instructorBoundaryCommandForwarded: false, maxPosition: at(12, 0, 2), localPosition: at(11) },
+      expected: { nextHostLocalBoundary: at(12, 0, 2), refreshBoundary: at(12, 0, 2) },
+    },
+    {
+      name: 'student down a vertical stack of the boundary slide: not held back',
+      input: { hostLocalBoundary: at(12), instructorBoundaryCommandForwarded: false, maxPosition: at(12, 2, 3), localPosition: at(12, 1, 0) },
+      expected: { nextHostLocalBoundary: at(12, 2, 3), refreshBoundary: at(12, 2, 3) },
+    },
+    {
+      name: 'unknown student position: not held back',
+      input: { hostLocalBoundary: at(12), instructorBoundaryCommandForwarded: false, maxPosition: at(12, 0, 2), localPosition: null },
+      expected: { nextHostLocalBoundary: at(12, 0, 2), refreshBoundary: at(12, 0, 2) },
+    },
+    {
+      name: 'same position: no refresh',
+      input: { hostLocalBoundary: at(12, 0, 2), instructorBoundaryCommandForwarded: false, maxPosition: at(12, 0, 2), localPosition: at(10) },
+      expected: { nextHostLocalBoundary: at(12, 0, 2), refreshBoundary: null },
     },
     {
       name: 'unknown max position: keep tracking without refresh',
-      input: { hostLocalBoundaryH: 12, instructorBoundaryCommandForwarded: false, maxPosition: null },
-      expected: { nextHostLocalBoundaryH: 12, refreshBoundary: null },
+      input: { hostLocalBoundary: at(12), instructorBoundaryCommandForwarded: false, maxPosition: null, localPosition: at(10) },
+      expected: { nextHostLocalBoundary: at(12), refreshBoundary: null },
     },
     {
       name: 'instructor boundary command took over: stop tracking',
-      input: { hostLocalBoundaryH: 9, instructorBoundaryCommandForwarded: true, maxPosition: at(12) },
-      expected: { nextHostLocalBoundaryH: null, refreshBoundary: null },
+      input: { hostLocalBoundary: at(9), instructorBoundaryCommandForwarded: true, maxPosition: at(12), localPosition: at(9) },
+      expected: { nextHostLocalBoundary: null, refreshBoundary: null },
     },
     {
       name: 'instructor boundary command with nothing tracked: stay untracked',
-      input: { hostLocalBoundaryH: null, instructorBoundaryCommandForwarded: true, maxPosition: at(12) },
-      expected: { nextHostLocalBoundaryH: null, refreshBoundary: null },
+      input: { hostLocalBoundary: null, instructorBoundaryCommandForwarded: true, maxPosition: at(12), localPosition: at(9) },
+      expected: { nextHostLocalBoundary: null, refreshBoundary: null },
     },
     {
       name: 'title slide boundary (h = 0) is still tracked',
-      input: { hostLocalBoundaryH: 0, instructorBoundaryCommandForwarded: false, maxPosition: at(1) },
-      expected: { nextHostLocalBoundaryH: 1, refreshBoundary: at(1) },
+      input: { hostLocalBoundary: at(0), instructorBoundaryCommandForwarded: false, maxPosition: at(1), localPosition: at(0) },
+      expected: { nextHostLocalBoundary: at(1), refreshBoundary: at(1) },
     },
   ]
 
@@ -2497,17 +2526,232 @@ void test('resolveHostLocalBoundaryRefresh decision table', () => {
   }
 })
 
-void test('buildStudentLocalBoundaryRefreshPayload canonicalizes to the end of the horizontal slide', () => {
+void test('resolveLocalBacktrackBoundaryTakeover decision table', () => {
+  const at = (h: number, v = 0, f = 0) => ({ h, v, f })
+  const cases: Array<{
+    name: string
+    input: Parameters<typeof resolveLocalBacktrackBoundaryTakeover>[0]
+    expected: ReturnType<typeof resolveLocalBacktrackBoundaryTakeover>
+  }> = [
+    {
+      name: 'keyboard Back to an earlier slide with no host boundary: send the exact max now',
+      input: { hostBoundary: null, localPosition: at(11), maxPosition: at(13, 0, 2) },
+      expected: { nextHostBoundary: at(13, 0, 2), sendBoundary: at(13, 0, 2) },
+    },
+    {
+      name: 'instructor release ahead of the instructor: send the release',
+      input: { hostBoundary: null, localPosition: at(12, 0, 1), maxPosition: at(20, 0, -1) },
+      expected: { nextHostBoundary: at(20, 0, -1), sendBoundary: at(20, 0, -1) },
+    },
+    {
+      name: 'fragment Back on the instructor slide: own the max, send nothing (it would lock the current fragment)',
+      input: { hostBoundary: null, localPosition: at(6, 0, 1), maxPosition: at(6, 0, 2) },
+      expected: { nextHostBoundary: at(6, 0, 2), sendBoundary: null },
+    },
+    {
+      name: 'fragment Back on an end-of-slide release slide: own it, send nothing (it would snap)',
+      input: { hostBoundary: null, localPosition: at(20, 0, 0), maxPosition: at(20, 0, -1) },
+      expected: { nextHostBoundary: at(20, 0, -1), sendBoundary: null },
+    },
+    {
+      name: 'vertical Back within the instructor slide stack: send the max',
+      input: { hostBoundary: null, localPosition: at(6, 1, 0), maxPosition: at(6, 2, 0) },
+      expected: { nextHostBoundary: at(6, 2, 0), sendBoundary: at(6, 2, 0) },
+    },
+    {
+      name: 'host already owns the max (overlay Back earlier): nothing changes',
+      input: { hostBoundary: at(13, 1, 0), localPosition: at(10), maxPosition: at(13, 1, 0) },
+      expected: { nextHostBoundary: at(13, 1, 0), sendBoundary: null },
+    },
+    {
+      name: 'host owns a stale boundary: move it to the max',
+      input: { hostBoundary: at(11), localPosition: at(10), maxPosition: at(13) },
+      expected: { nextHostBoundary: at(13), sendBoundary: at(13) },
+    },
+    {
+      name: 'fragment Back on the slide with a stale host boundary: keep the stale one so the refresh still sends the max',
+      input: { hostBoundary: at(6, 0, 1), localPosition: at(6, 0, 1), maxPosition: at(6, 0, 2) },
+      expected: { nextHostBoundary: at(6, 0, 1), sendBoundary: null },
+    },
+    {
+      name: 'unknown max position: nothing changes',
+      input: { hostBoundary: null, localPosition: at(4), maxPosition: null },
+      expected: { nextHostBoundary: null, sendBoundary: null },
+    },
+    {
+      name: 'fragment Back on the title slide (h = 0): own the max, send nothing',
+      input: { hostBoundary: null, localPosition: at(0, 0, 0), maxPosition: at(0, 0, 1) },
+      expected: { nextHostBoundary: at(0, 0, 1), sendBoundary: null },
+    },
+  ]
+
+  for (const testCase of cases) {
+    assert.deepEqual(resolveLocalBacktrackBoundaryTakeover(testCase.input), testCase.expected, testCase.name)
+  }
+})
+
+void test('shouldDeferHostBoundary holds a boundary back only on its top-level slide', () => {
+  const at = (h: number, v = 0, f = 0) => ({ h, v, f })
+  assert.equal(shouldDeferHostBoundary(at(6, 0, 1), at(6, 0, 2)), true, 'behind on the boundary slide')
+  assert.equal(shouldDeferHostBoundary(at(6, 0, 2), at(6, 0, 2)), true, 'at the boundary')
+  assert.equal(shouldDeferHostBoundary(at(6, 0, 0), at(6, 0, -1)), true, 'past an end-of-slide boundary')
+  assert.equal(shouldDeferHostBoundary(at(6, 0, 1), at(6, 2, 0)), true, 'top of the stack when the boundary is down it')
+  assert.equal(shouldDeferHostBoundary(at(6, 1, 0), at(6, 0, 2)), false, 'down a vertical stack')
+  assert.equal(shouldDeferHostBoundary(at(5, 0, 3), at(6, 0, 2)), false, 'earlier slide')
+  assert.equal(shouldDeferHostBoundary(at(7), at(6, 0, 2)), false, 'later slide')
+  assert.equal(shouldDeferHostBoundary(null, at(6)), false, 'unknown position')
+})
+
+void test('shouldHandStaleHostBoundaryToInstructorSync decision table', () => {
+  const at = (h: number, v = 0, f = 0) => ({ h, v, f })
+  const cases: Array<{
+    name: string
+    input: Parameters<typeof shouldHandStaleHostBoundaryToInstructorSync>[0]
+    expected: boolean
+  }> = [
+    {
+      name: 'instructor lowers the max to the student slide and the sync lands on it: hand over',
+      input: { hostBoundary: at(10), forwardedCommandName: 'setState', landingPosition: at(8, 0, 1), maxPosition: at(8, 0, 1) },
+      expected: true,
+    },
+    {
+      name: 'instructor shows the next fragment on the student slide (held back): hand over',
+      input: { hostBoundary: at(6, 0, 1), forwardedCommandName: 'setState', landingPosition: at(6, 0, 2), maxPosition: at(6, 0, 2) },
+      expected: true,
+    },
+    {
+      name: 'no host boundary: the forwarded setState moves the follow-mode boundary itself',
+      input: { hostBoundary: null, forwardedCommandName: 'setState', landingPosition: at(8), maxPosition: at(8) },
+      expected: false,
+    },
+    {
+      name: 'host boundary already at the max (refresh sent it): keep setState',
+      input: { hostBoundary: at(8), forwardedCommandName: 'setState', landingPosition: at(8), maxPosition: at(8) },
+      expected: false,
+    },
+    {
+      name: 'instructor release ahead of the landing position: keep the deferral',
+      input: { hostBoundary: at(10), forwardedCommandName: 'setState', landingPosition: at(8), maxPosition: at(12, 0, -1) },
+      expected: false,
+    },
+    {
+      name: 'landing on the max slide at an earlier fragment: keep the deferral',
+      input: { hostBoundary: at(10), forwardedCommandName: 'setState', landingPosition: at(8, 0, 0), maxPosition: at(8, 0, 2) },
+      expected: false,
+    },
+    {
+      name: 'not a setState (already syncToInstructor, or a chalkboard command): unchanged',
+      input: { hostBoundary: at(10), forwardedCommandName: 'syncToInstructor', landingPosition: at(8), maxPosition: at(8) },
+      expected: false,
+    },
+    {
+      name: 'command without indices: unchanged',
+      input: { hostBoundary: at(10), forwardedCommandName: 'setState', landingPosition: null, maxPosition: at(8) },
+      expected: false,
+    },
+    {
+      name: 'unknown max: unchanged',
+      input: { hostBoundary: at(10), forwardedCommandName: 'setState', landingPosition: at(8), maxPosition: null },
+      expected: false,
+    },
+  ]
+
+  for (const testCase of cases) {
+    assert.equal(shouldHandStaleHostBoundaryToInstructorSync(testCase.input), testCase.expected, testCase.name)
+  }
+})
+
+void test('toSyncToInstructorCommand renames the command and keeps the envelope and state', () => {
+  const command = {
+    type: 'reveal-sync',
+    version: '2.1.0',
+    action: 'command',
+    role: 'instructor',
+    source: 'reveal-iframe-sync',
+    payload: { name: 'setState', payload: { state: { indexh: 8, indexv: 0, indexf: 1, paused: false } } },
+  }
+  assert.deepEqual(toSyncToInstructorCommand(command), {
+    ...command,
+    payload: { name: 'syncToInstructor', payload: { state: { indexh: 8, indexv: 0, indexf: 1, paused: false } } },
+  })
+  assert.equal(command.payload.name, 'setState', 'the original command is not mutated')
+})
+
+/**
+ * Models the boundary the deck enforces: an explicit boundary the host sent, or
+ * else the follow-mode boundary captured from forwarded position syncs.
+ */
+function replayHeldBackBoundarySequence(handOffOnForward: boolean): {
+  deckBoundary: { h: number; v: number; f: number } | null
+  maxPosition: { h: number; v: number; f: number }
+} {
+  const at = (h: number, v = 0, f = 0) => ({ h, v, f })
+  let explicitBoundary: { h: number; v: number; f: number } | null = at(6, 0, 1)
+  let followBoundary: { h: number; v: number; f: number } | null = at(6, 0, 1)
+  let hostBoundary: { h: number; v: number; f: number } | null = at(6, 0, 1)
+  const send = (boundary: { h: number; v: number; f: number } | null) => {
+    if (boundary) explicitBoundary = boundary
+  }
+
+  // The instructor shows fragment 2 while the student is on slide 6 at fragment 1.
+  const maxPosition = at(6, 0, 2)
+  const advance = resolveHostLocalBoundaryRefresh({
+    hostLocalBoundary: hostBoundary,
+    instructorBoundaryCommandForwarded: false,
+    maxPosition,
+    localPosition: at(6, 0, 1),
+  })
+  assert.equal(advance.refreshBoundary, null, 'held back on the boundary slide')
+  hostBoundary = advance.nextHostLocalBoundary
+  if (handOffOnForward) {
+    // The forwarded setState lands the student on the max.
+    assert.equal(shouldHandStaleHostBoundaryToInstructorSync({
+      hostBoundary,
+      forwardedCommandName: 'setState',
+      landingPosition: maxPosition,
+      maxPosition,
+    }), true)
+    explicitBoundary = null
+    followBoundary = maxPosition
+    hostBoundary = null
+  }
+
+  // Fragment Back starts a backtrack on the slide.
+  const takeover = resolveLocalBacktrackBoundaryTakeover({ hostBoundary, localPosition: at(6, 0, 1), maxPosition })
+  send(takeover.sendBoundary)
+  hostBoundary = takeover.nextHostBoundary
+
+  // The student leaves the slide.
+  const departure = resolveHostLocalBoundaryRefresh({
+    hostLocalBoundary: hostBoundary,
+    instructorBoundaryCommandForwarded: false,
+    maxPosition,
+    localPosition: at(5),
+  })
+  send(departure.refreshBoundary)
+  return { deckBoundary: explicitBoundary ?? followBoundary, maxPosition }
+}
+
+void test('boundary sequence: instructor advance held back on the slide, fragment Back, then departure reaches the max', () => {
+  for (const handOffOnForward of [true, false]) {
+    const { deckBoundary, maxPosition } = replayHeldBackBoundarySequence(handOffOnForward)
+    assert.deepEqual(deckBoundary, maxPosition, `forward handed over: ${handOffOnForward}`)
+  }
+})
+
+void test('buildStudentLocalBoundaryRefreshPayload carries the exact max position', () => {
+  // The runtime keeps the requested fragment as an exact lock on the boundary
+  // slide, so an end-of-slide f: -1 would hide the instructor's shown fragments.
   const payload = buildStudentLocalBoundaryRefreshPayload({ h: 12, v: 2, f: 3 }) as {
     action?: unknown
     payload?: { name?: unknown; payload?: { indices?: unknown } }
   }
   assert.equal(payload.action, 'command')
   assert.equal(payload.payload?.name, 'setStudentBoundary')
-  assert.deepEqual(payload.payload?.payload?.indices, { h: 12, v: 0, f: -1 })
+  assert.deepEqual(payload.payload?.payload?.indices, { h: 12, v: 2, f: 3 })
 })
 
-void test('resolveQueuedHostLocalBoundaryH decision table', () => {
+void test('resolveQueuedHostLocalBoundary decision table', () => {
   const hostBoundary = (h: number) => buildStudentLocalBoundaryRefreshPayload({ h, v: 0, f: 0 })
   const command = (name: string, extra: Record<string, unknown> = {}, payload: Record<string, unknown> = {}) => ({
     type: 'reveal-sync',
@@ -2525,24 +2769,25 @@ void test('resolveQueuedHostLocalBoundaryH decision table', () => {
     maxPosition: { h: 9, v: 0, f: 2 },
   })
 
-  const cases: Array<{ name: string; queue: unknown[]; expected: number | null }> = [
+  const at = (h: number, v = 0, f = 0) => ({ h, v, f })
+  const cases: Array<{ name: string; queue: unknown[]; expected: { h: number; v: number; f: number } | null }> = [
     { name: 'empty queue', queue: [], expected: null },
-    { name: 'queued host boundary', queue: [hostBoundary(9)], expected: 9 },
-    { name: 'queued local navigation (setState + host boundary)', queue: localNavigation, expected: 9 },
-    { name: 'later host boundary wins', queue: [hostBoundary(9), hostBoundary(12)], expected: 12 },
+    { name: 'queued host boundary', queue: [hostBoundary(9)], expected: at(9) },
+    { name: 'queued local navigation (setState + host boundary)', queue: localNavigation, expected: at(9, 0, 2) },
+    { name: 'later host boundary wins', queue: [hostBoundary(9), hostBoundary(12)], expected: at(12) },
     { name: 'later clearBoundary replaces host boundary', queue: [hostBoundary(9), command('clearBoundary')], expected: null },
     { name: 'later syncToInstructor replaces host boundary', queue: [hostBoundary(9), command('syncToInstructor', {}, { state: { indexh: 12 } })], expected: null },
     { name: 'later instructor-relayed boundary replaces host boundary', queue: [hostBoundary(9), instructorRelayedBoundary], expected: null },
     { name: 'later iframe-sync boundary replaces host boundary', queue: [hostBoundary(9), iframeSyncBoundary], expected: null },
     { name: 'later allowStudentForwardTo replaces host boundary', queue: [hostBoundary(9), command('allowStudentForwardTo', {}, { indices: { h: 10, v: 0, f: -1 } })], expected: null },
-    { name: 'host boundary after instructor boundary is tracked', queue: [instructorRelayedBoundary, hostBoundary(11)], expected: 11 },
-    { name: 'unrelated queued commands are ignored', queue: [hostBoundary(9), command('setState', { role: 'student' }, { state: { indexh: 3 } }), command('toggleOverview')], expected: 9 },
-    { name: 'non reveal-sync payloads are ignored', queue: [null, 'text', { type: 'other' }, hostBoundary(5)], expected: 5 },
+    { name: 'host boundary after instructor boundary is tracked', queue: [instructorRelayedBoundary, hostBoundary(11)], expected: at(11) },
+    { name: 'unrelated queued commands are ignored', queue: [hostBoundary(9), command('setState', { role: 'student' }, { state: { indexh: 3 } }), command('toggleOverview')], expected: at(9) },
+    { name: 'non reveal-sync payloads are ignored', queue: [null, 'text', { type: 'other' }, hostBoundary(5)], expected: at(5) },
     { name: 'host boundary without indices is not tracked', queue: [command('setStudentBoundary', { role: 'student' })], expected: null },
   ]
 
   for (const testCase of cases) {
-    assert.equal(resolveQueuedHostLocalBoundaryH(testCase.queue), testCase.expected, testCase.name)
+    assert.deepEqual(resolveQueuedHostLocalBoundary(testCase.queue), testCase.expected, testCase.name)
   }
 })
 
@@ -2636,7 +2881,7 @@ function replayStudentBoundarySequence(steps: Array<
       const maxPosition = resolveStudentEffectiveMaxPosition(instructorIndices, state.instructorGrant)
       if (maxPosition) {
         sentBoundaryH.push(maxPosition.h)
-        state = { ...state, hostBoundaryH: maxPosition.h }
+        state = { ...state, hostBoundary: maxPosition }
       }
       continue
     }
@@ -2650,7 +2895,8 @@ function replayStudentBoundarySequence(steps: Array<
       }),
     }
     const refresh = resolveHostLocalBoundaryRefresh({
-      hostLocalBoundaryH: state.hostBoundaryH,
+      hostLocalBoundary: state.hostBoundary,
+      localPosition: null,
       instructorBoundaryCommandForwarded: toRevealBoundaryCommandMessage(step.payload, instructorIndices) != null
         || isInstructorBoundaryMutationCommand(step.payload),
       maxPosition: resolveStudentEffectiveMaxPosition(instructorIndices, state.instructorGrant),
@@ -2658,7 +2904,7 @@ function replayStudentBoundarySequence(steps: Array<
     if (refresh.refreshBoundary) {
       sentBoundaryH.push(refresh.refreshBoundary.h)
     }
-    state = { ...state, hostBoundaryH: refresh.nextHostLocalBoundaryH }
+    state = { ...state, hostBoundary: refresh.nextHostLocalBoundary }
   }
   return { state, sentBoundaryH }
 }
@@ -2724,7 +2970,7 @@ void test('boundary sequence: follow mode keeps the host boundary in step with t
     { kind: 'instructor', payload: instructorSetStateRelay(12) },
   ])
   assert.deepEqual(sentBoundaryH, [9, 10, 11, 12])
-  assert.equal(state.hostBoundaryH, 12)
+  assert.equal(state.hostBoundary?.h, 12)
 })
 
 void test('boundary sequence: instructor passing the grant returns to following the instructor', () => {
