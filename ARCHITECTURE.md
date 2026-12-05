@@ -148,8 +148,8 @@ message is dropped if its socket closed while it waited for the lock, since a
 closed socket is no longer authorized. Credential revocation fails closed: no
 write may restore revoked credentials, because the writer cannot tell whether
 the participant replaced or consumed them since. SyncDeck's participant return
-leaves already-revoked children revoked when a later write fails, and the
-instructor's retry completes it. Every writer of a Resonance session runs its span inside this
+leaves already-revoked children revoked when a later write fails, closes the
+participant's sockets on those children, and the instructor's retry completes it. Every writer of a Resonance session runs its span inside this
 lock: Resonance's mutating REST routes and WebSocket message handling, the write
 path of `loadResonanceSession` (deadline expiry and self-paced persistence, which
 reloads under the lock when its caller does not hold it), the shared

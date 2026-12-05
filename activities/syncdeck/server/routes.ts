@@ -1939,6 +1939,11 @@ export default function setupSyncDeckRoutes(app: SyncDeckRouteApp, sessions: Ses
       await sessions.set(updatedSession.id, updatedSession)
     } catch (error) {
       console.error(JSON.stringify({ activity: 'syncdeck', event: 'participant-return-persist-failed', error: error instanceof Error ? error.message : String(error) }))
+      // Children whose revocation persisted must not keep the participant's
+      // open sockets; the failed child and the parent keep theirs until a retry.
+      for (const childSessionId of childSessionIds) {
+        closeParticipantSockets(ws.wss.clients as Set<SyncDeckSocket>, childSessionId, studentId)
+      }
       res.status(500).json({ error: 'Unable to return participant to waiting room' })
       return
     }

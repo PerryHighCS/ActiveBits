@@ -386,6 +386,16 @@ void test('SyncDeck return-to-waiting-room fails closed when a later child write
   }
   const app = createMockApp()
   const ws = createMockWs()
+  const socketCloses: Record<string, number> = {}
+  for (const sessionId of [session.id, firstChild.id, failingChild.id]) {
+    ws.wss.clients.add({
+      readyState: 1,
+      sessionId,
+      studentId: 'student-1',
+      send() {},
+      close() { socketCloses[sessionId] = (socketCloses[sessionId] ?? 0) + 1 },
+    } as unknown as ActiveBitsWebSocket)
+  }
   setupSyncDeckRoutes(app, state.sessions, ws)
   const returnStudent = async () => {
     const response = createResponse()
@@ -404,6 +414,7 @@ void test('SyncDeck return-to-waiting-room fails closed when a later child write
   assert.equal(findAcceptedEntryParticipant(state.store[firstChild.id]!, 'student-1'), null, 'the revoked child stays revoked')
   assert.ok(findAcceptedEntryParticipant(state.store[firstChild.id]!, 'student-2'), 'another writer\'s change is kept')
   assert.ok(findAcceptedEntryParticipant(state.store[failingChild.id]!, 'student-1'), 'the failed child write changed nothing')
+  assert.deepEqual(socketCloses, { [firstChild.id]: 1 }, 'only the revoked child\'s socket is closed')
 
   failingChildAvailable = true
   const retried = await returnStudent()

@@ -97,3 +97,9 @@ stale token next to a newer acceptance, credentials revived after a completed re
 - [x] Queued WebSocket messages ran after their socket closed (for example on capability expiry).
       The message span now drops a closed socket's message after acquiring the lock and after
       the session load; regression fails without the check.
+
+## Review round 4 (CodeRabbit)
+
+- [x] A failed participant return left the participant's sockets open on children whose
+      revocation had persisted. The failure path now closes them; the failed child and the parent
+      keep theirs until the retry. The fail-closed route test asserts which sockets close.
