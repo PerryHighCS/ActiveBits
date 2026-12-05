@@ -34,7 +34,7 @@ const LAST_FRAGMENT_F = 2
  * accepts \`syncInstructorPosition\` and no longer resets the exact fragment lock to
  * the student's position after non-position commands.
  */
-function fixtureDeckHtml(runtimeVersion: string): string {
+function fixtureDeckHtml(runtimeVersion: string, holdReady: boolean): string {
   const supportsPositionSync = runtimeVersion !== '2.1.0'
   return `<!DOCTYPE html>
 <html><head><title>Boundary fixture deck</title></head>
@@ -86,6 +86,10 @@ function fixtureDeckHtml(runtimeVersion: string): string {
   })
   window.addEventListener('message', (event) => {
     const message = event.data
+    if (message && message.type === 'test-ready') {
+      post('ready', status())
+      return
+    }
     if (message && message.type === 'test-barrier') {
       state.log.push('barrier:' + message.id)
       return
@@ -150,7 +154,9 @@ function fixtureDeckHtml(runtimeVersion: string): string {
   render()
   // Reveal.js announces ready after the deck initializes, which is after the
   // document load event the host uses to reset its ready tracking.
-  window.addEventListener('load', () => setTimeout(() => post('ready', status()), 0))
+  // With holdReady the deck stays silent until the test posts test-ready, so the
+  // host keeps queueing payloads as it does for a deck that is still loading.
+  if (!${holdReady}) window.addEventListener('load', () => setTimeout(() => post('ready', status()), 0))
 </script></body></html>`
 }
 
@@ -159,9 +165,9 @@ interface CreatedSession {
   instructorPasscode: string
 }
 
-async function serveFixtureDeck(context: BrowserContext, runtimeVersion: string): Promise<void> {
+async function serveFixtureDeck(context: BrowserContext, runtimeVersion: string, holdReady: boolean): Promise<void> {
   await context.route(`${DECK_URL}**`, async (route) => {
-    await route.fulfill({ status: 200, contentType: 'text/html', body: fixtureDeckHtml(runtimeVersion) })
+    await route.fulfill({ status: 200, contentType: 'text/html', body: fixtureDeckHtml(runtimeVersion, holdReady) })
   })
 }
 
@@ -384,6 +390,17 @@ async function sendInstructorSetStateRelayAndAwaitHost(instructorPage: Page, stu
   await flushHostToDeck(studentPage, frame)
 }
 
+/** Waits until the student host has handled an instructor update at slide \`h\` that \`send\` triggers. */
+async function awaitHostInstructorUpdate(studentPage: Page, h: number, send: () => Promise<void>): Promise<void> {
+  const { reports, stop } = collectHostReports(studentPage, '[SyncDeck][StudentInboundInstructorIndices]', 'instructorIndices')
+  try {
+    await send()
+    await expect.poll(() => reports.some((indices) => indices.h === h)).toBe(true)
+  } finally {
+    stop()
+  }
+}
+
 let barrierCount = 0
 
 /**
@@ -401,7 +418,7 @@ async function flushHostToDeck(page: Page, frame: Frame): Promise<void> {
   await expect.poll(async () => (await deckState(frame)).log).toContain(`barrier:${id}`)
 }
 
-async function setUp(browser: Browser, activitySlideH: number, runtimeVersion = '2.1.0') {
+async function setUp(browser: Browser, activitySlideH: number, runtimeVersion = '2.1.0', options: { holdReady?: boolean } = {}) {
   const baseURL = test.info().project.use.baseURL
   if (typeof baseURL !== 'string') {
     throw new Error('Playwright baseURL must be configured for SyncDeck boundary coverage.')
@@ -413,7 +430,7 @@ async function setUp(browser: Browser, activitySlideH: number, runtimeVersion = 
   await connectInstructorSocket(instructorPage, session)
 
   const studentContext = await browser.newContext({ baseURL })
-  await serveFixtureDeck(studentContext, runtimeVersion)
+  await serveFixtureDeck(studentContext, runtimeVersion, options.holdReady ?? false)
   const studentPage = await studentContext.newPage()
   return {
     instructorPage,
@@ -753,6 +770,42 @@ test.describe('SyncDeck student boundary navigation', () => {
       await close()
     }
   })
+
+  for (const runtimeVersion of ['2.1.0', '2.2.0']) {
+    test(`a ${runtimeVersion} deck: an instructor release that expires while the deck loads does not cap the student`, async ({ browser }) => {
+      const { instructorPage, sessionId, studentPage, close } = await setUp(browser, 3, runtimeVersion, { holdReady: true })
+      try {
+        const frame = await openStudent(studentPage, sessionId)
+
+        // Before the deck reports its version: a release through 14, then a
+        // boundary-free relay past it. The host queues the payloads for the deck.
+        await awaitHostInstructorUpdate(studentPage, 12, () => sendInstructorState(instructorPage, 12, 14))
+        await awaitHostInstructorUpdate(studentPage, 15, () => sendInstructorSetStateRelay(instructorPage, 15))
+        expect(await commandsSince(frame, 0)).toEqual([])
+
+        await studentPage.evaluate(() => {
+          const deck = document.querySelector<HTMLIFrameElement>('iframe[title="SyncDeck Student Presentation"]')
+          deck?.contentWindow?.postMessage({ type: 'test-ready' }, '*')
+        })
+        // The queue keeps only the latest boundary command, so the host's clearBoundary
+        // replaced the queued release. A 2.1.0 deck then gets the load-time takeover
+        // boundary; a 2.2.0 deck stays in follow mode.
+        await expectDeck(frame, { h: 15, max: 15 })
+        expect(await commandsSince(frame, 0)).not.toContain('setStudentBoundary:14')
+        if (runtimeVersion === '2.2.0') {
+          expect((await deckState(frame)).explicit).toBe(false)
+        }
+
+        // Back, then Forward reaches the instructor again.
+        await pressAndAwaitHost(studentPage, frame, 'ArrowLeft')
+        await expectDeck(frame, { h: 14 })
+        await pressInDeck(frame, 'ArrowRight')
+        await expectDeck(frame, { h: 15, max: 15 })
+      } finally {
+        await close()
+      }
+    })
+  }
 
   test('an instructor release ahead of the instructor survives overlay Back and a relayed boundary-free setState', async ({ browser }) => {
     const { instructorPage, sessionId, studentPage, close } = await setUp(browser, 3)

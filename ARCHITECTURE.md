@@ -452,7 +452,11 @@ through activity-specific props.
   an explicit boundary, so when an instructor release expires on a boundary-free payload (a relayed
   `setState` past it) and the host does not own the deck's boundary, the host sends `clearBoundary`
   before that payload's position sync (`shouldRetireExpiredInstructorGrant`); the sync then
-  captures the follow-mode boundary at the instructor. The refresh for an
+  captures the follow-mode boundary at the instructor. This rule holds for every runtime version.
+  Payloads that arrive while the deck loads are decided and queued before the deck reports its
+  version, so a decision that depends on the version must either be re-made once the version is
+  known (the post-ready replay re-decides the latest instructor sync; the takeover runs only on deck
+  messages, which carry the version) or be correct for every runtime, as an expiry is. The refresh for an
   instructor payload judges this by the deck's position before the payload, since following the
   instructor updates the host's record of the student position before the deck moves. All boundary inputs live in one
   record, `StudentBoundaryState` (`instructorGrant` and `hostBoundary`), owned by the student host.

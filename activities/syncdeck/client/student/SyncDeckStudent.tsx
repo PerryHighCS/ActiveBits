@@ -2283,25 +2283,29 @@ export function resolveBacktrackSuppressedInstructorSync(params: {
  * \`setState\`) the deck still holds that grant as an explicit boundary, and
  * position syncs, \`syncInstructorPosition\` included, never move an explicit
  * boundary. A deck that accepts \`syncInstructorPosition\` skips the backtrack
- * takeover, so nothing else would move it: a student who stepped back would stay
- * capped at the expired release. Clearing it returns the deck to follow mode,
- * and the position sync forwarded for the same payload (\`setState\`, or
- * \`syncInstructorPosition\` for a backtracked student) captures the follow-mode
- * boundary at the instructor.
+ * takeover, and a student who follows the instructor gets no host boundary on
+ * any deck, so nothing else would move it: the student would stay capped at the
+ * expired release. Clearing it returns the deck to follow mode, and the
+ * position sync forwarded for the same payload (\`setState\`, or
+ * \`syncInstructorPosition\` for a backtracked student on a supporting deck)
+ * captures the follow-mode boundary at the instructor.
+ *
+ * The rule does not depend on the deck's runtime version: payloads that arrive
+ * while the deck loads are decided, and queued, before the deck reports its
+ * version, and an expiry happens only once. On an older deck a backtracked
+ * student holds a host boundary from the takeover, so the rule does not fire.
  *
  * Owner: SyncDeck student host. Not needed when the payload's own boundary
- * command reached the deck, when the host owns the deck's boundary (the refresh
- * keeps it in step), or for older decks (the takeover and refresh handle them).
+ * command reached the deck, or when the host owns the deck's boundary (the
+ * refresh keeps it in step).
  */
 export function shouldRetireExpiredInstructorGrant(params: {
   previousGrant: BoundaryIndices | null
   nextGrant: BoundaryIndices | null
   instructorBoundaryCommandForwarded: boolean
   hostBoundary: BoundaryIndices | null
-  deckSupportsInstructorPositionSync: boolean
 }): boolean {
-  return params.deckSupportsInstructorPositionSync
-    && params.previousGrant != null
+  return params.previousGrant != null
     && params.nextGrant == null
     && !params.instructorBoundaryCommandForwarded
     && params.hostBoundary == null
@@ -2932,7 +2936,6 @@ const SyncDeckStudent: FC = () => {
               || isInstructorBoundaryMutationCommand(parsed.payload)
               || isSyncToInstructorCommand(parsed.payload),
             hostBoundary: studentBoundaryStateRef.current.hostBoundary,
-            deckSupportsInstructorPositionSync: deckSupportsInstructorPositionSyncRef.current,
           })
         ) {
           sendPayloadToIframe(buildRevealCommandMessage('clearBoundary', {}))

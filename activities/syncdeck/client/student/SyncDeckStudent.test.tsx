@@ -2663,11 +2663,9 @@ void test('shouldRetireExpiredInstructorGrant decision table', () => {
     nextGrant: null as { h: number; v: number; f: number } | null,
     instructorBoundaryCommandForwarded: false,
     hostBoundary: null as { h: number; v: number; f: number } | null,
-    deckSupportsInstructorPositionSync: true,
   }
   const cases: Array<[string, Partial<typeof base>, boolean]> = [
-    ['release expired on a boundary-free payload, 2.2.0 deck: clear it', {}, true],
-    ['older deck: the takeover and refresh handle it', { deckSupportsInstructorPositionSync: false }, false],
+    ['release expired on a boundary-free payload: clear it (on any runtime, decided before the deck reports one)', {}, true],
     ['release still in place', { nextGrant: at(14, 0, -1) }, false],
     ['release replaced by a new one', { nextGrant: at(18, 0, -1) }, false],
     ['no release before this payload', { previousGrant: null }, false],
