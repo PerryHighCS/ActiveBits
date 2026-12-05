@@ -43,7 +43,7 @@ import {
 } from '../shared/embeddedActivityIdentity.js'
 import { getActivityReportBuilder } from '../../../server/activities/activityReportRegistry.js'
 import { getActivityConfig, initializeActivityRegistry } from '../../../server/activities/activityRegistry.js'
-import { connectSyncDeckStudent, restoreRevokedChildParticipantRecords } from './studentParticipants.js'
+import { connectSyncDeckStudent } from './studentParticipants.js'
 import type {
   ActivityReportScope,
   ActivityReportStudentRef,
@@ -1916,47 +1916,28 @@ export default function setupSyncDeckRoutes(app: SyncDeckRouteApp, sessions: Ses
       return
     }
 
+    // Revocation fails closed. A failure partway leaves already-revoked child
+    // credentials revoked and the parent unchanged; the instructor's retry
+    // finishes the return, because revoking again is harmless. Restoring child
+    // credentials here could revive ones the participant replaced or consumed
+    // after the revocation (see the session write-lock contract).
     const childSessionIds: string[] = []
-    const persistedChildSessions: SessionRecord[] = []
     try {
       revokeSessionEntryParticipants(updatedSession, studentId)
       for (const embeddedActivity of Object.values(updatedSession.data.embeddedActivities)) {
         await withSessionWriteLock(embeddedActivity.childSessionId, async () => {
           const childSession = await sessions.get(embeddedActivity.childSessionId)
           if (!childSession) return
-          const originalChildSession = structuredClone(childSession)
           const updatedChildSession = structuredClone(childSession)
           revokeAcceptedEntryParticipant(updatedChildSession, studentId)
           revokeSessionEntryParticipants(updatedChildSession, studentId)
           await sessions.set(updatedChildSession.id, updatedChildSession)
-          persistedChildSessions.push(originalChildSession)
           childSessionIds.push(updatedChildSession.id)
         })
       }
       updatedSession.data.students = updatedSession.data.students.filter((student) => student.studentId !== studentId)
       await sessions.set(updatedSession.id, updatedSession)
     } catch (error) {
-      for (const childSession of persistedChildSessions.reverse()) {
-        try {
-          // Re-add only this participant's revoked records to the child as it is
-          // now, so a change another writer committed after the revocation is kept.
-          await withSessionWriteLock(childSession.id, async () => {
-            const currentChildSession = await sessions.get(childSession.id)
-            if (!currentChildSession) return
-            const restoredChildSession = structuredClone(currentChildSession)
-            if (restoreRevokedChildParticipantRecords(restoredChildSession, childSession, studentId)) {
-              await sessions.set(restoredChildSession.id, restoredChildSession)
-            }
-          })
-        } catch (rollbackError) {
-          console.error(JSON.stringify({
-            activity: 'syncdeck',
-            event: 'participant-return-child-rollback-failed',
-            sessionId: childSession.id,
-            error: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
-          }))
-        }
-      }
       console.error(JSON.stringify({ activity: 'syncdeck', event: 'participant-return-persist-failed', error: error instanceof Error ? error.message : String(error) }))
       res.status(500).json({ error: 'Unable to return participant to waiting room' })
       return

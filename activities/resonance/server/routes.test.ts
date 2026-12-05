@@ -700,6 +700,74 @@ void test('student WebSocket identity is derived from its participant capability
   await sessions.close()
 })
 
+void test('a message queued behind the session lock is dropped when its socket closes first', async () => {
+  const app = createMockApp()
+  const sessions = createSessionStore(null)
+  const session = createMultiQuestionSession()
+  session.data.selfPacedMode = true
+  const studentCookies = issueStudentCookies(session, 'student1')
+  await sessions.set(session.id, session)
+  const captured = createCapturingMockWs()
+  setupResonanceRoutes(app, sessions, captured.ws)
+
+  const handler = captured.getHandler()
+  const messageHandlers: Array<(message: string) => void> = []
+  const socket = {
+    readyState: 1,
+    upgradeHeaders: {
+      cookie: Object.entries(studentCookies).map(([name, value]) => `${name}=${value}`).join('; '),
+    },
+    send() {},
+    on(event: string, callback: (message: string) => void) {
+      if (event === 'message') messageHandlers.push(callback)
+    },
+    once() {},
+    close() {
+      socket.readyState = 3
+    },
+    terminate() {},
+    ping() {},
+  }
+  assert.ok(handler)
+  handler(socket, new URLSearchParams({ sessionId: session.id, role: 'student', studentId: 'student1' }), captured.ws.wss)
+  await waitForCondition(() => messageHandlers.length === 1)
+
+  let releaseHolder!: () => void
+  const holderReleased = new Promise<void>((resolve) => {
+    releaseHolder = resolve
+  })
+  let holderEntered!: () => void
+  const entered = new Promise<void>((resolve) => {
+    holderEntered = resolve
+  })
+  const holder = withSessionWriteLock(session.id, async () => {
+    holderEntered()
+    await holderReleased
+  })
+  await entered
+  messageHandlers[0]?.(JSON.stringify({
+    type: 'resonance:update-draft',
+    payload: {
+      studentId: 'student1',
+      questionId: 'q1',
+      draftId: 'queued-draft',
+      activeQuestionRunRevision: null,
+      draftSendSequence: 1,
+      answer: { type: 'free-response', text: 'Queued after close' },
+    },
+  }))
+  // The capability-expiry close lands while the message waits for the lock.
+  socket.close()
+  releaseHolder()
+  await holder
+  await withSessionWriteLock(session.id, async () => {})
+
+  const stored = await sessions.get(session.id)
+  const storedData = stored?.data as { responseDrafts?: Record<string, unknown> } | undefined
+  assert.equal(storedData?.responseDrafts?.['q1:student1'], undefined)
+  await sessions.close()
+})
+
 void test('self-paced students can persist drafts and submit without an active run token', async () => {
   const app = createMockApp()
   const sessions = createSessionStore(null)

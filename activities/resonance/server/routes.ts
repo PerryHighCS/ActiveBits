@@ -3668,7 +3668,12 @@ export default function setupResonanceRoutes(
             if (!msgType) return
 
             await withSessionWriteLock(sessionId, async () => {
+              // A message can wait behind the lock while its socket closes, for
+              // example when its participant capability expires. A closed
+              // socket is no longer authorized, so drop its queued messages.
+              if (socket.readyState !== 1) return
               const sess = await loadResonanceSession(sessionId)
+              if (socket.readyState !== 1) return
               if (!sess) {
                 socket.close(1011, 'session expired')
                 return

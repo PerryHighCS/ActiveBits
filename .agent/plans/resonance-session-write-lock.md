@@ -78,3 +78,22 @@ This is the Resonance part of #313 (project-wide atomic session mutation).
 - [x] Embedded manager token consumption ran outside the lock, so a stale child writer could
       write the consumed token back. Both exchanges now consume under the lock (the capability
       exchange consumes and issues in one span); overlap regressions for both routes.
+
+## Review round 3 (Copilot) and root-cause analysis
+
+Rule 16 applies: three rounds flagged the participant-return rollback (whole-snapshot restore,
+stale token next to a newer acceptance, credentials revived after a completed registration).
+
+- Root cause: the rollback re-granted credentials, and no writer can tell from the child's
+  current state whether the participant replaced or consumed them since. Registration removes the
+  same records the revocation removes, so "no record" does not mean "unchanged". Each patch
+  narrowed the restore condition without fixing that.
+- Decision (user): fail closed. The rollback and `restoreRevokedChildParticipantRecords` are
+  removed. A failure partway leaves revoked children revoked and the parent unchanged; the
+  instructor's retry completes the return, since revocation is idempotent. Contract updated in
+  `ARCHITECTURE.md` and `data-contracts.md`.
+- [x] Remove the rollback and its helper; route test covers fail-closed then retry, with a
+      concurrent child change kept.
+- [x] Queued WebSocket messages ran after their socket closed (for example on capability expiry).
+      The message span now drops a closed socket's message after acquiring the lock and after
+      the session load; regression fails without the check.

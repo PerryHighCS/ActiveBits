@@ -355,7 +355,7 @@ void test('SyncDeck return-to-waiting-room does not mutate a live session when p
   assert.ok(findAcceptedEntryParticipant(state.store[session.id]!, 'student-1'))
 })
 
-void test('SyncDeck return-to-waiting-room rolls back persisted child changes when a later child write fails', async () => {
+void test('SyncDeck return-to-waiting-room fails closed when a later child write fails, and a retry completes it', async () => {
   console.info('[TEST] Expected return-to-waiting-room embedded child persistence failure.')
   const session = createSyncDeckSession('return-child-persist-failure', 'teacher-passcode')
   session.data.students = [{
@@ -372,47 +372,11 @@ void test('SyncDeck return-to-waiting-room rolls back persisted child changes wh
   }
   const state = createSessionStore({ [session.id]: session, [firstChild.id]: firstChild, [failingChild.id]: failingChild })
   const originalSet = state.sessions.set
+  let failingChildAvailable = false
   state.sessions.set = async (id, nextSession) => {
-    if (id === failingChild.id) throw new Error('child store unavailable')
-    await originalSet(id, nextSession)
-  }
-  const app = createMockApp()
-  const ws = createMockWs()
-  setupSyncDeckRoutes(app, state.sessions, ws)
-
-  const response = createResponse()
-  await app.handlers.post['/api/syncdeck/:sessionId/students/:studentId/return-to-waiting-room']!(
-    createRequest({ sessionId: session.id, studentId: 'student-1' }, { instructorPasscode: 'teacher-passcode' }),
-    response,
-  )
-
-  assert.equal(response.statusCode, 500)
-  assert.equal((state.store[session.id]?.data as { students: unknown[] }).students.length, 1)
-  assert.ok(findAcceptedEntryParticipant(state.store[session.id]!, 'student-1'))
-  assert.ok(findAcceptedEntryParticipant(state.store[firstChild.id]!, 'student-1'))
-  assert.ok(findAcceptedEntryParticipant(state.store[failingChild.id]!, 'student-1'))
-})
-
-void test('SyncDeck return-to-waiting-room rollback keeps a child change committed after the revocation', async () => {
-  console.info('[TEST] Expected return-to-waiting-room embedded child persistence failure.')
-  const session = createSyncDeckSession('return-child-concurrent', 'teacher-passcode')
-  session.data.students = [{
-    studentId: 'student-1', name: 'Ada', joinedAt: 1, lastSeenAt: 1, lastIndices: null, lastStudentStateAt: null,
-  }]
-  acceptEntryParticipant(session, { participantId: 'student-1', displayName: 'Ada' })
-  const firstChild = createSyncDeckSession('CHILD:return-child-concurrent:first')
-  const failingChild = createSyncDeckSession('CHILD:return-child-concurrent:failing')
-  acceptEntryParticipant(firstChild, { participantId: 'student-1', displayName: 'Ada' })
-  acceptEntryParticipant(failingChild, { participantId: 'student-1', displayName: 'Ada' })
-  ;(session.data as { embeddedActivities: Record<string, unknown> }).embeddedActivities = {
-    first: { childSessionId: firstChild.id, activityId: 'resonance', startedAt: 1, owner: 'syncdeck-instructor' },
-    failing: { childSessionId: failingChild.id, activityId: 'resonance', startedAt: 1, owner: 'syncdeck-instructor' },
-  }
-  const state = createSessionStore({ [session.id]: session, [firstChild.id]: firstChild, [failingChild.id]: failingChild })
-  const originalSet = state.sessions.set
-  state.sessions.set = async (id, nextSession) => {
-    if (id === failingChild.id) {
-      // Another writer of the first child commits after its revocation write.
+    if (id === failingChild.id && !failingChildAvailable) {
+      // A participant re-registers in the first child before the failure; a
+      // rollback must not revive the credentials that were revoked there.
       const concurrent = structuredClone(state.store[firstChild.id]!)
       acceptEntryParticipant(concurrent, { participantId: 'student-2', displayName: 'Grace' })
       await originalSet(firstChild.id, concurrent)
@@ -423,16 +387,32 @@ void test('SyncDeck return-to-waiting-room rollback keeps a child change committ
   const app = createMockApp()
   const ws = createMockWs()
   setupSyncDeckRoutes(app, state.sessions, ws)
+  const returnStudent = async () => {
+    const response = createResponse()
+    await app.handlers.post['/api/syncdeck/:sessionId/students/:studentId/return-to-waiting-room']!(
+      createRequest({ sessionId: session.id, studentId: 'student-1' }, { instructorPasscode: 'teacher-passcode' }),
+      response,
+    )
+    return response
+  }
 
-  const response = createResponse()
-  await app.handlers.post['/api/syncdeck/:sessionId/students/:studentId/return-to-waiting-room']!(
-    createRequest({ sessionId: session.id, studentId: 'student-1' }, { instructorPasscode: 'teacher-passcode' }),
-    response,
-  )
+  const failed = await returnStudent()
 
-  assert.equal(response.statusCode, 500)
-  assert.ok(findAcceptedEntryParticipant(state.store[firstChild.id]!, 'student-1'), 'the revoked participant is restored')
-  assert.ok(findAcceptedEntryParticipant(state.store[firstChild.id]!, 'student-2'), 'the later concurrent change is kept')
+  assert.equal(failed.statusCode, 500)
+  assert.equal((state.store[session.id]?.data as { students: unknown[] }).students.length, 1, 'the parent is unchanged')
+  assert.ok(findAcceptedEntryParticipant(state.store[session.id]!, 'student-1'))
+  assert.equal(findAcceptedEntryParticipant(state.store[firstChild.id]!, 'student-1'), null, 'the revoked child stays revoked')
+  assert.ok(findAcceptedEntryParticipant(state.store[firstChild.id]!, 'student-2'), 'another writer\'s change is kept')
+  assert.ok(findAcceptedEntryParticipant(state.store[failingChild.id]!, 'student-1'), 'the failed child write changed nothing')
+
+  failingChildAvailable = true
+  const retried = await returnStudent()
+
+  assert.equal(retried.statusCode, 200)
+  assert.equal((state.store[session.id]?.data as { students: unknown[] }).students.length, 0)
+  assert.equal(findAcceptedEntryParticipant(state.store[session.id]!, 'student-1'), null)
+  assert.equal(findAcceptedEntryParticipant(state.store[firstChild.id]!, 'student-1'), null)
+  assert.equal(findAcceptedEntryParticipant(state.store[failingChild.id]!, 'student-1'), null)
 })
 
 class MockSocket implements ActiveBitsWebSocket {

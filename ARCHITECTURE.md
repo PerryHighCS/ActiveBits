@@ -143,13 +143,13 @@ held-lock token is deactivated on release, so a timer started inside a span does
 not keep the lock after the span ends. While the span is still running, detached
 work it started (a timer, an unawaited promise) would inherit the held lock and
 skip the queue, so a detached writer's entry point must be wrapped in
-`detachFromSessionWriteLocks`; the Resonance deadline timer is. A compensating
-write (rollback) must not restore a whole earlier snapshot, which would erase
-changes committed since; SyncDeck's participant-return rollback re-adds only the
-revoked participant records to the child's current state
-(`restoreRevokedChildParticipantRecords`), and only when the child holds no
-record for that participant at all, so credentials replaced or consumed after
-the revocation are never revived. Every writer of a Resonance session runs its span inside this
+`detachFromSessionWriteLocks`; the Resonance deadline timer is. A queued WebSocket
+message is dropped if its socket closed while it waited for the lock, since a
+closed socket is no longer authorized. Credential revocation fails closed: no
+write may restore revoked credentials, because the writer cannot tell whether
+the participant replaced or consumed them since. SyncDeck's participant return
+leaves already-revoked children revoked when a later write fails, and the
+instructor's retry completes it. Every writer of a Resonance session runs its span inside this
 lock: Resonance's mutating REST routes and WebSocket message handling, the write
 path of `loadResonanceSession` (deadline expiry and self-paced persistence, which
 reloads under the lock when its caller does not hold it), the shared
