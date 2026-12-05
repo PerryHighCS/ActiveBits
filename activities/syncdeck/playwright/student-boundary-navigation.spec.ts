@@ -11,12 +11,19 @@ import { expect, test, type Browser, type BrowserContext, type Frame, type Page 
  * - remote commands skip enforcement; a local (keyboard) move past the boundary
  *   snaps back to it;
  * - `syncToInstructor` drops the explicit boundary;
+ * - slide FRAGMENT_SLIDE_H has fragments `f` -1..LAST_FRAGMENT_F. As in the runtime, a
+ *   boundary on that slide keeps the requested fragment as an exact lock (local
+ *   Forward stops there), a follow-mode `setState` sets the lock to the synced
+ *   fragment, and `setStudentBoundary` snaps a student who is past the requested
+ *   position (a later slide, or a later fragment on the boundary slide) back to it;
  * - like Reveal.js hash navigation, the current slide survives a reload.
  * It keeps a command log so the test can check what reached the iframe and in
  * which order.
  */
 const DECK_URL = 'https://slides.example/boundary-deck/'
 const SLIDE_COUNT = 20
+const FRAGMENT_SLIDE_H = 9
+const LAST_FRAGMENT_F = 2
 
 const FIXTURE_DECK_HTML = `<!DOCTYPE html>
 <html><head><title>Boundary fixture deck</title></head>
@@ -24,9 +31,11 @@ const FIXTURE_DECK_HTML = `<!DOCTYPE html>
 <script>
   // Like Reveal.js with hash navigation, the current slide survives a reload.
   const restoredH = Number.parseInt(window.location.hash.replace('#/', ''), 10)
-  const state = { h: Number.isFinite(restoredH) ? restoredH : 0, max: null, explicit: false, log: [] }
+  const FS = ${FRAGMENT_SLIDE_H}
+  const LAST_F = ${LAST_FRAGMENT_F}
+  const state = { h: Number.isFinite(restoredH) ? restoredH : 0, f: -1, max: null, exactF: null, explicit: false, log: [] }
   window.__deck = state
-  const indices = () => ({ h: state.h, v: 0, f: 0 })
+  const indices = () => ({ h: state.h, v: 0, f: state.h === FS ? state.f : 0 })
   const post = (action, payload) => window.parent.postMessage({
     type: 'reveal-sync', version: '2.1.0', action, role: 'student',
     source: 'reveal-iframe-sync', ts: Date.now(), payload,
@@ -38,13 +47,23 @@ const FIXTURE_DECK_HTML = `<!DOCTYPE html>
   const render = () => {
     document.getElementById('slide').textContent = 'Slide ' + state.h
     document.body.dataset.h = String(state.h)
+    document.body.dataset.f = String(state.f)
     document.body.dataset.max = state.max == null ? '' : String(state.max)
     window.history.replaceState(null, '', '#/' + state.h)
   }
   const localMove = (delta) => {
-    const next = state.h + delta
-    if (next < 0 || next >= ${SLIDE_COUNT}) return
-    state.h = state.max != null && next > state.max ? state.max : next
+    const nextF = state.f + delta
+    if (state.h === FS && nextF >= -1 && nextF <= LAST_F) {
+      if (delta > 0 && state.max === FS && state.exactF != null && nextF > state.exactF) return
+      state.f = nextF
+    } else {
+      const next = state.h + delta
+      if (next < 0 || next >= ${SLIDE_COUNT}) return
+      const target = state.max != null && next > state.max ? state.max : next
+      if (target === state.h) return
+      state.h = target
+      if (state.h === FS) state.f = delta > 0 ? -1 : LAST_F
+    }
     render()
     post('state', status())
   }
@@ -61,13 +80,23 @@ const FIXTURE_DECK_HTML = `<!DOCTYPE html>
       const target = payload.state && Number.isFinite(payload.state.indexh) ? payload.state.indexh : state.h
       if (name === 'syncToInstructor') state.explicit = false
       state.h = target
+      if (target === FS) state.f = Number.isFinite(payload.state.indexf) ? payload.state.indexf : -1
       if (!state.explicit) state.max = target
+      if (state.max === FS && target === FS) state.exactF = state.f
       state.log.push(name + ':' + target)
     } else if (name === 'setStudentBoundary' || name === 'allowStudentForwardTo') {
       const target = payload.indices || payload
+      const targetV = Number.isFinite(target.v) ? target.v : 0
+      const targetF = Number.isFinite(target.f) ? target.f : -1
+      const past = state.h > target.h
+        || (state.h === target.h && target.h === FS && targetV === 0 && state.f > targetF)
       state.max = target.h
       state.explicit = true
-      if (state.h > state.max) state.h = state.max
+      state.exactF = target.h === FS && targetV === 0 ? targetF : null
+      if (past) {
+        state.h = target.h
+        if (target.h === FS) state.f = targetF
+      }
       state.log.push(name + ':' + target.h)
       post('studentBoundaryChanged', { reason: name, studentBoundary: { h: state.max, v: 0, f: -1 } })
     } else if (name === 'clearBoundary') {
@@ -135,8 +164,8 @@ async function connectInstructorSocket(page: Page, session: CreatedSession): Pro
 }
 
 /** Broadcasts an instructor deck `state` envelope, as the instructor's deck iframe would. */
-async function sendInstructorState(page: Page, h: number, studentBoundaryH: number | null): Promise<void> {
-  await page.evaluate(({ h, studentBoundaryH }) => {
+async function sendInstructorState(page: Page, h: number, studentBoundaryH: number | null, f = 0): Promise<void> {
+  await page.evaluate(({ h, studentBoundaryH, f }) => {
     const ws = (window as unknown as { __instructorSocket: WebSocket }).__instructorSocket
     ws.send(JSON.stringify({
       type: 'syncdeck-state-update',
@@ -148,12 +177,12 @@ async function sendInstructorState(page: Page, h: number, studentBoundaryH: numb
         source: 'reveal-iframe-sync',
         ts: Date.now(),
         payload: {
-          indices: { h, v: 0, f: 0 },
+          indices: { h, v: 0, f },
           studentBoundary: studentBoundaryH == null ? null : { h: studentBoundaryH, v: 0, f: -1 },
         },
       },
     }))
-  }, { h, studentBoundaryH })
+  }, { h, studentBoundaryH, f })
 }
 
 /**
@@ -195,10 +224,10 @@ function deckFrame(page: Page): Frame {
   return frame
 }
 
-async function deckState(frame: Frame): Promise<{ h: number; max: number | null; explicit: boolean; log: string[] }> {
+async function deckState(frame: Frame): Promise<{ h: number; f: number; max: number | null; explicit: boolean; log: string[] }> {
   return await frame.evaluate(() => {
-    const state = (window as unknown as { __deck: { h: number; max: number | null; explicit: boolean; log: string[] } }).__deck
-    return { h: state.h, max: state.max, explicit: state.explicit, log: [...state.log] }
+    const state = (window as unknown as { __deck: { h: number; f: number; max: number | null; explicit: boolean; log: string[] } }).__deck
+    return { h: state.h, f: state.f, max: state.max, explicit: state.explicit, log: [...state.log] }
   })
 }
 
@@ -239,11 +268,12 @@ async function pressRepeatedly(frame: Frame, key: 'ArrowLeft' | 'ArrowRight', ti
   }
 }
 
-async function expectDeck(frame: Frame, expected: { h?: number; max?: number | null }): Promise<void> {
+async function expectDeck(frame: Frame, expected: { h?: number; f?: number; max?: number | null }): Promise<void> {
   await expect.poll(async () => {
     const state = await deckState(frame)
     return {
       ...(expected.h === undefined ? {} : { h: state.h }),
+      ...(expected.f === undefined ? {} : { f: state.f }),
       ...(expected.max === undefined ? {} : { max: state.max }),
     }
   }).toEqual(expected)
@@ -328,6 +358,61 @@ test.describe('SyncDeck student boundary navigation', () => {
 
       await pressRepeatedly(frame, 'ArrowRight', 5)
       await expectDeck(frame, { h: 7, max: 7 })
+    } finally {
+      await close()
+    }
+  })
+
+  test('keyboard fragment Back on the instructor slide keeps its fragments, and the boundary follows the instructor', async ({ browser }) => {
+    const { instructorPage, sessionId, studentPage, close } = await setUp(browser, 3)
+    try {
+      await sendInstructorState(instructorPage, FRAGMENT_SLIDE_H, null, 2)
+      const frame = await openStudent(studentPage, sessionId)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 2, max: FRAGMENT_SLIDE_H })
+
+      // Fragment Back on the instructor's slide: the student stays on fragment 1. A host
+      // boundary in end-of-slide form would snap them to f = -1 and hide the fragments.
+      await pressInDeck(frame, 'ArrowLeft')
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 1 })
+      await expect.poll(async () => (await deckState(frame)).explicit).toBe(true)
+      expect((await deckState(frame)).f).toBe(1)
+
+      // The instructor moves on; the backtracked student stays put, and Forward
+      // reaches the remaining fragment and then the instructor's slide.
+      await sendInstructorState(instructorPage, FRAGMENT_SLIDE_H + 1, null)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 1, max: FRAGMENT_SLIDE_H + 1 })
+      await pressRepeatedly(frame, 'ArrowRight', 4)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H + 1, max: FRAGMENT_SLIDE_H + 1 })
+    } finally {
+      await close()
+    }
+  })
+
+  test('keyboard Back to an earlier slide still reaches the fragments the instructor has shown', async ({ browser }) => {
+    const { instructorPage, sessionId, studentPage, close } = await setUp(browser, 3)
+    try {
+      await sendInstructorState(instructorPage, FRAGMENT_SLIDE_H, null, 1)
+      const frame = await openStudent(studentPage, sessionId)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 1, max: FRAGMENT_SLIDE_H })
+
+      // Back past the slide start to the previous slide, then Forward again: the
+      // host boundary carries the instructor's fragment, so fragments 0 and 1 show
+      // and fragment 2 stays locked.
+      await pressRepeatedly(frame, 'ArrowLeft', 3)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H - 1 })
+      await pressRepeatedly(frame, 'ArrowRight', 4)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 1, max: FRAGMENT_SLIDE_H })
+
+      // Back again, then the instructor shows the next fragment. The backtracked
+      // student gets no instructor setState, so the host moves its boundary to the
+      // new fragment and Forward reaches it.
+      await pressRepeatedly(frame, 'ArrowLeft', 3)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H - 1 })
+      await sendInstructorState(instructorPage, FRAGMENT_SLIDE_H, null, 2)
+      await expect.poll(async () => (await deckState(frame)).log.filter((entry) => entry === 'setStudentBoundary:9').length).toBeGreaterThanOrEqual(2)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H - 1 })
+      await pressRepeatedly(frame, 'ArrowRight', 5)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 2 })
     } finally {
       await close()
     }

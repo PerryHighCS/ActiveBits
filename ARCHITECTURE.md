@@ -421,15 +421,21 @@ through activity-specific props.
   Local overlay navigation sends `setState` and then `setStudentBoundary(instructor max)`, which the
   syncdeck-reveal runtime stores as an *explicit* boundary; explicit boundaries are never advanced by
   later instructor `setState` syncs, and remote syncs skip boundary enforcement. The host therefore
-  records the horizontal index of its own boundary and, on every inbound instructor payload,
-  re-sends it before forwarding the instructor `setState` whenever the effective instructor max has
-  moved to another slide (`resolveHostLocalBoundaryRefresh`). A local move with the deck's own
-  controls (keyboard, touch) that starts a backtrack takes the boundary over the same way
-  (`resolveLocalBacktrackBoundaryTakeover`): a backtracked student no longer receives instructor
-  `setState` syncs, which are what advance the runtime's follow-mode boundary, so without a host
-  boundary the student could not move past the instructor's slide from when they went back.
-  All boundary inputs live in one
-  record, `StudentBoundaryState` (`instructorGrant` and `hostBoundaryH`), owned by the student host.
+  records the position of its own boundary and, on every inbound instructor payload, re-sends it
+  before forwarding the instructor `setState` whenever the effective instructor max has moved,
+  including to another fragment or vertical slide on the same horizontal slide
+  (`resolveHostLocalBoundaryRefresh`). A host boundary carries the exact max position, not the
+  end-of-slide form: the runtime keeps the requested top-level fragment as an exact lock on the
+  boundary slide, so `f: -1` would hide the fragments the instructor has shown there. A local move
+  with the deck's own controls (keyboard, touch) that starts a backtrack takes the boundary over the
+  same way (`resolveLocalBacktrackBoundaryTakeover`): a backtracked student no longer receives
+  instructor `setState` syncs, which are what advance the runtime's follow-mode boundary, so without
+  a host boundary the student could not move past the instructor's position from when they went
+  back. The takeover sends nothing when the runtime would count the student as past the max
+  (`isPositionPastRequestedBoundary`, for example a fragment Back on an end-of-slide release
+  slide), since `setStudentBoundary` would snap them back; it records the max as host-owned
+  instead. All boundary inputs live in one
+  record, `StudentBoundaryState` (`instructorGrant` and `hostBoundary`), owned by the student host.
   The effective max is never stored: it is always derived from the last instructor position and the
   grant (`resolveStudentEffectiveMaxPosition`). The grant only changes on payloads that state it, an
   instructor `state`/`ready`/`studentBoundaryChanged` payload with a `studentBoundary` field, a direct
@@ -442,7 +448,7 @@ through activity-specific props.
   a boundary converted from an instructor state payload, a direct `setStudentBoundary`,
   `allowStudentForwardTo` or `clearBoundary` command, or a forwarded `syncToInstructor`. When the presentation iframe
   loads, the tracker is reset to the host boundary still waiting in the pre-ready payload queue, or
-  cleared if none is queued (`resolveQueuedHostLocalBoundaryH`). Without this, a student pulled past
+  cleared if none is queued (`resolveQueuedHostLocalBoundary`). Without this, a student pulled past
   a stale boundary is snapped back to it on their next local move and loses the forward control.
 
 `client/index.ts` (components/footer only, lazy-loaded chunk):
