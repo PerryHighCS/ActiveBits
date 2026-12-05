@@ -2152,7 +2152,7 @@ export function resolveHostLocalBoundaryRefresh(params: {
  *   nothing: the host keeps the deck's follow-mode boundary moving with that
  *   command instead (\`resolveBacktrackSuppressedInstructorSync\`). An instructor
  *   release the deck holds stays until the instructor changes it, or until it
- *   expires, when the host clears it (\`shouldRetireExpiredInstructorGrant\`).
+ *   expires, when the host retires it (\`resolveExpiredInstructorGrantRetirement\`).
  */
 export function resolveLocalBacktrackBoundaryTakeover(params: {
   hostBoundary: BoundaryIndices | null
@@ -2275,40 +2275,71 @@ export function resolveBacktrackSuppressedInstructorSync(params: {
 }
 
 /**
- * True when the host must send \`clearBoundary\` because the instructor's release
- * expired without an instructor boundary command reaching the deck.
+ * How the host retires an instructor release that expired without an
+ * instructor boundary command reaching the deck.
  *
  * The host drops an instructor grant once the instructor passes it
  * (\`resolveInboundInstructorGrant\`), but on a boundary-free payload (a relayed
  * \`setState\`) the deck still holds that grant as an explicit boundary, and
  * position syncs, \`syncInstructorPosition\` included, never move an explicit
- * boundary. A deck that accepts \`syncInstructorPosition\` skips the backtrack
- * takeover, and a student who follows the instructor gets no host boundary on
- * any deck, so nothing else would move it: the student would stay capped at the
- * expired release. Clearing it returns the deck to follow mode, and the
- * position sync forwarded for the same payload (\`setState\`, or
- * \`syncInstructorPosition\` for a backtracked student on a supporting deck)
- * captures the follow-mode boundary at the instructor.
+ * boundary: left alone, it would cap the student at the expired release.
+ * Rules, for every runtime version (payloads that arrive while the deck loads
+ * are decided before it reports one, and a release expires only once):
+ * - A position sync for this payload follows (\`positionSyncFollows\`: a
+ *   forwarded \`setState\`, or \`syncInstructorPosition\` for a backtracked
+ *   student): send \`clearBoundary\`; the sync captures the follow-mode boundary
+ *   at the instructor.
+ * - No position sync follows (a backtracked student on an older deck, or before
+ *   the deck reports its version): clearing would leave the deck with no
+ *   boundary, so send the effective max as a host boundary and track it.
+ * - The student is on the max's top-level slide (\`shouldDeferHostBoundary\`):
+ *   send nothing and track the expired release as the host's stale boundary,
+ *   so the refresh replaces it once sending is safe.
  *
- * The rule does not depend on the deck's runtime version: payloads that arrive
- * while the deck loads are decided, and queued, before the deck reports its
- * version, and an expiry happens only once. On an older deck a backtracked
- * student holds a host boundary from the takeover, so the rule does not fire.
- *
- * Owner: SyncDeck student host. Not needed when the payload's own boundary
- * command reached the deck, or when the host owns the deck's boundary (the
- * refresh keeps it in step).
+ * Owner: SyncDeck student host. Nothing to retire when the grant did not expire
+ * on this payload, when the payload's own boundary command reached the deck,
+ * or when the host already owns the deck's boundary (the refresh keeps it in
+ * step).
  */
-export function shouldRetireExpiredInstructorGrant(params: {
+export function resolveExpiredInstructorGrantRetirement(params: {
   previousGrant: BoundaryIndices | null
   nextGrant: BoundaryIndices | null
   instructorBoundaryCommandForwarded: boolean
   hostBoundary: BoundaryIndices | null
-}): boolean {
-  return params.previousGrant != null
-    && params.nextGrant == null
-    && !params.instructorBoundaryCommandForwarded
-    && params.hostBoundary == null
+  positionSyncFollows: boolean
+  maxPosition: BoundaryIndices | null
+  localPosition: BoundaryIndices | null
+}): {
+  action: 'none' | 'clearBoundary' | 'sendHostBoundary'
+  nextHostBoundary: BoundaryIndices | null
+} {
+  const {
+    previousGrant,
+    nextGrant,
+    instructorBoundaryCommandForwarded,
+    hostBoundary,
+    positionSyncFollows,
+    maxPosition,
+    localPosition,
+  } = params
+  if (previousGrant == null || nextGrant != null || instructorBoundaryCommandForwarded || hostBoundary != null) {
+    return { action: 'none', nextHostBoundary: hostBoundary }
+  }
+  if (positionSyncFollows) {
+    return { action: 'clearBoundary', nextHostBoundary: null }
+  }
+  if (!maxPosition || shouldDeferHostBoundary(localPosition, maxPosition)) {
+    return { action: 'none', nextHostBoundary: previousGrant }
+  }
+  return { action: 'sendHostBoundary', nextHostBoundary: maxPosition }
+}
+
+const REVEAL_POSITION_SYNC_COMMAND_NAMES = new Set(['setState', 'slide', 'syncToInstructor'])
+
+/** True for a reveal command that moves the deck to the instructor and captures its follow-mode boundary. */
+export function isRevealPositionSyncCommand(command: unknown): boolean {
+  const name = extractRevealCommandName(command)
+  return name != null && REVEAL_POSITION_SYNC_COMMAND_NAMES.has(name)
 }
 
 /** The same reveal command envelope with its command renamed to \`syncToInstructor\`. */
@@ -2927,20 +2958,56 @@ const SyncDeckStudent: FC = () => {
           })
         }
 
-        // Before the position sync below, which then captures the follow-mode boundary.
-        if (
-          shouldRetireExpiredInstructorGrant({
-            previousGrant: grantBeforePayload,
-            nextGrant: studentBoundaryStateRef.current.instructorGrant,
-            instructorBoundaryCommandForwarded: boundaryCommand != null
-              || isInstructorBoundaryMutationCommand(parsed.payload)
-              || isSyncToInstructorCommand(parsed.payload),
-            hostBoundary: studentBoundaryStateRef.current.hostBoundary,
+        // How this payload's instructor command reaches the deck, decided once: the
+        // expired-release retirement below depends on whether a position sync follows.
+        const revealCommand = toRevealCommandMessage(parsed.payload)
+        const incomingInstructorIndices = extractIndicesFromRevealStateMessage(parsed.payload)
+        const {
+          suppressForwardSync,
+          suppressForwardSyncByBacktrack,
+          suppressForwardSyncByVerticalIndependence,
+        } = shouldSuppressInstructorRevealCommandForwarding({
+          semanticInstructorCommandName: resolveSemanticInstructorCommandName(parsed.payload),
+          studentHasBacktrackOptOut: studentBacktrackOptOutRef.current,
+          localStudentPosition: localStudentIndicesRef.current,
+          incomingInstructorIndices,
+        })
+        const backtrackSuppressedSync = revealCommand == null
+          ? null
+          : resolveBacktrackSuppressedInstructorSync({
+            suppressForwardSyncByBacktrack,
+            suppressForwardSyncByVerticalIndependence,
+            deckSupportsInstructorPositionSync: deckSupportsInstructorPositionSyncRef.current,
+            instructorIndices: incomingInstructorIndices,
           })
-        ) {
+        const positionSyncFollows = revealCommand != null
+          && incomingInstructorIndices != null
+          && ((!suppressForwardSync && isRevealPositionSyncCommand(revealCommand)) || backtrackSuppressedSync != null)
+
+        // Before the position sync below, which then captures the follow-mode boundary.
+        const grantRetirement = resolveExpiredInstructorGrantRetirement({
+          previousGrant: grantBeforePayload,
+          nextGrant: studentBoundaryStateRef.current.instructorGrant,
+          instructorBoundaryCommandForwarded: boundaryCommand != null
+            || isInstructorBoundaryMutationCommand(parsed.payload)
+            || isSyncToInstructorCommand(parsed.payload),
+          hostBoundary: studentBoundaryStateRef.current.hostBoundary,
+          positionSyncFollows,
+          maxPosition: effectiveMaxPosition,
+          localPosition: deckPositionBeforeSync,
+        })
+        studentBoundaryStateRef.current = {
+          ...studentBoundaryStateRef.current,
+          hostBoundary: grantRetirement.nextHostBoundary,
+        }
+        if (grantRetirement.action === 'clearBoundary') {
           sendPayloadToIframe(buildRevealCommandMessage('clearBoundary', {}))
+        } else if (grantRetirement.action === 'sendHostBoundary' && grantRetirement.nextHostBoundary) {
+          sendPayloadToIframe(buildStudentLocalBoundaryRefreshPayload(grantRetirement.nextHostBoundary))
+        }
+        if (grantRetirement.action !== 'none') {
           traceSync('retire_expired_instructor_grant', {
-            action: 'clearBoundary',
+            action: grantRetirement.action,
           })
         }
 
@@ -2964,7 +3031,6 @@ const SyncDeckStudent: FC = () => {
           })
         }
 
-        const revealCommand = toRevealCommandMessage(parsed.payload)
         if (revealCommand == null) {
           if (boundaryCommand == null) {
             traceSync('drop_inbound_server_payload_unhandled', {
@@ -2975,17 +3041,6 @@ const SyncDeckStudent: FC = () => {
         } else {
           const inboundCommandName = extractRevealCommandName(parsed.payload)
           const semanticInstructorCommandName = resolveSemanticInstructorCommandName(parsed.payload)
-          const incomingInstructorIndices = extractIndicesFromRevealStateMessage(parsed.payload)
-          const {
-            suppressForwardSync,
-            suppressForwardSyncByBacktrack,
-            suppressForwardSyncByVerticalIndependence,
-          } = shouldSuppressInstructorRevealCommandForwarding({
-            semanticInstructorCommandName,
-            studentHasBacktrackOptOut: studentBacktrackOptOutRef.current,
-            localStudentPosition: localStudentIndicesRef.current,
-            incomingInstructorIndices,
-          })
           if (inboundCommandName != null || semanticInstructorCommandName != null) {
             console.info('[SyncDeck][StudentInboundCommand]', {
               commandName: inboundCommandName,
@@ -2999,12 +3054,6 @@ const SyncDeckStudent: FC = () => {
               suppressFallbackToInstructor: suppressFallbackToInstructorRef.current,
             })
           }
-          const backtrackSuppressedSync = resolveBacktrackSuppressedInstructorSync({
-            suppressForwardSyncByBacktrack,
-            suppressForwardSyncByVerticalIndependence,
-            deckSupportsInstructorPositionSync: deckSupportsInstructorPositionSyncRef.current,
-            instructorIndices: incomingInstructorIndices,
-          })
           if (!suppressForwardSync) {
             if (incomingInstructorIndices) {
               expectedInstructorLocalTargetRef.current = incomingInstructorIndices

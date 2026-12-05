@@ -450,9 +450,15 @@ through activity-specific props.
   without moving the student. A local backtrack then takes no boundary over. Overlay navigation
   still sends its own boundary, which the refresh keeps in step as above. Position syncs never move
   an explicit boundary, so when an instructor release expires on a boundary-free payload (a relayed
-  `setState` past it) and the host does not own the deck's boundary, the host sends `clearBoundary`
-  before that payload's position sync (`shouldRetireExpiredInstructorGrant`); the sync then
-  captures the follow-mode boundary at the instructor. This rule holds for every runtime version.
+  `setState` past it) and the host does not own the deck's boundary, the host retires it
+  (`resolveExpiredInstructorGrantRetirement`). When a position sync for that payload follows (a
+  forwarded `setState`, or `syncInstructorPosition`), it sends `clearBoundary` and the sync captures
+  the follow-mode boundary at the instructor. When none follows (a backtracked student on an older
+  deck, or before the deck reports its version), clearing would leave the deck with no boundary, so
+  it sends the effective max as a host boundary instead, or, while the student is on the max's
+  slide, tracks the expired release as the host's stale boundary for the refresh to replace. The
+  forwarding decision is made once per payload, before the boundary steps, and reused when
+  forwarding. This rule holds for every runtime version.
   Payloads that arrive while the deck loads are decided and queued before the deck reports its
   version, so a decision that depends on the version must either be re-made once the version is
   known (the post-ready replay re-decides the latest instructor sync; the takeover runs only on deck

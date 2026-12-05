@@ -771,6 +771,43 @@ test.describe('SyncDeck student boundary navigation', () => {
     }
   })
 
+  for (const { runtimeVersion, expectedCommands, explicit } of [
+    { runtimeVersion: '2.1.0', expectedCommands: ['setStudentBoundary:15'], explicit: true },
+    { runtimeVersion: '2.2.0', expectedCommands: ['clearBoundary', 'syncInstructorPosition:15'], explicit: false },
+  ]) {
+    test(`a ${runtimeVersion} deck: a release given after keyboard Back, then passed on a relay, keeps a forward limit at the instructor`, async ({ browser }) => {
+      const { instructorPage, sessionId, studentPage, close } = await setUp(browser, 3, runtimeVersion)
+      try {
+        await sendInstructorState(instructorPage, 12, null)
+        const frame = await openStudent(studentPage, sessionId)
+        await expectDeck(frame, { h: 12, max: 12 })
+        await sendInstructorSyncToInstructor(instructorPage, 12, 0)
+        await expect.poll(async () => (await deckState(frame)).log).toContain('syncToInstructor:12')
+
+        await pressAndAwaitHost(studentPage, frame, 'ArrowLeft')
+        await expectDeck(frame, { h: 11 })
+
+        // The instructor releases through 14; that boundary command takes the deck over.
+        await sendInstructorStateAndAwaitHost(instructorPage, studentPage, frame, 12, 14)
+        await expectDeck(frame, { h: 11, max: 14 })
+
+        // A boundary-free relay passes the release while the student is still back. On
+        // an older deck no position sync follows, so the host replaces the release
+        // with its own boundary at the instructor instead of only clearing it.
+        const beforeAdvance = (await deckState(frame)).log.length
+        await sendInstructorSetStateRelayAndAwaitHost(instructorPage, studentPage, frame, 15)
+        expect(await commandsSince(frame, beforeAdvance)).toEqual(expectedCommands)
+        await expectDeck(frame, { h: 11, max: 15 })
+        expect((await deckState(frame)).explicit).toBe(explicit)
+
+        await pressRepeatedly(frame, 'ArrowRight', 5)
+        await expectDeck(frame, { h: 15, max: 15 })
+      } finally {
+        await close()
+      }
+    })
+  }
+
   for (const runtimeVersion of ['2.1.0', '2.2.0']) {
     test(`a ${runtimeVersion} deck: an instructor release that expires while the deck loads does not cap the student`, async ({ browser }) => {
       const { instructorPage, sessionId, studentPage, close } = await setUp(browser, 3, runtimeVersion, { holdReady: true })

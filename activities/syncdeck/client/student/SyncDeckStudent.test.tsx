@@ -52,7 +52,8 @@ import {
   shouldDeferHostBoundary,
   shouldHandStaleHostBoundaryToInstructorSync,
   resolveBacktrackSuppressedInstructorSync,
-  shouldRetireExpiredInstructorGrant,
+  resolveExpiredInstructorGrantRetirement,
+  isRevealPositionSyncCommand,
   resolveDeckInstructorPositionSyncSupport,
   toSyncToInstructorCommand,
   resolveInboundInstructorGrant,
@@ -2656,25 +2657,42 @@ void test('resolveBacktrackSuppressedInstructorSync decision table', () => {
   }
 })
 
-void test('shouldRetireExpiredInstructorGrant decision table', () => {
+void test('resolveExpiredInstructorGrantRetirement decision table', () => {
   const at = (h: number, v = 0, f = 0) => ({ h, v, f })
+  type Indices = { h: number; v: number; f: number } | null
   const base = {
-    previousGrant: at(14, 0, -1) as { h: number; v: number; f: number } | null,
-    nextGrant: null as { h: number; v: number; f: number } | null,
+    previousGrant: at(14, 0, -1) as Indices,
+    nextGrant: null as Indices,
     instructorBoundaryCommandForwarded: false,
-    hostBoundary: null as { h: number; v: number; f: number } | null,
+    hostBoundary: null as Indices,
+    positionSyncFollows: true,
+    maxPosition: at(15) as Indices,
+    localPosition: at(11) as Indices,
   }
-  const cases: Array<[string, Partial<typeof base>, boolean]> = [
-    ['release expired on a boundary-free payload: clear it (on any runtime, decided before the deck reports one)', {}, true],
-    ['release still in place', { nextGrant: at(14, 0, -1) }, false],
-    ['release replaced by a new one', { nextGrant: at(18, 0, -1) }, false],
-    ['no release before this payload', { previousGrant: null }, false],
-    ['the payload carried its own boundary command', { instructorBoundaryCommandForwarded: true }, false],
-    ['host owns the deck boundary (the refresh moves it)', { hostBoundary: at(14) }, false],
+  const cases: Array<[string, Partial<typeof base>, ReturnType<typeof resolveExpiredInstructorGrantRetirement>]> = [
+    ['expired, a position sync follows: clear it (the sync captures the boundary)', {}, { action: 'clearBoundary', nextHostBoundary: null }],
+    ['expired, no position sync follows (backtracked on an older deck): send the max as a host boundary', { positionSyncFollows: false }, { action: 'sendHostBoundary', nextHostBoundary: at(15) }],
+    ['expired, no position sync, student on the max slide: hold back, track the expired release as stale', { positionSyncFollows: false, localPosition: at(15, 0, 0), maxPosition: at(15, 0, 2) }, { action: 'none', nextHostBoundary: at(14, 0, -1) }],
+    ['expired, no position sync, unknown max: track the expired release as stale', { positionSyncFollows: false, maxPosition: null }, { action: 'none', nextHostBoundary: at(14, 0, -1) }],
+    ['release still in place', { nextGrant: at(14, 0, -1) }, { action: 'none', nextHostBoundary: null }],
+    ['release replaced by a new one', { nextGrant: at(18, 0, -1) }, { action: 'none', nextHostBoundary: null }],
+    ['no release before this payload', { previousGrant: null }, { action: 'none', nextHostBoundary: null }],
+    ['the payload carried its own boundary command', { instructorBoundaryCommandForwarded: true }, { action: 'none', nextHostBoundary: null }],
+    ['host owns the deck boundary (the refresh moves it)', { hostBoundary: at(12) }, { action: 'none', nextHostBoundary: at(12) }],
   ]
   for (const [name, override, expected] of cases) {
-    assert.equal(shouldRetireExpiredInstructorGrant({ ...base, ...override }), expected, name)
+    assert.deepEqual(resolveExpiredInstructorGrantRetirement({ ...base, ...override }), expected, name)
   }
+})
+
+void test('isRevealPositionSyncCommand recognizes commands that capture the follow-mode boundary', () => {
+  const command = (name: string) => ({ type: 'reveal-sync', action: 'command', payload: { name, payload: {} } })
+  assert.equal(isRevealPositionSyncCommand(command('setState')), true)
+  assert.equal(isRevealPositionSyncCommand(command('slide')), true)
+  assert.equal(isRevealPositionSyncCommand(command('syncToInstructor')), true)
+  assert.equal(isRevealPositionSyncCommand(command('chalkboardCall')), false)
+  assert.equal(isRevealPositionSyncCommand(command('setStudentBoundary')), false)
+  assert.equal(isRevealPositionSyncCommand(null), false)
 })
 
 void test('shouldDeferHostBoundary holds a boundary back only on its top-level slide', () => {
