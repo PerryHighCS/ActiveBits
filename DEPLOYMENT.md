@@ -102,8 +102,8 @@ Before increasing the instance count:
    Learn integration secrets.
 4. Monitor Key Value connection use and memory as instances are added.
 5. Resonance does not currently have a safe concurrent-writer deployment. Do not
-   scale it beyond one app instance; one instance only bounds cross-instance races.
-   Its session writes must support safe concurrent operation before scale-out.
+   scale it beyond one app instance. Its writers are serialized only within one
+   process; they must move to atomic session writes before scale-out.
 
 See [Atomic Session Mutation](ARCHITECTURE.md#atomic-session-mutation) for the
 session coordination model and compatibility requirements.

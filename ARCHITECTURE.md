@@ -134,6 +134,26 @@ behind a newer commit, a stalled read of an incarnation that was since recreated
 or a strict read that completes after a `delete` therefore cannot roll `get()`
 back - or resurrect a deleted session - for the cache TTL.
 
+Within one process, `withSessionWriteLock(sessionId, span)` in
+`server/core/sessionWriteLock.ts` serializes whole-session read/modify/write spans
+for session types that still write with a plain `set()`. Spans for one id run one
+at a time in call order, so each reads the result of the previous one. The lock is
+reentrant within one async call chain (tracked with `AsyncLocalStorage`), and a
+held-lock token is deactivated on release, so a timer started inside a span does
+not keep the lock. Every writer of a Resonance session runs its span inside this
+lock: Resonance's mutating REST routes and WebSocket message handling, the write
+path of `loadResonanceSession` (deadline expiry and self-paced persistence, which
+reloads under the lock when its caller does not hold it), the shared
+`/api/session/:sessionId/entry-participant` and `/consume` routes,
+manager-capability issuance (`issueManagerCapabilityAtomically`, whose
+compare-and-set cannot see a plain `set()` from a writer that read earlier), and
+SyncDeck's writes to embedded child sessions (start broadcast, socket replay,
+start-route manager tokens, participant return, embedded `entry`,
+`auto-activate`). Without it, a class joining a Resonance slide at once made
+concurrent `register-student` writes overwrite each other, and the dropped
+students got 403 from `/state`. The lock does not coordinate across instances;
+the `updateAtomic` migration in #313 is still required before scaling out.
+
 Video Sync additionally carries a monotonic `playbackRevision` in its public
 playback state. Clients order state frames by that revision before considering
 wall-clock timestamps, so server clock skew and reordered pub/sub delivery cannot

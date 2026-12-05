@@ -1,0 +1,62 @@
+# Resonance Session Write Lock
+
+Branch: `fix/resonance-concurrent-session-writes`
+
+## Problem
+
+When a SyncDeck class moves to a Resonance slide, every student's child page calls the shared
+`entry-participant/consume` route and `POST /api/resonance/:sessionId/register-student` at about
+the same moment. SyncDeck's embedded `entry` and `auto-activate` routes also write the child
+session during that burst. Each of these writers reads the whole session, changes a copy, and
+writes the whole record back with a plain `sessions.set()`. Overlapping writers overwrite each
+other. In a reproduction, ten concurrent registrations all returned 200 with a capability cookie,
+but only one student was stored. The others then get 403 from `GET /state`, which the student UI
+shows as "Could not load session state".
+
+This is the Resonance part of #313 (project-wide atomic session mutation).
+
+## Contract
+
+- Owner: `server/core/sessionWriteLock.ts` (`withSessionWriteLock`, `isSessionWriteLockHeld`).
+  It is activity-agnostic and keyed by session id.
+- Invariant: every writer of a Resonance session, including SyncDeck's writes to Resonance child
+  sessions and the shared entry/capability routes, runs its whole read-modify-write span inside
+  `withSessionWriteLock(sessionId, ...)`. Within one process, no two such spans for the same id
+  overlap, so each span reads the result of every earlier committed span.
+- Reentrancy: a span that already holds the lock for an id (tracked with `AsyncLocalStorage`) runs
+  nested work for that id immediately. A held-lock token is marked inactive on release, so a timer
+  or detached promise started inside a span does not inherit the lock after the span ends.
+- `loadResonanceSession` may write (deadline expiry, self-paced persistence). When it must write
+  and its caller does not hold the lock, it takes the lock and reloads, so the write is based on a
+  read made under the lock.
+- Failure behavior: a rejected span releases the lock and its rejection propagates to the caller
+  unchanged; queued spans continue. The lock is process-local. A multi-instance deployment still
+  needs the `updateAtomic` migration in #313; `DEPLOYMENT.md` already keeps Resonance to one
+  instance.
+
+## Checklist
+
+- [x] Reproduce the lost update with concurrent `register-student` calls.
+- [x] Inventory writers that can target a Resonance session.
+- [x] Add `server/core/sessionWriteLock.ts` with tests (serialization, reentrancy, released-token
+      timers, rejection, independent ids, map cleanup).
+- [x] Lock every mutating Resonance REST route and WebSocket message span; lock the write path of
+      `loadResonanceSession`.
+- [x] Lock the shared `entry-participant` and `consume` routes and the manager-capability issuance.
+- [x] Lock SyncDeck's child-session writers: embedded start broadcast, socket replay, start-route
+      child token writes, participant return, embedded `entry`, `auto-activate` (the embedded
+      manager-capability fallback is unreachable; see Notes).
+- [x] Concurrency regression tests: a class registering at once; registrations with a concurrent
+      submission; an embedded `entry` burst; a shared `consume` burst. Each fails with the lock
+      disabled.
+- [x] Update `ARCHITECTURE.md` and `.agent/knowledge/data-contracts.md`; note progress on #313.
+- [x] `npm test` and `npm run test:e2e` pass.
+
+## Notes
+
+- `loadResonanceSession`'s deadline task takes the lock before reading, since its purpose is to
+  write; other callers reload under the lock only when a write is needed.
+- Not covered: session deletes, and Video Sync's separate `withSessionMutation` lock (SyncDeck's
+  writes to Video Sync children do not serialize with it). Both belong to #313.
+- SyncDeck's embedded-manager-capability `no-atomic-store` fallback writes a session read by the
+  token consume; it is unreachable with the shipped stores, which both implement `updateAtomic`.

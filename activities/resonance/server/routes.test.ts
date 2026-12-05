@@ -6027,3 +6027,103 @@ void test('student state reports a cleared draft\'s retained ordering watermark,
 
   await sessions.close()
 })
+
+void test('a class registering at once keeps every student and each can load state', async () => {
+  // Regression: moving a SyncDeck class to a Resonance slide makes every student
+  // register on the child session at the same moment. Without serialized writes,
+  // each registration overwrote the others and the lost students got 403 from
+  // /state ("Could not load session state").
+  initializePersistentStorage(null)
+  const app = createMockApp()
+  const sessions = createSessionStore(null)
+  const session = createEmbeddedResonanceSession()
+  const studentIds = Array.from({ length: 12 }, (_, index) => `class-student-${index}`)
+  const acceptedTokens = studentIds.map((participantId) => {
+    assert.ok(acceptEntryParticipant(session, { participantId, displayName: participantId }))
+    const token = issueAcceptedEntryParticipantToken(session, participantId)
+    assert.ok(token)
+    return token
+  })
+  await sessions.set(session.id, session)
+  setupResonanceRoutes(app, sessions, createMockWs())
+
+  const registerHandler = app.handlers.post['/api/resonance/:sessionId/register-student']
+  const stateHandler = app.handlers.get['/api/resonance/:sessionId/state']
+  const registrations = studentIds.map(() => createResponse())
+  await Promise.all(studentIds.map(async (studentId, index) => {
+    await registerHandler?.({
+      params: { sessionId: session.id },
+      body: { name: studentId, studentId },
+      cookies: { [getSessionParticipantCookieName(session.id)]: acceptedTokens[index] },
+    }, registrations[index]!)
+  }))
+
+  assert.deepEqual(registrations.map((response) => response.statusCode), studentIds.map(() => 200))
+  const stored = await sessions.get(session.id)
+  assert.deepEqual(
+    Object.keys((stored?.data as { students: Record<string, unknown> }).students).sort(),
+    [...studentIds].sort(),
+  )
+
+  for (const [index, studentId] of studentIds.entries()) {
+    const capabilityCookie = registrations[index]!.cookies[0]
+    assert.ok(capabilityCookie, `${studentId} received a capability cookie`)
+    const stateResponse = createResponse()
+    await stateHandler?.({
+      params: { sessionId: session.id },
+      query: { studentId },
+      cookies: { [capabilityCookie.name]: capabilityCookie.value },
+    }, stateResponse)
+    assert.equal(stateResponse.statusCode, 200, `${studentId} can load session state`)
+  }
+  await sessions.close()
+})
+
+void test('registrations and answer submissions at once all persist', async () => {
+  initializePersistentStorage(null)
+  const app = createMockApp()
+  const sessions = createSessionStore(null)
+  const session = createInstructorResonanceSession()
+  const existingCookies = issueStudentCookies(session, 'student3')
+  await sessions.set(session.id, session)
+  setupResonanceRoutes(app, sessions, createMockWs())
+
+  const registerHandler = app.handlers.post['/api/resonance/:sessionId/register-student']
+  const submitHandler = app.handlers.post['/api/resonance/:sessionId/submit-answer']
+  const registrations = Array.from({ length: 6 }, () => createResponse())
+  const submitResponse = createResponse()
+  await Promise.all([
+    ...registrations.map(async (response, index) => {
+      await registerHandler?.({
+        params: { sessionId: session.id },
+        body: { name: `Walk-in ${index}` },
+        ip: `198.51.100.${index}`,
+      }, response)
+    }),
+    (async () => {
+      await submitHandler?.({
+        params: { sessionId: session.id },
+        body: {
+          studentId: 'student3',
+          questionId: 'q1',
+          activeQuestionRunRevision: 1,
+          answer: { type: 'free-response', text: 'Submitted during the join burst.' },
+        },
+        cookies: existingCookies,
+      }, submitResponse)
+    })(),
+  ])
+
+  assert.equal(submitResponse.statusCode, 200)
+  const stored = (await sessions.get(session.id))?.data as {
+    students: Record<string, unknown>
+    responses: Array<{ studentId: string }>
+  }
+  for (const response of registrations) {
+    assert.equal(response.statusCode, 200)
+    const registeredId = (response.body as { studentId?: string }).studentId
+    assert.ok(registeredId !== undefined && stored.students[registeredId] !== undefined, 'every walk-in registration is stored')
+  }
+  assert.ok(stored.responses.some((response) => response.studentId === 'student3'), 'the concurrent submission is stored')
+  await sessions.close()
+})

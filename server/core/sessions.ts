@@ -22,6 +22,7 @@ export class AtomicUpdateNotCommittedError extends Error {
   }
 }
 import { SessionCache } from './sessionCache.js'
+import { withSessionWriteLock } from './sessionWriteLock.js'
 import { normalizeSessionData } from './sessionNormalization.js'
 import { getActivityWaitingRoomFieldCount } from '../activities/activityRegistry.js'
 import {
@@ -805,63 +806,69 @@ export function setupSessionRoutes(app: {
   app.post('/api/session/:sessionId/entry-participant', async (req, res) => {
     setNoStore(res)
     const { sessionId } = req.params
-    const session = await sessions.get(sessionId)
-    if (!session) {
-      res.status(404).json({ error: 'invalid session' })
-      return
-    }
-
-    try {
-      const body = req.body != null && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {}
-      const { token, values } = storeSessionEntryParticipant(session, body.values)
-      await sessions.set(sessionId, session)
-      res.json({ entryParticipantToken: token, values })
-    } catch (error) {
-      if (error instanceof SessionEntryParticipantStoreError) {
-        res.status(error.statusCode).json({ error: error.message })
+    // Whole-session read-modify-write: serialize with the session's other writers.
+    await withSessionWriteLock(sessionId, async () => {
+      const session = await sessions.get(sessionId)
+      if (!session) {
+        res.status(404).json({ error: 'invalid session' })
         return
       }
-      console.error('Error storing session entry participant:', { sessionId, error })
-      res.status(500).json({ error: 'internal server error' })
-    }
+
+      try {
+        const body = req.body != null && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {}
+        const { token, values } = storeSessionEntryParticipant(session, body.values)
+        await sessions.set(sessionId, session)
+        res.json({ entryParticipantToken: token, values })
+      } catch (error) {
+        if (error instanceof SessionEntryParticipantStoreError) {
+          res.status(error.statusCode).json({ error: error.message })
+          return
+        }
+        console.error('Error storing session entry participant:', { sessionId, error })
+        res.status(500).json({ error: 'internal server error' })
+      }
+    })
   })
 
   app.post('/api/session/:sessionId/entry-participant/consume', async (req, res) => {
     setNoStore(res)
     const { sessionId } = req.params as { sessionId: string }
-    const session = await sessions.get(sessionId)
-    if (!session) {
-      res.status(404).json({ error: 'invalid session' })
-      return
-    }
-
-    try {
-      const body = req.body != null && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {}
-      const token = typeof body.token === 'string' ? body.token : ''
-      const values = consumeSessionEntryParticipant(session, token)
-      if (!values) {
-        res.status(404).json({ error: 'entry participant not found' })
+    // Whole-session read-modify-write: serialize with the session's other writers.
+    await withSessionWriteLock(sessionId, async () => {
+      const session = await sessions.get(sessionId)
+      if (!session) {
+        res.status(404).json({ error: 'invalid session' })
         return
       }
 
-      const acceptedParticipant = acceptEntryParticipant(session, values)
-      const participantToken = acceptedParticipant
-        ? issueAcceptedEntryParticipantToken(session, acceptedParticipant.participantId)
-        : null
-      await sessions.set(sessionId, session)
-      if (participantToken) {
-        res.cookie?.(getSessionParticipantCookieName(sessionId), participantToken, {
-          httpOnly: true,
-          sameSite: 'lax',
-          secure: process.env.NODE_ENV === 'production',
-          path: '/',
-        })
+      try {
+        const body = req.body != null && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {}
+        const token = typeof body.token === 'string' ? body.token : ''
+        const values = consumeSessionEntryParticipant(session, token)
+        if (!values) {
+          res.status(404).json({ error: 'entry participant not found' })
+          return
+        }
+
+        const acceptedParticipant = acceptEntryParticipant(session, values)
+        const participantToken = acceptedParticipant
+          ? issueAcceptedEntryParticipantToken(session, acceptedParticipant.participantId)
+          : null
+        await sessions.set(sessionId, session)
+        if (participantToken) {
+          res.cookie?.(getSessionParticipantCookieName(sessionId), participantToken, {
+            httpOnly: true,
+            sameSite: 'lax',
+            secure: process.env.NODE_ENV === 'production',
+            path: '/',
+          })
+        }
+        res.json({ values })
+      } catch (error) {
+        console.error('Error consuming session entry participant:', { sessionId, error })
+        res.status(500).json({ error: 'internal server error' })
       }
-      res.json({ values })
-    } catch (error) {
-      console.error('Error consuming session entry participant:', { sessionId, error })
-      res.status(500).json({ error: 'internal server error' })
-    }
+    })
   })
 
   app.delete('/api/session/:sessionId', async (req, res) => {

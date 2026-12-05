@@ -5755,3 +5755,62 @@ void test('configure route rejects invalid presentationUrl', async () => {
   assert.equal(res.statusCode, 400)
   assert.deepEqual(res.body, { error: 'invalid payload' })
 })
+
+void test('embedded-activity entry calls from a whole class at once keep every child entry participant', async () => {
+  // Regression: when the class reaches an embedded activity, every student asks
+  // for a child entry token at about the same time. Each call is a whole-session
+  // read-modify-write of the child, so without the session write lock the
+  // tokens overwrote each other and most students could not join the child.
+  const app = createMockApp()
+  const ws = createMockWs()
+  const childSessionId = 'CHILD:s1:abc12:resonance'
+  const students = Array.from({ length: 8 }, (_, index) => ({
+    studentId: `student-${index}`,
+    name: `Student ${index}`,
+    joinedAt: 100,
+    lastSeenAt: 110,
+    lastIndices: null,
+    lastStudentStateAt: null,
+  }))
+  const storeState = createSessionStore({
+    s1: {
+      ...createSyncDeckSession('s1', 'teacher-passcode-1'),
+      data: {
+        ...createSyncDeckSession('s1', 'teacher-passcode-1').data,
+        students,
+        embeddedActivities: {
+          'resonance:3:0': {
+            childSessionId,
+            activityId: 'resonance',
+            startedAt: 123,
+            owner: 'syncdeck-instructor',
+          },
+        },
+      },
+    },
+    [childSessionId]: {
+      id: childSessionId,
+      type: 'resonance',
+      created: 1,
+      lastActivity: 1,
+      data: {},
+    },
+  })
+  setupSyncDeckRoutes(app, storeState.sessions, ws)
+
+  const handler = app.handlers.post['/api/syncdeck/:sessionId/embedded-activity/entry']
+  const responses = students.map(() => createResponse())
+  await Promise.all(students.map(async (student, index) => {
+    await handler?.(
+      createRequest(
+        { sessionId: 's1' },
+        { instanceKey: 'resonance:3:0', childSessionId, studentId: student.studentId },
+      ),
+      responses[index]!,
+    )
+  }))
+
+  assert.deepEqual(responses.map((response) => response.statusCode), students.map(() => 200))
+  const childData = storeState.store[childSessionId]?.data as { entryParticipants?: Record<string, unknown> }
+  assert.equal(Object.keys(childData.entryParticipants ?? {}).length, students.length)
+})

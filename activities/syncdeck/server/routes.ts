@@ -26,6 +26,7 @@ import {
   type SessionStore,
 } from 'activebits-server/core/sessions.js'
 import { storeSessionEntryParticipant } from 'activebits-server/core/sessionEntryParticipants.js'
+import { withSessionWriteLock } from 'activebits-server/core/sessionWriteLock.js'
 import { revokeSessionEntryParticipants } from 'activebits-server/core/sessionEntryParticipants.js'
 import { issueActivityCapability, issueManagerCapabilityAtomically, writeActivityCapabilityCookie } from 'activebits-server/core/activityCapabilities.js'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
@@ -1627,36 +1628,45 @@ export default function setupSyncDeckRoutes(app: SyncDeckRouteApp, sessions: Ses
     childSessionId: string,
     location: SyncDeckEmbeddedActivityLocation | null,
   ): Promise<void> => {
-    const childSession = await sessions.get(childSessionId)
-    if (!childSession) {
+    // Store every connected student's entry token on the child in one locked
+    // read-modify-write, so it cannot overwrite (or be overwritten by) the
+    // child's own writers, such as students registering.
+    const tokensByStudentId = await withSessionWriteLock(childSessionId, async () => {
+      const childSession = await sessions.get(childSessionId)
+      if (!childSession) {
+        return null
+      }
+
+      const connectedStudents = new Map<string, SyncDeckStudent>()
+      for (const peer of ws.wss.clients as Set<SyncDeckSocket>) {
+        if (
+          peer.readyState !== WS_OPEN_READY_STATE ||
+          peer.sessionId !== session.id ||
+          peer.isInstructor !== false ||
+          typeof peer.studentId !== 'string'
+        ) {
+          continue
+        }
+        const student = findSyncDeckStudentById(session.data.students, peer.studentId)
+        if (student) {
+          connectedStudents.set(student.studentId, student)
+        }
+      }
+
+      const tokensByStudentId = new Map<string, string>()
+      for (const student of connectedStudents.values()) {
+        const stored = storeSessionEntryParticipant(childSession, {
+          participantId: student.studentId,
+          displayName: student.name,
+        })
+        tokensByStudentId.set(student.studentId, stored.token)
+      }
+      await sessions.set(childSession.id, childSession)
+      return tokensByStudentId
+    })
+    if (!tokensByStudentId) {
       return
     }
-
-    const connectedStudents = new Map<string, SyncDeckStudent>()
-    for (const peer of ws.wss.clients as Set<SyncDeckSocket>) {
-      if (
-        peer.readyState !== WS_OPEN_READY_STATE ||
-        peer.sessionId !== session.id ||
-        peer.isInstructor !== false ||
-        typeof peer.studentId !== 'string'
-      ) {
-        continue
-      }
-      const student = findSyncDeckStudentById(session.data.students, peer.studentId)
-      if (student) {
-        connectedStudents.set(student.studentId, student)
-      }
-    }
-
-    const tokensByStudentId = new Map<string, string>()
-    for (const student of connectedStudents.values()) {
-      const stored = storeSessionEntryParticipant(childSession, {
-        participantId: student.studentId,
-        displayName: student.name,
-      })
-      tokensByStudentId.set(student.studentId, stored.token)
-    }
-    await sessions.set(childSession.id, childSession)
 
     for (const peer of ws.wss.clients as Set<SyncDeckSocket>) {
       if (peer.readyState !== WS_OPEN_READY_STATE || peer.sessionId !== session.id) {
@@ -1688,23 +1698,28 @@ export default function setupSyncDeckRoutes(app: SyncDeckRouteApp, sessions: Ses
         return
       }
 
-      const childSession = await sessions.get(embeddedActivity.childSessionId)
-      if (socket.readyState !== WS_OPEN_READY_STATE) {
-        return
-      }
-      if (!childSession) {
-        continue
-      }
-
-      let entryParticipantToken: string | null = null
-      if (student) {
+      const replayed = await withSessionWriteLock(embeddedActivity.childSessionId, async () => {
+        const childSession = await sessions.get(embeddedActivity.childSessionId)
+        if (socket.readyState !== WS_OPEN_READY_STATE || !childSession) {
+          return null
+        }
+        if (!student) {
+          return { entryParticipantToken: null }
+        }
         const stored = storeSessionEntryParticipant(childSession, {
           participantId: student.studentId,
           displayName: student.name,
         })
-        entryParticipantToken = stored.token
         await sessions.set(childSession.id, childSession)
+        return { entryParticipantToken: stored.token }
+      })
+      if (socket.readyState !== WS_OPEN_READY_STATE) {
+        return
       }
+      if (!replayed) {
+        continue
+      }
+      const { entryParticipantToken } = replayed
 
       sendSyncDeckState(
         socket,
@@ -1906,22 +1921,24 @@ export default function setupSyncDeckRoutes(app: SyncDeckRouteApp, sessions: Ses
     try {
       revokeSessionEntryParticipants(updatedSession, studentId)
       for (const embeddedActivity of Object.values(updatedSession.data.embeddedActivities)) {
-        const childSession = await sessions.get(embeddedActivity.childSessionId)
-        if (!childSession) continue
-        const originalChildSession = structuredClone(childSession)
-        const updatedChildSession = structuredClone(childSession)
-        revokeAcceptedEntryParticipant(updatedChildSession, studentId)
-        revokeSessionEntryParticipants(updatedChildSession, studentId)
-        await sessions.set(updatedChildSession.id, updatedChildSession)
-        persistedChildSessions.push(originalChildSession)
-        childSessionIds.push(updatedChildSession.id)
+        await withSessionWriteLock(embeddedActivity.childSessionId, async () => {
+          const childSession = await sessions.get(embeddedActivity.childSessionId)
+          if (!childSession) return
+          const originalChildSession = structuredClone(childSession)
+          const updatedChildSession = structuredClone(childSession)
+          revokeAcceptedEntryParticipant(updatedChildSession, studentId)
+          revokeSessionEntryParticipants(updatedChildSession, studentId)
+          await sessions.set(updatedChildSession.id, updatedChildSession)
+          persistedChildSessions.push(originalChildSession)
+          childSessionIds.push(updatedChildSession.id)
+        })
       }
       updatedSession.data.students = updatedSession.data.students.filter((student) => student.studentId !== studentId)
       await sessions.set(updatedSession.id, updatedSession)
     } catch (error) {
       for (const childSession of persistedChildSessions.reverse()) {
         try {
-          await sessions.set(childSession.id, childSession)
+          await withSessionWriteLock(childSession.id, () => sessions.set(childSession.id, childSession))
         } catch (rollbackError) {
           console.error(JSON.stringify({
             activity: 'syncdeck',
@@ -2067,8 +2084,11 @@ export default function setupSyncDeckRoutes(app: SyncDeckRouteApp, sessions: Ses
             }
           }
 
-          const existingChildSession = await sessions.get(existing.childSessionId)
-          if (existingChildSession) {
+          const existingChild = await withSessionWriteLock(existing.childSessionId, async () => {
+            const existingChildSession = await sessions.get(existing.childSessionId)
+            if (!existingChildSession) {
+              return null
+            }
             const managerBootstrap = buildEmbeddedManagerBootstrapPayload(existingChildSession)
             const existingEntryToken = readEmbeddedManagerEntryToken(existingChildSession)
             const managerEntryToken = managerBootstrap
@@ -2077,6 +2097,10 @@ export default function setupSyncDeckRoutes(app: SyncDeckRouteApp, sessions: Ses
             if (managerBootstrap && !existingEntryToken) {
               await sessions.set(existingChildSession.id, existingChildSession)
             }
+            return { managerBootstrap, managerEntryToken }
+          })
+          if (existingChild) {
+            const { managerBootstrap, managerEntryToken } = existingChild
             return {
               statusCode: 200,
               body: {
@@ -2103,19 +2127,24 @@ export default function setupSyncDeckRoutes(app: SyncDeckRouteApp, sessions: Ses
         await sessions.set(lockedSession.id, lockedSession)
         await broadcastEmbeddedActivityStart(lockedSession, instanceKey, activityId, childSession.id, location)
 
-        const normalizedChildSession = await sessions.get(childSession.id)
-        const managerBootstrap = normalizedChildSession
-          ? buildEmbeddedManagerBootstrapPayload(normalizedChildSession)
-          : null
-        const existingEntryToken = normalizedChildSession
-          ? readEmbeddedManagerEntryToken(normalizedChildSession)
-          : null
-        const managerEntryToken = normalizedChildSession && managerBootstrap
-          ? existingEntryToken?.value ?? mintEmbeddedManagerEntryToken(normalizedChildSession)
-          : null
-        if (normalizedChildSession && managerBootstrap && !existingEntryToken) {
-          await sessions.set(normalizedChildSession.id, normalizedChildSession)
-        }
+        // Students may already be joining the child after the broadcast above, so
+        // the manager token write must not overwrite their registrations.
+        const { managerBootstrap, managerEntryToken } = await withSessionWriteLock(childSession.id, async () => {
+          const normalizedChildSession = await sessions.get(childSession.id)
+          const managerBootstrap = normalizedChildSession
+            ? buildEmbeddedManagerBootstrapPayload(normalizedChildSession)
+            : null
+          const existingEntryToken = normalizedChildSession
+            ? readEmbeddedManagerEntryToken(normalizedChildSession)
+            : null
+          const managerEntryToken = normalizedChildSession && managerBootstrap
+            ? existingEntryToken?.value ?? mintEmbeddedManagerEntryToken(normalizedChildSession)
+            : null
+          if (normalizedChildSession && managerBootstrap && !existingEntryToken) {
+            await sessions.set(normalizedChildSession.id, normalizedChildSession)
+          }
+          return { managerBootstrap, managerEntryToken }
+        })
         return {
           statusCode: 200,
           body: {
@@ -2469,17 +2498,23 @@ export default function setupSyncDeckRoutes(app: SyncDeckRouteApp, sessions: Ses
       return
     }
 
-    const childSession = await sessions.get(embeddedActivity.childSessionId)
-    if (!childSession) {
+    const entry = await withSessionWriteLock(embeddedActivity.childSessionId, async () => {
+      const childSession = await sessions.get(embeddedActivity.childSessionId)
+      if (!childSession) {
+        return null
+      }
+      const stored = storeSessionEntryParticipant(childSession, {
+        participantId: student.studentId,
+        displayName: student.name,
+      })
+      await sessions.set(childSession.id, childSession)
+      return { childSession, stored }
+    })
+    if (!entry) {
       res.status(404).json({ error: 'invalid child session' })
       return
     }
-
-    const stored = storeSessionEntryParticipant(childSession, {
-      participantId: student.studentId,
-      displayName: student.name,
-    })
-    await sessions.set(childSession.id, childSession)
+    const { childSession, stored } = entry
 
     res.json({
       resolvedRole: 'student',
@@ -2532,25 +2567,30 @@ export default function setupSyncDeckRoutes(app: SyncDeckRouteApp, sessions: Ses
       return
     }
 
-    const childSession = await sessions.get(embeddedActivity.childSessionId)
-    if (!childSession) {
+    const autoActivation = await withSessionWriteLock(embeddedActivity.childSessionId, async () => {
+      const childSession = await sessions.get(embeddedActivity.childSessionId)
+      if (!childSession) {
+        return null
+      }
+      const activated = markEmbeddedChildSessionForAutoActivateAllQuestions(childSession)
+      if (activated) {
+        const normalizedChildSession = normalizeSessionRecord(childSession)
+        await sessions.set(normalizedChildSession.id, normalizedChildSession)
+        notifyResonanceAutoActivatedQuestions(ws, normalizedChildSession)
+      }
+      return { childSessionId: childSession.id, activated }
+    })
+    if (!autoActivation) {
       res.status(404).json({ error: 'invalid child session' })
       return
-    }
-
-    const activated = markEmbeddedChildSessionForAutoActivateAllQuestions(childSession)
-    if (activated) {
-      const normalizedChildSession = normalizeSessionRecord(childSession)
-      await sessions.set(normalizedChildSession.id, normalizedChildSession)
-      notifyResonanceAutoActivatedQuestions(ws, normalizedChildSession)
     }
 
     res.json({
       ok: true,
       instanceKey,
-      childSessionId: childSession.id,
+      childSessionId: autoActivation.childSessionId,
       studentId: student.studentId,
-      activated,
+      activated: autoActivation.activated,
     })
   })
 

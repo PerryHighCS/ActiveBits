@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'crypto'
 import { createSession, type SessionRecord, type SessionStore } from 'activebits-server/core/sessions.js'
 import { registerSessionNormalizer } from 'activebits-server/core/sessionNormalization.js'
+import { isSessionWriteLockHeld, withSessionWriteLock } from 'activebits-server/core/sessionWriteLock.js'
 import {
   getActivityCapabilityCookieName,
   tryIssueActivityCapability,
@@ -1778,7 +1779,9 @@ export default function setupResonanceRoutes(
         return
       }
 
-      void loadResonanceSession(sessionId, true).then((loaded) => {
+      // The deadline task exists to finalize the run, so it takes the write lock
+      // before reading instead of reading twice.
+      void withSessionWriteLock(sessionId, () => loadResonanceSession(sessionId, true)).then((loaded) => {
         if (loaded !== null) return
         const latest = deadlineTasks.get(sessionId)
         if (latest?.handle === handle) deadlineTasks.delete(sessionId)
@@ -1820,6 +1823,24 @@ export default function setupResonanceRoutes(
     armDeadlineTask(session.id, deadlineAt, runStartedAt, deadlineAt - deadlineTaskRunner.now())
   }
 
+  /**
+   * Runs a session-mutating route inside the session write lock, so its whole
+   * read-modify-write span cannot interleave with another writer of the same
+   * session (see server/core/sessionWriteLock.ts).
+   */
+  function withResonanceWriteLock(
+    handler: (req: RouteRequest, res: JsonResponse) => Promise<void>,
+  ): (req: RouteRequest, res: JsonResponse) => Promise<void> {
+    return async (req, res) => {
+      const sessionId = req.params.sessionId
+      if (!sessionId) {
+        await handler(req, res)
+        return
+      }
+      await withSessionWriteLock(sessionId, () => handler(req, res))
+    }
+  }
+
   async function loadResonanceSession(sessionId: string, strict = false): Promise<ResonanceSession | null> {
     const readSession = strict && sessions.getStrict
       ? sessions.getStrict.bind(sessions)
@@ -1841,6 +1862,13 @@ export default function setupResonanceRoutes(
         : await resolveSelfPacedMode(session, sessions)
     const expiryEvaluatedAtNow = deadlineTaskRunner.now()
     const expiration = expireActiveQuestionRunIfNeeded(session, expiryEvaluatedAtNow)
+    const needsWrite = expiration.changed
+      || (!hadSelfPacedMode && resolvedSelfPacedMode && session.data.selfPacedMode === true)
+    if (needsWrite && !isSessionWriteLockHeld(sessionId)) {
+      // This read was not made under the write lock, so writing it back could
+      // overwrite a concurrent writer. Reload under the lock and write from that.
+      return await withSessionWriteLock(sessionId, () => loadResonanceSession(sessionId, strict))
+    }
     expiryEvaluatedAt.set(session, expiryEvaluatedAtNow)
     if (expiration.changed) {
       await sessions.set(sessionId, session)
@@ -2058,7 +2086,7 @@ export default function setupResonanceRoutes(
   })
 
   // POST /api/resonance/:sessionId/register-student
-  app.post('/api/resonance/:sessionId/register-student', async (req, res) => {
+  app.post('/api/resonance/:sessionId/register-student', withResonanceWriteLock(async (req, res) => {
     const { sessionId } = req.params
     if (!sessionId) {
       res.status(400).json({ error: 'missing sessionId' })
@@ -2180,11 +2208,11 @@ export default function setupResonanceRoutes(
       studentId,
     }))
     res.json({ studentId, name: validated.name })
-  })
+  }))
 
   // POST /api/resonance/:sessionId/submit-answer
   // Temporary REST path for Phase 4; Phase 7 WS will be the primary channel.
-  app.post('/api/resonance/:sessionId/submit-answer', async (req, res) => {
+  app.post('/api/resonance/:sessionId/submit-answer', withResonanceWriteLock(async (req, res) => {
     const { sessionId } = req.params
     if (!sessionId) {
       res.status(400).json({ error: 'missing sessionId' })
@@ -2274,7 +2302,7 @@ export default function setupResonanceRoutes(
 
     console.info('[resonance] Answer submitted', { sessionId, studentId, questionId })
     res.json({ ok: true })
-  })
+  }))
 
   // GET /api/resonance/:sessionId/state
   // Returns a StudentSessionSnapshot — no isCorrect fields exposed before reveal.
@@ -2335,7 +2363,7 @@ export default function setupResonanceRoutes(
 
   // POST /api/resonance/:sessionId/activate-question
   // Sets the active question set. Pass null to deactivate all.
-  app.post('/api/resonance/:sessionId/activate-question', async (req, res) => {
+  app.post('/api/resonance/:sessionId/activate-question', withResonanceWriteLock(async (req, res) => {
     const { sessionId } = req.params
     if (!sessionId) {
       res.status(400).json({ error: 'missing sessionId' })
@@ -2409,11 +2437,11 @@ export default function setupResonanceRoutes(
       presentationMode: session.data.presentationMode,
       stagedRun: session.data.stagedRun,
     })
-  })
+  }))
 
   // POST /api/resonance/:sessionId/reveal-choices
   // Reveals choices for the current staged multiple-choice question and starts its timer.
-  app.post('/api/resonance/:sessionId/reveal-choices', async (req, res) => {
+  app.post('/api/resonance/:sessionId/reveal-choices', withResonanceWriteLock(async (req, res) => {
     const { sessionId } = req.params
     if (!sessionId) {
       res.status(400).json({ error: 'missing sessionId' })
@@ -2483,12 +2511,12 @@ export default function setupResonanceRoutes(
       presentationMode: session.data.presentationMode,
       stagedRun: session.data.stagedRun,
     })
-  })
+  }))
 
   // POST /api/resonance/:sessionId/advance-staged-question
   // Advances a staged run to the next question, skips a stem-only MCQ when requested,
   // or ends the run after the last question.
-  app.post('/api/resonance/:sessionId/advance-staged-question', async (req, res) => {
+  app.post('/api/resonance/:sessionId/advance-staged-question', withResonanceWriteLock(async (req, res) => {
     const { sessionId } = req.params
     if (!sessionId) {
       res.status(400).json({ error: 'missing sessionId' })
@@ -2575,11 +2603,11 @@ export default function setupResonanceRoutes(
       presentationMode: session.data.presentationMode,
       stagedRun: session.data.stagedRun,
     })
-  })
+  }))
 
   // POST /api/resonance/:sessionId/add-question
   // Adds a new question to the session's question set.
-  app.post('/api/resonance/:sessionId/add-question', async (req, res) => {
+  app.post('/api/resonance/:sessionId/add-question', withResonanceWriteLock(async (req, res) => {
     const { sessionId } = req.params
     if (!sessionId) {
       res.status(400).json({ error: 'missing sessionId' })
@@ -2616,11 +2644,11 @@ export default function setupResonanceRoutes(
     console.info('[resonance] Question added', { sessionId, questionId: question.id })
     void broadcast('resonance:question-added', { question }, sessionId)
     res.json({ ok: true, question })
-  })
+  }))
 
   // POST /api/resonance/:sessionId/import-questions
   // Appends a validated saved question set, remapping ids that already exist in the session.
-  app.post('/api/resonance/:sessionId/import-questions', async (req, res) => {
+  app.post('/api/resonance/:sessionId/import-questions', withResonanceWriteLock(async (req, res) => {
     const { sessionId } = req.params
     if (!sessionId) {
       res.status(400).json({ error: 'missing sessionId' })
@@ -2678,11 +2706,11 @@ export default function setupResonanceRoutes(
     void broadcastStudentSessionState(session, sessionId)
     broadcastToRole('resonance:instructor-state', buildInstructorSnapshot(session), sessionId, true)
     res.json({ ok: true, questions: importedQuestions, remappedQuestionIds })
-  })
+  }))
 
   // POST /api/resonance/:sessionId/annotate-response
   // Updates the private instructor annotation on a single response.
-  app.post('/api/resonance/:sessionId/annotate-response', async (req, res) => {
+  app.post('/api/resonance/:sessionId/annotate-response', withResonanceWriteLock(async (req, res) => {
     const { sessionId } = req.params
     if (!sessionId) {
       res.status(400).json({ error: 'missing sessionId' })
@@ -2728,11 +2756,11 @@ export default function setupResonanceRoutes(
     void broadcastStudentSessionState(session, sessionId)
 
     res.json({ ok: true, responseId, annotation: updated })
-  })
+  }))
 
   // POST /api/resonance/:sessionId/share-results
   // Creates a QuestionReveal broadcasting selected responses to all students.
-  app.post('/api/resonance/:sessionId/share-results', async (req, res) => {
+  app.post('/api/resonance/:sessionId/share-results', withResonanceWriteLock(async (req, res) => {
     const { sessionId } = req.params
     if (!sessionId) {
       res.status(400).json({ error: 'missing sessionId' })
@@ -2810,11 +2838,11 @@ export default function setupResonanceRoutes(
 
     void broadcast('resonance:results-shared', { reveal, question: studentSafeQuestion }, sessionId)
     res.json({ ok: true, reveal })
-  })
+  }))
 
   // POST /api/resonance/:sessionId/stop-sharing
   // Removes any currently shared reveal.
-  app.post('/api/resonance/:sessionId/stop-sharing', async (req, res) => {
+  app.post('/api/resonance/:sessionId/stop-sharing', withResonanceWriteLock(async (req, res) => {
     const { sessionId } = req.params
     if (!sessionId) {
       res.status(400).json({ error: 'missing sessionId' })
@@ -2845,11 +2873,11 @@ export default function setupResonanceRoutes(
     })
     void broadcast('resonance:sharing-stopped', {}, sessionId)
     res.json({ ok: true })
-  })
+  }))
 
   // POST /api/resonance/:sessionId/reorder-responses
   // Sets the display order of responses for a given question (instructor private view).
-  app.post('/api/resonance/:sessionId/reorder-responses', async (req, res) => {
+  app.post('/api/resonance/:sessionId/reorder-responses', withResonanceWriteLock(async (req, res) => {
     const { sessionId } = req.params
     if (!sessionId) {
       res.status(400).json({ error: 'missing sessionId' })
@@ -2882,11 +2910,11 @@ export default function setupResonanceRoutes(
     await sessions.set(sessionId, session)
 
     res.json({ ok: true })
-  })
+  }))
 
   // POST /api/resonance/:sessionId/update-question-timer
   // Sets or clears the response time limit on a question.
-  app.post('/api/resonance/:sessionId/update-question-timer', async (req, res) => {
+  app.post('/api/resonance/:sessionId/update-question-timer', withResonanceWriteLock(async (req, res) => {
     const { sessionId } = req.params
     if (!sessionId) {
       res.status(400).json({ error: 'missing sessionId' })
@@ -2930,7 +2958,7 @@ export default function setupResonanceRoutes(
     console.info('[resonance] Question timer updated', { sessionId, questionId, timeLimitMs })
     void broadcast('resonance:question-timer-updated', { questionId, timeLimitMs }, sessionId)
     res.json({ ok: true, questionId, timeLimitMs })
-  })
+  }))
 
   // ---------------------------------------------------------------------------
   // WS message handlers
@@ -3359,23 +3387,12 @@ export default function setupResonanceRoutes(
         // the same reason acks anyway so a superseded retry doesn't get
         // reported to its client as a failed save.
         //
-        // What this guard does NOT close: two handlers whose own
-        // `loadResonanceSession` reads both complete before *either* has
-        // written yet would both see the same prior draft, both pass this
-        // check, and then whichever `sessions.set()` call physically
-        // executes last wins outright — this check can't see a write that
-        // hasn't happened yet. Closing that fully requires routing this
-        // write through `sessions.updateAtomic` — but every other writer
-        // touching a resonance session (submit-answer, deadline expiry,
-        // instructor actions, ...) still uses a plain, unconditional
-        // `sessions.set()`, and converting only this one handler would not
-        // actually close the race (a plain `set()` elsewhere can still land
-        // between an `updateAtomic` read and its write and get silently
-        // overwritten — see the "mixed writers" note in
-        // `server/core/sessions.ts`). That full migration is the
-        // project-wide atomic-session-mutation effort tracked in #313 and is
-        // out of scope here; this guard narrows the window (closing the
-        // sequential-completion case entirely) without claiming to close it.
+        // Within one process, every Resonance writer now runs inside the
+        // session write lock (server/core/sessionWriteLock.ts), so two handlers
+        // can no longer both read the same prior draft before either writes.
+        // This guard still matters for ordering: the lock serializes handlers
+        // in arrival order, not client send order. Across instances the lock
+        // does not apply; that needs the updateAtomic migration in #313.
         // This guard alone only protects a write while its prior draft
         // record still exists: a newer `answer: null` clear deletes
         // `responseDrafts[draftKey]` outright, so a delayed *older*,
@@ -3647,17 +3664,19 @@ export default function setupResonanceRoutes(
             const msgPayload = isPlainObject(data.payload) ? data.payload : {}
             if (!msgType) return
 
-            const sess = await loadResonanceSession(sessionId)
-            if (!sess) {
-              socket.close(1011, 'session expired')
-              return
-            }
+            await withSessionWriteLock(sessionId, async () => {
+              const sess = await loadResonanceSession(sessionId)
+              if (!sess) {
+                socket.close(1011, 'session expired')
+                return
+              }
 
-            if (client.isInstructor) {
-              await handleInstructorWsMessage(sess, msgType, msgPayload, sessionId)
-            } else {
-              await handleStudentWsMessage(sess, msgType, msgPayload, sessionId, client.studentId, client)
-            }
+              if (client.isInstructor) {
+                await handleInstructorWsMessage(sess, msgType, msgPayload, sessionId)
+              } else {
+                await handleStudentWsMessage(sess, msgType, msgPayload, sessionId, client.studentId, client)
+              }
+            })
           } catch (err) {
             console.error('[resonance] WS message handler error', { sessionId, err })
           }
