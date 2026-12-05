@@ -621,3 +621,52 @@ void test('session entry route treats a registered participant capability as aut
   }, newcomerRes)
   assert.equal(newcomerRes.jsonBody?.participantAuthenticated, undefined)
 })
+
+void test('session entry participant consume calls at once keep every accepted participant', async () => {
+  // Regression: a class joining an embedded activity consumes its entry tokens at
+  // about the same moment. Each consume is a whole-session read-modify-write, so
+  // they must be serialized or later writes drop earlier accepted participants.
+  await initializeActivityRegistry()
+  const sessionMap = new Map<string, SessionRecord>([['session-burst', createSessionRecord('session-burst', 'java-string-practice')]])
+  const sessions = {
+    get: async (id: string) => {
+      const stored = sessionMap.get(id)
+      return stored ? structuredClone(stored) : null
+    },
+    set: async (id: string, nextSession: SessionRecord) => {
+      sessionMap.set(id, structuredClone(nextSession))
+    },
+    delete: async () => true,
+    touch: async () => true,
+    getAll: async () => [],
+    getAllIds: async () => [],
+    cleanup: () => {},
+    close: async () => {},
+  }
+  const app = createMockApp()
+  setupSessionRoutes(app as unknown as Parameters<typeof setupSessionRoutes>[0], sessions)
+
+  const tokens: string[] = []
+  for (let index = 0; index < 8; index += 1) {
+    const storeRes = createMockResponse()
+    await getRoute(app, 'post', '/api/session/:sessionId/entry-participant')({
+      params: { sessionId: 'session-burst' },
+      body: { values: { displayName: `Student ${index}` } },
+    }, storeRes)
+    assert.equal(storeRes.statusCode, 200)
+    tokens.push(storeRes.jsonBody?.entryParticipantToken as string)
+  }
+
+  const consumeResponses = tokens.map(() => createMockResponse())
+  await Promise.all(tokens.map(async (token, index) => {
+    await getRoute(app, 'post', '/api/session/:sessionId/entry-participant/consume')({
+      params: { sessionId: 'session-burst' },
+      body: { token },
+    }, consumeResponses[index]!)
+  }))
+
+  assert.deepEqual(consumeResponses.map((response) => response.statusCode), tokens.map(() => 200))
+  const accepted = (sessionMap.get('session-burst')?.data as { acceptedEntryParticipants?: Record<string, unknown> })
+    .acceptedEntryParticipants ?? {}
+  assert.equal(Object.keys(accepted).length, tokens.length)
+})

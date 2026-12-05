@@ -1,4 +1,5 @@
 import { createSessionStore, type SessionRecord, type SessionStore } from 'activebits-server/core/sessions.js'
+import { withSessionWriteLock } from 'activebits-server/core/sessionWriteLock.js'
 import {
   getActivityCapabilityCookieName,
   issueActivityCapability,
@@ -696,6 +697,74 @@ void test('student WebSocket identity is derived from its participant capability
   await waitForCondition(() => mismatchedCloseCalls.length > 0)
   assert.deepEqual(mismatchedCloseCalls, [{ code: 1008, reason: 'participant authentication required' }])
 
+  await sessions.close()
+})
+
+void test('a message queued behind the session lock is dropped when its socket closes first', async () => {
+  const app = createMockApp()
+  const sessions = createSessionStore(null)
+  const session = createMultiQuestionSession()
+  session.data.selfPacedMode = true
+  const studentCookies = issueStudentCookies(session, 'student1')
+  await sessions.set(session.id, session)
+  const captured = createCapturingMockWs()
+  setupResonanceRoutes(app, sessions, captured.ws)
+
+  const handler = captured.getHandler()
+  const messageHandlers: Array<(message: string) => void> = []
+  const socket = {
+    readyState: 1,
+    upgradeHeaders: {
+      cookie: Object.entries(studentCookies).map(([name, value]) => `${name}=${value}`).join('; '),
+    },
+    send() {},
+    on(event: string, callback: (message: string) => void) {
+      if (event === 'message') messageHandlers.push(callback)
+    },
+    once() {},
+    close() {
+      socket.readyState = 3
+    },
+    terminate() {},
+    ping() {},
+  }
+  assert.ok(handler)
+  handler(socket, new URLSearchParams({ sessionId: session.id, role: 'student', studentId: 'student1' }), captured.ws.wss)
+  await waitForCondition(() => messageHandlers.length === 1)
+
+  let releaseHolder!: () => void
+  const holderReleased = new Promise<void>((resolve) => {
+    releaseHolder = resolve
+  })
+  let holderEntered!: () => void
+  const entered = new Promise<void>((resolve) => {
+    holderEntered = resolve
+  })
+  const holder = withSessionWriteLock(session.id, async () => {
+    holderEntered()
+    await holderReleased
+  })
+  await entered
+  messageHandlers[0]?.(JSON.stringify({
+    type: 'resonance:update-draft',
+    payload: {
+      studentId: 'student1',
+      questionId: 'q1',
+      draftId: 'queued-draft',
+      activeQuestionRunRevision: null,
+      draftSendSequence: 1,
+      answer: { type: 'free-response', text: 'Queued after close' },
+    },
+  }))
+  // The capability-expiry close lands while the message waits for the lock.
+  socket.close()
+  releaseHolder()
+  await holder
+  await withSessionWriteLock(session.id, async () => {})
+
+  const stored = await sessions.get(session.id)
+  const storedData = stored?.data as { responseDrafts?: Record<string, unknown> } | undefined
+  assert.equal(storedData?.responseDrafts?.['q1:student1'], undefined)
   await sessions.close()
 })
 
@@ -6025,5 +6094,164 @@ void test('student state reports a cleared draft\'s retained ordering watermark,
   assert.equal(body.draftEditSequences?.q1, 3, 'the retained watermark\'s editSequence must survive the clear')
   assert.equal(body.draftSendSequences?.q1, 5, 'the retained watermark\'s draftSendSequence must survive the clear')
 
+  await sessions.close()
+})
+
+void test('a class registering at once keeps every student and each can load state', async () => {
+  // Regression: moving a SyncDeck class to a Resonance slide makes every student
+  // register on the child session at the same moment. Without serialized writes,
+  // each registration overwrote the others and the lost students got 403 from
+  // /state ("Could not load session state").
+  initializePersistentStorage(null)
+  const app = createMockApp()
+  const sessions = createSessionStore(null)
+  const session = createEmbeddedResonanceSession()
+  const studentIds = Array.from({ length: 12 }, (_, index) => `class-student-${index}`)
+  const acceptedTokens = studentIds.map((participantId) => {
+    assert.ok(acceptEntryParticipant(session, { participantId, displayName: participantId }))
+    const token = issueAcceptedEntryParticipantToken(session, participantId)
+    assert.ok(token)
+    return token
+  })
+  await sessions.set(session.id, session)
+  setupResonanceRoutes(app, sessions, createMockWs())
+
+  const registerHandler = app.handlers.post['/api/resonance/:sessionId/register-student']
+  const stateHandler = app.handlers.get['/api/resonance/:sessionId/state']
+  const registrations = studentIds.map(() => createResponse())
+  await Promise.all(studentIds.map(async (studentId, index) => {
+    await registerHandler?.({
+      params: { sessionId: session.id },
+      body: { name: studentId, studentId },
+      cookies: { [getSessionParticipantCookieName(session.id)]: acceptedTokens[index] },
+    }, registrations[index]!)
+  }))
+
+  assert.deepEqual(registrations.map((response) => response.statusCode), studentIds.map(() => 200))
+  const stored = await sessions.get(session.id)
+  assert.deepEqual(
+    Object.keys((stored?.data as { students: Record<string, unknown> }).students).sort(),
+    [...studentIds].sort(),
+  )
+
+  for (const [index, studentId] of studentIds.entries()) {
+    const capabilityCookie = registrations[index]!.cookies[0]
+    assert.ok(capabilityCookie, `${studentId} received a capability cookie`)
+    const stateResponse = createResponse()
+    await stateHandler?.({
+      params: { sessionId: session.id },
+      query: { studentId },
+      cookies: { [capabilityCookie.name]: capabilityCookie.value },
+    }, stateResponse)
+    assert.equal(stateResponse.statusCode, 200, `${studentId} can load session state`)
+  }
+  await sessions.close()
+})
+
+void test('registrations and answer submissions at once all persist', async () => {
+  initializePersistentStorage(null)
+  const app = createMockApp()
+  const sessions = createSessionStore(null)
+  const session = createInstructorResonanceSession()
+  const existingCookies = issueStudentCookies(session, 'student3')
+  await sessions.set(session.id, session)
+  setupResonanceRoutes(app, sessions, createMockWs())
+
+  const registerHandler = app.handlers.post['/api/resonance/:sessionId/register-student']
+  const submitHandler = app.handlers.post['/api/resonance/:sessionId/submit-answer']
+  const registrations = Array.from({ length: 6 }, () => createResponse())
+  const submitResponse = createResponse()
+  await Promise.all([
+    ...registrations.map(async (response, index) => {
+      await registerHandler?.({
+        params: { sessionId: session.id },
+        body: { name: `Walk-in ${index}` },
+        ip: `198.51.100.${index}`,
+      }, response)
+    }),
+    (async () => {
+      await submitHandler?.({
+        params: { sessionId: session.id },
+        body: {
+          studentId: 'student3',
+          questionId: 'q1',
+          activeQuestionRunRevision: 1,
+          answer: { type: 'free-response', text: 'Submitted during the join burst.' },
+        },
+        cookies: existingCookies,
+      }, submitResponse)
+    })(),
+  ])
+
+  assert.equal(submitResponse.statusCode, 200)
+  const stored = (await sessions.get(session.id))?.data as {
+    students: Record<string, unknown>
+    responses: Array<{ studentId: string }>
+  }
+  for (const response of registrations) {
+    assert.equal(response.statusCode, 200)
+    const registeredId = (response.body as { studentId?: string }).studentId
+    assert.ok(registeredId !== undefined && stored.students[registeredId] !== undefined, 'every walk-in registration is stored')
+  }
+  assert.ok(stored.responses.some((response) => response.studentId === 'student3'), 'the concurrent submission is stored')
+  await sessions.close()
+})
+
+void test('a deadline task firing inside another writer\'s locked span waits for it', async () => {
+  // Regression: a deadline timer armed inside a locked span inherited the span's
+  // held lock, so a finalization firing before the span released ran at once and
+  // the two whole-session writes overwrote each other.
+  const app = createMockApp()
+  const sessions = createSessionStore(null)
+  const session = createMultiQuestionSession()
+  let now = 1_000
+  session.data.activeQuestionId = 'q1'
+  session.data.activeQuestionIds = ['q1']
+  session.data.activeQuestionRunStartedAt = 800
+  session.data.activeQuestionRunRevision = 1
+  session.data.activeQuestionDeadlineAt = 1_100
+  session.data.responseDrafts = {
+    'q1:student1': {
+      questionId: 'q1',
+      studentId: 'student1',
+      updatedAt: 1_050,
+      activeQuestionRunRevision: 1,
+      editSequence: 0,
+      draftSendSequence: 1,
+      answer: { type: 'free-response', text: 'Finalize me at the deadline' },
+    },
+  }
+  await sessions.set(session.id, session)
+  const scheduled: Array<{ callback: () => void; delayMs: number; cancelled: boolean }> = []
+  setupResonanceRoutes(app, sessions, createMockWs(), {
+    now: () => now,
+    schedule(callback, delayMs) {
+      const handle = { callback, delayMs, cancelled: false, unref() {} }
+      scheduled.push(handle)
+      return handle
+    },
+    cancel(handle) {
+      ;(handle as { cancelled: boolean }).cancelled = true
+    },
+  })
+  await app.handlers.get['/api/resonance/:sessionId/state']?.({ params: { sessionId: session.id } }, createResponse())
+  assert.equal(scheduled.length, 1)
+
+  now = 1_100
+  await withSessionWriteLock(session.id, async () => {
+    const snapshot = structuredClone(await sessions.get(session.id))
+    assert.ok(snapshot)
+    scheduled[0]?.callback()
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    ;(snapshot.data.students as Record<string, unknown>).lateStudent = { studentId: 'lateStudent', name: 'Late Student', joinedAt: 1_100 }
+    await sessions.set(session.id, snapshot)
+  })
+
+  await waitForCondition(async () => {
+    const stored = await sessions.get(session.id)
+    return Array.isArray(stored?.data.responses) && stored.data.responses.length === 1
+  })
+  const stored = await sessions.get(session.id)
+  assert.notEqual((stored?.data.students as Record<string, unknown>).lateStudent, undefined, 'the span\'s write survives the finalization')
   await sessions.close()
 })

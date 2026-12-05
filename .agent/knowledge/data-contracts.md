@@ -1,5 +1,15 @@
 # Data Contracts
 
+## Session writes: Resonance writers hold the session write lock
+
+- Date: 2026-12-05
+- Area: server core | resonance | syncdeck embedded children
+- Contract: Every whole-session read-modify-write of a Resonance session runs inside `withSessionWriteLock(sessionId, ...)` from `server/core/sessionWriteLock.ts`, from its read through its `sessions.set()`. This covers Resonance routes and WebSocket handling, `loadResonanceSession`'s writes, the shared entry-participant and consume routes, manager-capability issuance, and SyncDeck's embedded child-session writes. A new writer that can target a Resonance session must take the lock too; a writer outside the lock can overwrite every locked writer's work. Detached writers (timers, unawaited tasks) started inside a span must enter through `detachFromSessionWriteLocks`, or they inherit the held lock and run concurrently with the owner. Credential revocation fails closed: no compensating write restores revoked credentials, because it cannot tell whether the participant replaced or consumed them since (SyncDeck participant return leaves revoked children revoked on a later failure and closes the participant's sockets on them; a retry completes it). A queued WebSocket message is dropped if its socket closed while it waited for the lock. One-time token consumption on a child session is a write too: both embedded manager exchanges consume under the lock.
+- Why it matters: SyncDeck sends a whole class to a Resonance slide at once. Concurrent registrations each wrote back a stale copy, so most students were dropped and saw "Could not load session state" (403 from `/state`).
+- Validation rules: `server/core/sessionWriteLock.test.ts`; concurrency regressions in `activities/resonance/server/routes.test.ts` (class registering at once; registrations with a submission), `activities/syncdeck/server/routes.test.ts` (embedded entry burst) and `server/sessionEntryRoutes.test.ts` (consume burst); the deadline-timer-inside-a-span test in `activities/resonance/server/routes.test.ts`; the queued-message-after-close test in `activities/resonance/server/routes.test.ts`; the participant-return fail-closed-and-retry test and the embedded manager exchange overlap tests in `activities/syncdeck/server/`. Each regression fails with its fix disabled.
+- Limits: process-local only. Cross-instance safety needs the `updateAtomic` migration in #313. Session deletes are not locked. Video Sync's own `withSessionMutation` is a separate lock and does not serialize with SyncDeck's writes to Video Sync children.
+- Owner: Claude
+
 ## SyncDeck student: host-issued boundaries track the instructor
 
 - Date: 2026-12-02
