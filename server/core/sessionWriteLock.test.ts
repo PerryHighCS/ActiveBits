@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  detachFromSessionWriteLocks,
   getActiveSessionWriteLockCount,
   isSessionWriteLockHeld,
   withSessionWriteLock,
@@ -129,4 +130,47 @@ void test('a rejected span releases the lock and propagates its error', async ()
   const after = await withSessionWriteLock('s-reject', async () => 'next')
   assert.equal(after, 'next')
   assert.equal(getActiveSessionWriteLockCount(), 0)
+})
+
+void test('a detached timer that fires while its span still holds the lock waits for the owner', async () => {
+  const events: string[] = []
+  const detachedSpans: Promise<void>[] = []
+  let timerFired!: () => void
+  const fired = new Promise<void>((resolve) => {
+    timerFired = resolve
+  })
+
+  await withSessionWriteLock('s-detached', async () => {
+    setTimeout(detachFromSessionWriteLocks(() => {
+      assert.equal(isSessionWriteLockHeld('s-detached'), false)
+      detachedSpans.push(withSessionWriteLock('s-detached', async () => {
+        events.push('timer')
+      }))
+      timerFired()
+    }), 0)
+    events.push('owner:start')
+    await fired
+    await tick()
+    events.push('owner:end')
+  })
+  await Promise.all(detachedSpans)
+
+  assert.deepEqual(events, ['owner:start', 'owner:end', 'timer'])
+})
+
+void test('without detaching, a timer firing inside an active span inherits the held lock', async () => {
+  // Documents why detached writers must use detachFromSessionWriteLocks.
+  let inheritedHeld: boolean | null = null
+  let timerFired!: () => void
+  const fired = new Promise<void>((resolve) => {
+    timerFired = resolve
+  })
+  await withSessionWriteLock('s-inherit', async () => {
+    setTimeout(() => {
+      inheritedHeld = isSessionWriteLockHeld('s-inherit')
+      timerFired()
+    }, 0)
+    await fired
+  })
+  assert.equal(inheritedHeld, true)
 })

@@ -1,4 +1,5 @@
 import { createSessionStore, type SessionRecord, type SessionStore } from 'activebits-server/core/sessions.js'
+import { withSessionWriteLock } from 'activebits-server/core/sessionWriteLock.js'
 import {
   getActivityCapabilityCookieName,
   issueActivityCapability,
@@ -6125,5 +6126,64 @@ void test('registrations and answer submissions at once all persist', async () =
     assert.ok(registeredId !== undefined && stored.students[registeredId] !== undefined, 'every walk-in registration is stored')
   }
   assert.ok(stored.responses.some((response) => response.studentId === 'student3'), 'the concurrent submission is stored')
+  await sessions.close()
+})
+
+void test('a deadline task firing inside another writer\'s locked span waits for it', async () => {
+  // Regression: a deadline timer armed inside a locked span inherited the span's
+  // held lock, so a finalization firing before the span released ran at once and
+  // the two whole-session writes overwrote each other.
+  const app = createMockApp()
+  const sessions = createSessionStore(null)
+  const session = createMultiQuestionSession()
+  let now = 1_000
+  session.data.activeQuestionId = 'q1'
+  session.data.activeQuestionIds = ['q1']
+  session.data.activeQuestionRunStartedAt = 800
+  session.data.activeQuestionRunRevision = 1
+  session.data.activeQuestionDeadlineAt = 1_100
+  session.data.responseDrafts = {
+    'q1:student1': {
+      questionId: 'q1',
+      studentId: 'student1',
+      updatedAt: 1_050,
+      activeQuestionRunRevision: 1,
+      editSequence: 0,
+      draftSendSequence: 1,
+      answer: { type: 'free-response', text: 'Finalize me at the deadline' },
+    },
+  }
+  await sessions.set(session.id, session)
+  const scheduled: Array<{ callback: () => void; delayMs: number; cancelled: boolean }> = []
+  setupResonanceRoutes(app, sessions, createMockWs(), {
+    now: () => now,
+    schedule(callback, delayMs) {
+      const handle = { callback, delayMs, cancelled: false, unref() {} }
+      scheduled.push(handle)
+      return handle
+    },
+    cancel(handle) {
+      ;(handle as { cancelled: boolean }).cancelled = true
+    },
+  })
+  await app.handlers.get['/api/resonance/:sessionId/state']?.({ params: { sessionId: session.id } }, createResponse())
+  assert.equal(scheduled.length, 1)
+
+  now = 1_100
+  await withSessionWriteLock(session.id, async () => {
+    const snapshot = structuredClone(await sessions.get(session.id))
+    assert.ok(snapshot)
+    scheduled[0]?.callback()
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    ;(snapshot.data.students as Record<string, unknown>).lateStudent = { studentId: 'lateStudent', name: 'Late Student', joinedAt: 1_100 }
+    await sessions.set(session.id, snapshot)
+  })
+
+  await waitForCondition(async () => {
+    const stored = await sessions.get(session.id)
+    return Array.isArray(stored?.data.responses) && stored.data.responses.length === 1
+  })
+  const stored = await sessions.get(session.id)
+  assert.notEqual((stored?.data.students as Record<string, unknown>).lateStudent, undefined, 'the span\'s write survives the finalization')
   await sessions.close()
 })

@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'crypto'
 import { createSession, type SessionRecord, type SessionStore } from 'activebits-server/core/sessions.js'
 import { registerSessionNormalizer } from 'activebits-server/core/sessionNormalization.js'
-import { isSessionWriteLockHeld, withSessionWriteLock } from 'activebits-server/core/sessionWriteLock.js'
+import { detachFromSessionWriteLocks, isSessionWriteLockHeld, withSessionWriteLock } from 'activebits-server/core/sessionWriteLock.js'
 import {
   getActivityCapabilityCookieName,
   tryIssueActivityCapability,
@@ -1768,7 +1768,10 @@ export default function setupResonanceRoutes(
     runStartedAt: number | null,
     delayMs: number,
   ): void {
-    const handle = deadlineTaskRunner.schedule(() => {
+    // The timer may be armed inside a locked span (any session load reconciles
+    // it). Detach it so its finalization waits for that span instead of
+    // inheriting the held lock and interleaving with it.
+    const handle = deadlineTaskRunner.schedule(detachFromSessionWriteLocks(() => {
       const current = deadlineTasks.get(sessionId)
       if (!current || current.handle !== handle) return
 
@@ -1797,7 +1800,7 @@ export default function setupResonanceRoutes(
         deadlineTasks.delete(sessionId)
         armDeadlineTask(sessionId, deadlineAt, runStartedAt, DEADLINE_TASK_RETRY_MS)
       })
-    }, Math.min(Math.max(0, delayMs), MAX_SET_TIMEOUT_MS))
+    }), Math.min(Math.max(0, delayMs), MAX_SET_TIMEOUT_MS))
     handle.unref?.()
     deadlineTasks.set(sessionId, { deadlineAt, runStartedAt, handle })
   }

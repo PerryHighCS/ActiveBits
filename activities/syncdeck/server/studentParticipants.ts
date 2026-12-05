@@ -112,3 +112,57 @@ export function connectSyncDeckStudent(
     isNew: result.isNew,
   }
 }
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value != null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null
+}
+
+/**
+ * Compensates a failed participant return on one child session by re-adding only
+ * the participant's records that the return revoked: its accepted-entry record,
+ * its participant auth tokens and its pending entry tokens, copied from
+ * `original` (the child as it was before the revocation). Everything else in
+ * `current` is kept, so a change another writer committed after the revocation
+ * survives. A record `current` already has (for example the participant was
+ * accepted again) is left as is. Returns true when `current` changed.
+ */
+export function restoreRevokedChildParticipantRecords(
+  current: { data: unknown },
+  original: { data: unknown },
+  participantId: string,
+): boolean {
+  const currentData = asRecord(current.data)
+  const originalData = asRecord(original.data)
+  if (!currentData || !originalData) {
+    return false
+  }
+
+  let changed = false
+  const restoreEntries = (
+    field: 'acceptedEntryParticipants' | 'participantAuthTokens' | 'entryParticipants',
+    belongsToParticipant: (key: string, value: unknown) => boolean,
+  ): void => {
+    const originalEntries = asRecord(originalData[field])
+    if (!originalEntries) {
+      return
+    }
+    for (const [key, value] of Object.entries(originalEntries)) {
+      if (!belongsToParticipant(key, value)) {
+        continue
+      }
+      const currentEntries = asRecord(currentData[field]) ?? {}
+      if (Object.hasOwn(currentEntries, key)) {
+        continue
+      }
+      currentData[field] = { ...currentEntries, [key]: structuredClone(value) }
+      changed = true
+    }
+  }
+
+  restoreEntries('acceptedEntryParticipants', (key) => key === participantId)
+  restoreEntries('participantAuthTokens', (_token, ownerId) => ownerId === participantId)
+  restoreEntries('entryParticipants', (_token, values) => asRecord(values)?.participantId === participantId)
+  return changed
+}

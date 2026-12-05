@@ -60,3 +60,12 @@ This is the Resonance part of #313 (project-wide atomic session mutation).
   writes to Video Sync children do not serialize with it). Both belong to #313.
 - SyncDeck's embedded-manager-capability `no-atomic-store` fallback writes a session read by the
   token consume; it is unreachable with the shipped stores, which both implement `updateAtomic`.
+
+## Review round 1 (CodeRabbit)
+
+- [x] Deadline timer armed inside a locked span inherited the held lock and could run while the
+      span was still active. Added `detachFromSessionWriteLocks` and wrapped the deadline timer
+      callback; lock tests and a Resonance regression fire the timer inside a held span.
+- [x] Participant-return rollback restored whole child snapshots, erasing later commits. It now
+      re-adds only the revoked records to the current child under the lock
+      (`restoreRevokedChildParticipantRecords`, decision table plus route regression).

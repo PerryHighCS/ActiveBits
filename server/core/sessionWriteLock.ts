@@ -9,11 +9,14 @@ import { AsyncLocalStorage } from 'node:async_hooks'
  * inside `withSessionWriteLock(sessionId, ...)`; spans for the same id run one at a
  * time, in call order, so each reads the result of the previous one.
  *
- * The lock is reentrant within one async call chain: nested work for an id the
- * chain already holds runs immediately instead of deadlocking. A held lock is a
- * token that is deactivated on release, so a timer or detached promise started
- * inside a span (which inherits the async context) does not keep holding the lock
- * after the span ends.
+ * The lock is reentrant within one async call chain: awaited nested work for an
+ * id the chain already holds runs immediately instead of deadlocking. A held lock
+ * is a token that is deactivated on release, so work started inside a span does
+ * not keep holding the lock after the span ends. Detached work started inside a
+ * span (a timer, an unawaited promise) still inherits the async context while the
+ * span is running, so it would bypass the lock instead of waiting for the owner.
+ * Wrap the entry point of any detached work that may write a session with
+ * `detachFromSessionWriteLocks`, so it waits like any other writer.
  *
  * This only serializes writers inside one process. Cross-instance safety needs the
  * `updateAtomic` migration tracked in #313.
@@ -61,6 +64,17 @@ export async function withSessionWriteLock<T>(sessionId: string, span: () => Pro
       queueTailsBySessionId.delete(sessionId)
     }
   }
+}
+
+/**
+ * Wraps a callback that runs detached from its caller (a timer callback, an
+ * unawaited task) so it starts without the caller's held write locks. Writes it
+ * makes then wait for the current owner instead of interleaving with it.
+ */
+export function detachFromSessionWriteLocks<Args extends unknown[], Result>(
+  callback: (...args: Args) => Result,
+): (...args: Args) => Result {
+  return (...args: Args) => heldLocks.exit(() => callback(...args))
 }
 
 /** Number of session ids with a held or queued write lock. For tests. */

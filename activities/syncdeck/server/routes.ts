@@ -43,7 +43,7 @@ import {
 } from '../shared/embeddedActivityIdentity.js'
 import { getActivityReportBuilder } from '../../../server/activities/activityReportRegistry.js'
 import { getActivityConfig, initializeActivityRegistry } from '../../../server/activities/activityRegistry.js'
-import { connectSyncDeckStudent } from './studentParticipants.js'
+import { connectSyncDeckStudent, restoreRevokedChildParticipantRecords } from './studentParticipants.js'
 import type {
   ActivityReportScope,
   ActivityReportStudentRef,
@@ -1938,7 +1938,16 @@ export default function setupSyncDeckRoutes(app: SyncDeckRouteApp, sessions: Ses
     } catch (error) {
       for (const childSession of persistedChildSessions.reverse()) {
         try {
-          await withSessionWriteLock(childSession.id, () => sessions.set(childSession.id, childSession))
+          // Re-add only this participant's revoked records to the child as it is
+          // now, so a change another writer committed after the revocation is kept.
+          await withSessionWriteLock(childSession.id, async () => {
+            const currentChildSession = await sessions.get(childSession.id)
+            if (!currentChildSession) return
+            const restoredChildSession = structuredClone(currentChildSession)
+            if (restoreRevokedChildParticipantRecords(restoredChildSession, childSession, studentId)) {
+              await sessions.set(restoredChildSession.id, restoredChildSession)
+            }
+          })
         } catch (rollbackError) {
           console.error(JSON.stringify({
             activity: 'syncdeck',
