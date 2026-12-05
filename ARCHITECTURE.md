@@ -448,7 +448,11 @@ through activity-specific props.
   sent as `syncInstructorPosition` instead of being dropped (`resolveBacktrackSuppressedInstructorSync`):
   the deck records the instructor position, moving its follow-mode boundary and exact fragment lock,
   without moving the student. A local backtrack then takes no boundary over. Overlay navigation
-  still sends its own boundary, which the refresh keeps in step as above. The refresh for an
+  still sends its own boundary, which the refresh keeps in step as above. Position syncs never move
+  an explicit boundary, so when an instructor release expires on a boundary-free payload (a relayed
+  `setState` past it) and the host does not own the deck's boundary, the host sends `clearBoundary`
+  before that payload's position sync (`shouldRetireExpiredInstructorGrant`); the sync then
+  captures the follow-mode boundary at the instructor. The refresh for an
   instructor payload judges this by the deck's position before the payload, since following the
   instructor updates the host's record of the student position before the deck moves. All boundary inputs live in one
   record, `StudentBoundaryState` (`instructorGrant` and `hostBoundary`), owned by the student host.

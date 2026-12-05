@@ -52,6 +52,7 @@ import {
   shouldDeferHostBoundary,
   shouldHandStaleHostBoundaryToInstructorSync,
   resolveBacktrackSuppressedInstructorSync,
+  shouldRetireExpiredInstructorGrant,
   resolveDeckInstructorPositionSyncSupport,
   toSyncToInstructorCommand,
   resolveInboundInstructorGrant,
@@ -2652,6 +2653,29 @@ void test('resolveBacktrackSuppressedInstructorSync decision table', () => {
   ]
   for (const [name, override] of dropped) {
     assert.equal(resolveBacktrackSuppressedInstructorSync({ ...base, ...override }), null, name)
+  }
+})
+
+void test('shouldRetireExpiredInstructorGrant decision table', () => {
+  const at = (h: number, v = 0, f = 0) => ({ h, v, f })
+  const base = {
+    previousGrant: at(14, 0, -1) as { h: number; v: number; f: number } | null,
+    nextGrant: null as { h: number; v: number; f: number } | null,
+    instructorBoundaryCommandForwarded: false,
+    hostBoundary: null as { h: number; v: number; f: number } | null,
+    deckSupportsInstructorPositionSync: true,
+  }
+  const cases: Array<[string, Partial<typeof base>, boolean]> = [
+    ['release expired on a boundary-free payload, 2.2.0 deck: clear it', {}, true],
+    ['older deck: the takeover and refresh handle it', { deckSupportsInstructorPositionSync: false }, false],
+    ['release still in place', { nextGrant: at(14, 0, -1) }, false],
+    ['release replaced by a new one', { nextGrant: at(18, 0, -1) }, false],
+    ['no release before this payload', { previousGrant: null }, false],
+    ['the payload carried its own boundary command', { instructorBoundaryCommandForwarded: true }, false],
+    ['host owns the deck boundary (the refresh moves it)', { hostBoundary: at(14) }, false],
+  ]
+  for (const [name, override, expected] of cases) {
+    assert.equal(shouldRetireExpiredInstructorGrant({ ...base, ...override }), expected, name)
   }
 })
 
