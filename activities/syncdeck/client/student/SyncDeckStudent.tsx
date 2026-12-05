@@ -2074,6 +2074,34 @@ export function resolveHostLocalBoundaryRefresh(params: {
 }
 
 /**
+ * Host-issued boundary to send when a local (keyboard, touch or deck control)
+ * move starts a student backtrack.
+ *
+ * While the student is backtracked the host stops forwarding instructor
+ * `setState` syncs, and without an explicit boundary those syncs are the only
+ * thing that advances the reveal-iframe-sync follow-mode boundary. A student who
+ * went back with the deck's own controls would otherwise keep the boundary of the
+ * instructor's slide at the time they went back, and could not move forward past
+ * it after the instructor advanced. Taking the boundary over here, as overlay
+ * navigation does, lets `resolveHostLocalBoundaryRefresh` keep it at the
+ * instructor's effective max. A host boundary never pulls a student forward.
+ *
+ * Owner: SyncDeck student host. Call it only for a local move that started a
+ * backtrack. Returns null when there is no effective max or the host already
+ * holds a boundary at that max.
+ */
+export function resolveLocalBacktrackBoundaryTakeover(params: {
+  hostBoundaryH: number | null
+  maxPosition: { h: number; v: number; f: number } | null
+}): { h: number; v: number; f: number } | null {
+  const { hostBoundaryH, maxPosition } = params
+  if (!maxPosition || hostBoundaryH === maxPosition.h) {
+    return null
+  }
+  return maxPosition
+}
+
+/**
  * Horizontal index of the host-issued boundary the iframe will hold once the
  * pending payload queue is flushed, or null when it will hold none.
  *
@@ -2909,6 +2937,17 @@ const SyncDeckStudent: FC = () => {
           expectedInstructorLocalTargetRef.current = null
         } else if (shouldEnableLocalBacktrackOptOut) {
           setBacktrackOptOut(true)
+          const takeoverBoundary = resolveLocalBacktrackBoundaryTakeover({
+            hostBoundaryH: studentBoundaryStateRef.current.hostBoundaryH,
+            maxPosition,
+          })
+          if (takeoverBoundary) {
+            studentBoundaryStateRef.current = { ...studentBoundaryStateRef.current, hostBoundaryH: takeoverBoundary.h }
+            sendPayloadToIframe(buildStudentLocalBoundaryRefreshPayload(takeoverBoundary))
+            traceSync('take_over_boundary_on_local_backtrack', {
+              action: 'setStudentBoundary',
+            })
+          }
         }
 
         console.info('[SyncDeck][StudentLocalIndicesUpdate]', {

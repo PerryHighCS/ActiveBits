@@ -304,6 +304,35 @@ test.describe('SyncDeck student boundary navigation', () => {
     }
   })
 
+  test('keyboard Back alone, then an instructor advance, still lets the student reach the instructor', async ({ browser }) => {
+    const { instructorPage, sessionId, studentPage, close } = await setUp(browser, 3)
+    try {
+      await sendInstructorState(instructorPage, 6, null)
+      const frame = await openStudent(studentPage, sessionId)
+      await expectDeck(frame, { h: 6, max: 6 })
+
+      // Keyboard Back with no overlay navigation first: the host stops forwarding the
+      // instructor's moves, so it must hold its own boundary at the instructor's slide.
+      // (The host can already take it over during load, when the deck's ready status
+      // reports the slide it started on, so check the deck's state, not one command.)
+      await pressRepeatedly(frame, 'ArrowLeft', 2)
+      await expectDeck(frame, { h: 4, max: 6 })
+      await expect.poll(async () => (await deckState(frame)).explicit).toBe(true)
+
+      // The instructor advances: the backtracked student is not moved, but the host
+      // advances its boundary before the relayed move is dropped.
+      const beforeAdvance = (await deckState(frame)).log.length
+      await sendInstructorState(instructorPage, 7, null)
+      await expectDeck(frame, { h: 4, max: 7 })
+      expect(await commandsSince(frame, beforeAdvance)).toEqual(['setStudentBoundary:7'])
+
+      await pressRepeatedly(frame, 'ArrowRight', 5)
+      await expectDeck(frame, { h: 7, max: 7 })
+    } finally {
+      await close()
+    }
+  })
+
   test('an instructor release ahead of the instructor survives overlay Back and a relayed boundary-free setState', async ({ browser }) => {
     const { instructorPage, sessionId, studentPage, close } = await setUp(browser, 3)
     try {

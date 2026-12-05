@@ -423,7 +423,12 @@ through activity-specific props.
   later instructor `setState` syncs, and remote syncs skip boundary enforcement. The host therefore
   records the horizontal index of its own boundary and, on every inbound instructor payload,
   re-sends it before forwarding the instructor `setState` whenever the effective instructor max has
-  moved to another slide (`resolveHostLocalBoundaryRefresh`). All boundary inputs live in one
+  moved to another slide (`resolveHostLocalBoundaryRefresh`). A local move with the deck's own
+  controls (keyboard, touch) that starts a backtrack takes the boundary over the same way
+  (`resolveLocalBacktrackBoundaryTakeover`): a backtracked student no longer receives instructor
+  `setState` syncs, which are what advance the runtime's follow-mode boundary, so without a host
+  boundary the student could not move past the instructor's slide from when they went back.
+  All boundary inputs live in one
   record, `StudentBoundaryState` (`instructorGrant` and `hostBoundaryH`), owned by the student host.
   The effective max is never stored: it is always derived from the last instructor position and the
   grant (`resolveStudentEffectiveMaxPosition`). The grant only changes on payloads that state it, an

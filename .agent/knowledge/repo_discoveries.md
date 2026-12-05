@@ -10,6 +10,15 @@ Use this log for durable findings that future contributors and agents should reu
 - Why it matters:
 - Evidence:
 - Follow-up action:
+
+## SyncDeck student: the deck's ready status can register as a backtrack at load
+
+- Date: 2026-12-05
+- Area: activities
+- Discovery: When an instructor sync reaches `SyncDeckStudent` before the presentation iframe is ready, the host records the instructor position as the student's local position. The deck's `ready` status then reports the slide it started on (slide 0, or the URL hash slide), and the host treats that as a local move backward, which turns on the backtrack opt-out (and, since the keyboard-backtrack fix, takes the boundary over). Seen in Chromium in `student-boundary-navigation.spec.ts`; WebKit's ordering usually avoids it.
+- Why it matters: It self-heals, since the queued instructor `setState` moves the deck to the instructor slide and the opt-out resets at the max. But browser tests must not assume the first host-issued boundary command comes after the student's first key press, and logs from a student's first load can show a backtrack the student did not make.
+- Evidence: `[SyncDeck][StudentLocalIndicesUpdate]` from 6 to 0 right after the first inbound `setState` in the Chromium run.
+- Follow-up action: Consider ignoring the `ready` status as a local move when deciding the backtrack opt-out.
 - Owner:
 
 ## Discoveries

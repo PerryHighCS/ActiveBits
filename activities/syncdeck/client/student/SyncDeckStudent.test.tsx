@@ -48,6 +48,7 @@ import {
   INITIAL_STUDENT_BOUNDARY_STATE,
   isInstructorBoundaryMutationCommand,
   resolveHostLocalBoundaryRefresh,
+  resolveLocalBacktrackBoundaryTakeover,
   resolveInboundInstructorGrant,
   resolveInboundInstructorIndices,
   resolveQueuedHostLocalBoundaryH,
@@ -2494,6 +2495,50 @@ void test('resolveHostLocalBoundaryRefresh decision table', () => {
 
   for (const testCase of cases) {
     assert.deepEqual(resolveHostLocalBoundaryRefresh(testCase.input), testCase.expected, testCase.name)
+  }
+})
+
+void test('resolveLocalBacktrackBoundaryTakeover decision table', () => {
+  const at = (h: number, v = 0, f = 0) => ({ h, v, f })
+  const cases: Array<{
+    name: string
+    input: Parameters<typeof resolveLocalBacktrackBoundaryTakeover>[0]
+    expected: ReturnType<typeof resolveLocalBacktrackBoundaryTakeover>
+  }> = [
+    {
+      name: 'keyboard backtrack with no host boundary: take over at the effective max',
+      input: { hostBoundaryH: null, maxPosition: at(13, 0, 2) },
+      expected: at(13, 0, 2),
+    },
+    {
+      name: 'instructor release ahead of the instructor: take over at the release',
+      input: { hostBoundaryH: null, maxPosition: at(20, 0, -1) },
+      expected: at(20, 0, -1),
+    },
+    {
+      name: 'host already holds a boundary at the max (overlay Back earlier): nothing to send',
+      input: { hostBoundaryH: 13, maxPosition: at(13, 1, 0) },
+      expected: null,
+    },
+    {
+      name: 'host holds a stale boundary: move it to the max',
+      input: { hostBoundaryH: 11, maxPosition: at(13) },
+      expected: at(13),
+    },
+    {
+      name: 'unknown max position: nothing to send',
+      input: { hostBoundaryH: null, maxPosition: null },
+      expected: null,
+    },
+    {
+      name: 'title slide max (h = 0) is still taken over',
+      input: { hostBoundaryH: null, maxPosition: at(0) },
+      expected: at(0),
+    },
+  ]
+
+  for (const testCase of cases) {
+    assert.deepEqual(resolveLocalBacktrackBoundaryTakeover(testCase.input), testCase.expected, testCase.name)
   }
 })
 
