@@ -671,26 +671,27 @@ test.describe('SyncDeck student boundary navigation', () => {
   test('a 2.2.0 deck: after a fragment Back, the next instructor fragment is reachable without leaving the slide', async ({ browser }) => {
     const { instructorPage, sessionId, studentPage, close } = await setUp(browser, 3, '2.2.0')
     try {
-      await sendInstructorState(instructorPage, FRAGMENT_SLIDE_H, null, 1)
+      await sendInstructorState(instructorPage, FRAGMENT_SLIDE_H, null, 0)
       const frame = await openStudent(studentPage, sessionId)
-      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 1, max: FRAGMENT_SLIDE_H })
-      await sendInstructorSyncToInstructor(instructorPage, FRAGMENT_SLIDE_H, 1)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 0, max: FRAGMENT_SLIDE_H })
+      await sendInstructorSyncToInstructor(instructorPage, FRAGMENT_SLIDE_H, 0)
       await expect.poll(async () => (await deckState(frame)).log).toContain(`syncToInstructor:${FRAGMENT_SLIDE_H}`)
 
       await pressAndAwaitHost(studentPage, frame, 'ArrowLeft')
-      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 0 })
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: -1 })
 
       // The instructor shows the next fragment while the student is on the slide.
       const beforeAdvance = (await deckState(frame)).log.length
-      await sendInstructorStateAndAwaitHost(instructorPage, studentPage, frame, FRAGMENT_SLIDE_H, null, 2)
+      await sendInstructorStateAndAwaitHost(instructorPage, studentPage, frame, FRAGMENT_SLIDE_H, null, 1)
       expect(await commandsSince(frame, beforeAdvance)).toEqual([`syncInstructorPosition:${FRAGMENT_SLIDE_H}`])
-      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 0 })
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: -1 })
 
-      // Forward reaches the new fragment, and no further.
+      // Forward reaches the instructor's fragment. The fragment lock, not the end of
+      // the slide, stops the next Forward: fragment ${LAST_FRAGMENT_F} exists but stays hidden.
       await pressRepeatedly(frame, 'ArrowRight', 2)
-      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 2 })
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 1 })
       await pressInDeck(frame, 'ArrowRight')
-      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 2, max: FRAGMENT_SLIDE_H })
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 1, max: FRAGMENT_SLIDE_H })
     } finally {
       await close()
     }
