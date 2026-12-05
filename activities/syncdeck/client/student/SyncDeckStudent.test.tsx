@@ -48,7 +48,7 @@ import {
   INITIAL_STUDENT_BOUNDARY_STATE,
   isInstructorBoundaryMutationCommand,
   resolveHostLocalBoundaryRefresh,
-  resolveBacktrackSuppressedInstructorSync,
+  resolveSuppressedInstructorPositionSync,
   resolveExpiredInstructorGrantRetirement,
   isRevealPositionSyncCommand,
   resolveInboundInstructorGrant,
@@ -780,6 +780,28 @@ void test('enqueuePendingIframePayload coalesces repeated setState updates and c
   assert.equal(capped.coalesced, false)
   assert.equal(capped.droppedCount, 1)
   assert.equal(capped.queue.length, 2)
+})
+
+void test('enqueuePendingIframePayload keeps a queued boundary when many instructor positions arrive', () => {
+  const release = toRevealBoundaryCommandMessage({
+    type: 'reveal-sync',
+    action: 'studentBoundaryChanged',
+    payload: {
+      studentBoundary: { h: 14, v: 0, f: -1 },
+      indices: { h: 12, v: 0, f: 0 },
+    },
+  })
+  let queue: unknown[] = enqueuePendingIframePayload([], release).queue
+  for (let index = 0; index < 30; index += 1) {
+    const position = resolveSuppressedInstructorPositionSync({ suppressForwardSync: true, instructorIndices: { h: 12, v: 0, f: index } })
+    queue = enqueuePendingIframePayload(queue, position).queue
+  }
+  assert.equal(queue.length, 2, 'one boundary and the latest instructor position')
+  assert.equal(queue[0], release)
+  assert.deepEqual(
+    (queue[1] as { payload?: { payload?: { state?: unknown } } }).payload?.payload?.state,
+    { indexh: 12, indexv: 0, indexf: 29 },
+  )
 })
 
 void test('buildStudentRoleCommandMessage emits setRole student command by default', () => {
@@ -2515,30 +2537,45 @@ void test('resolveHostLocalBoundaryRefresh decision table', () => {
   }
 })
 
-void test('resolveBacktrackSuppressedInstructorSync decision table', () => {
+void test('resolveSuppressedInstructorPositionSync decision table, through the forwarding suppression rules', () => {
   const at = (h: number, v = 0, f = 0) => ({ h, v, f })
-  const base = {
-    suppressForwardSyncByBacktrack: true,
-    suppressForwardSyncByVerticalIndependence: false,
-    instructorIndices: at(7, 0, 2) as { h: number; v: number; f: number } | null,
-  }
-  const sent = resolveBacktrackSuppressedInstructorSync(base)
-  assert.deepEqual((sent as { payload?: unknown } | null)?.payload, {
-    name: 'syncInstructorPosition',
-    payload: { state: { indexh: 7, indexv: 0, indexf: 2 } },
-  }, 'backtracked student gets the instructor position')
-  assert.equal((sent as { type?: unknown }).type, 'reveal-sync')
-  assert.equal((sent as { action?: unknown }).action, 'command')
-
-  const dropped: Array<[string, Partial<typeof base>]> = [
-    ['not suppressed by a backtrack', { suppressForwardSyncByBacktrack: false }],
-    ['also held back for vertical independence', { suppressForwardSyncByVerticalIndependence: true }],
-    ['command without an instructor position', { instructorIndices: null }],
+  type Indices = { h: number; v: number; f: number } | null
+  const cases: Array<{
+    name: string
+    command: string | null
+    backtracked: boolean
+    student: Indices
+    instructor: Indices
+    expected: Indices
+  }> = [
+    { name: 'backtracked student behind the instructor: send the instructor position', command: 'setState', backtracked: true, student: at(5), instructor: at(7, 0, 2), expected: at(7, 0, 2) },
+    { name: 'student down the stack while the instructor shows a top-slide fragment (vertical independence): send it', command: 'setState', backtracked: false, student: at(9, 1, 0), instructor: at(9, 0, 2), expected: at(9, 0, 2) },
+    { name: 'backtracked student down the stack, instructor on the top slide: send it', command: 'setState', backtracked: true, student: at(9, 1, 0), instructor: at(9, 0, 2), expected: at(9, 0, 2) },
+    { name: 'relative down command (no instructor position): drop it', command: 'down', backtracked: false, student: at(9, 1, 0), instructor: null, expected: null },
+    { name: 'student following: forwarded, nothing to replace', command: 'setState', backtracked: false, student: at(7, 0, 1), instructor: at(7, 0, 2), expected: null },
+    { name: 'backtracked student level with the instructor: forwarded, nothing to replace', command: 'setState', backtracked: true, student: at(7), instructor: at(7), expected: null },
   ]
-  for (const [name, override] of dropped) {
-    assert.equal(resolveBacktrackSuppressedInstructorSync({ ...base, ...override }), null, name)
+  for (const testCase of cases) {
+    const { suppressForwardSync } = shouldSuppressInstructorRevealCommandForwarding({
+      semanticInstructorCommandName: testCase.command,
+      studentHasBacktrackOptOut: testCase.backtracked,
+      localStudentPosition: testCase.student,
+      incomingInstructorIndices: testCase.instructor,
+    })
+    const sent = resolveSuppressedInstructorPositionSync({ suppressForwardSync, instructorIndices: testCase.instructor })
+    if (testCase.expected == null) {
+      assert.equal(sent, null, testCase.name)
+      continue
+    }
+    assert.deepEqual((sent as { payload?: unknown } | null)?.payload, {
+      name: 'syncInstructorPosition',
+      payload: { state: { indexh: testCase.expected.h, indexv: testCase.expected.v, indexf: testCase.expected.f } },
+    }, testCase.name)
+    assert.equal((sent as { type?: unknown }).type, 'reveal-sync', testCase.name)
+    assert.equal((sent as { action?: unknown }).action, 'command', testCase.name)
   }
 })
+
 
 void test('resolveExpiredInstructorGrantRetirement decision table', () => {
   const at = (h: number, v = 0, f = 0) => ({ h, v, f })

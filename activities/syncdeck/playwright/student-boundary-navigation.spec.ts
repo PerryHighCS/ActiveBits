@@ -41,9 +41,11 @@ function fixtureDeckHtml(holdReady: boolean): string {
   const FS = ${FRAGMENT_SLIDE_H}
   const LAST_F = ${LAST_FRAGMENT_F}
   const VERSION = '2.2.0'
-  const state = { h: Number.isFinite(restoredH) ? restoredH : 0, f: -1, max: null, exactF: null, explicit: false, log: [] }
+  const state = { h: Number.isFinite(restoredH) ? restoredH : 0, v: 0, f: -1, max: null, exactF: null, explicit: false, log: [] }
   window.__deck = state
-  const indices = () => ({ h: state.h, v: 0, f: state.h === FS ? state.f : 0 })
+  // On slide FS, state.f is the top slide's fragment; it is kept while the student is
+  // down the stack (v = 1) and shown again when they return up.
+  const indices = () => ({ h: state.h, v: state.v, f: state.h === FS && state.v === 0 ? state.f : 0 })
   const post = (action, payload) => window.parent.postMessage({
     type: 'reveal-sync', version: VERSION, action, role: 'student',
     source: 'reveal-iframe-sync', ts: Date.now(), payload,
@@ -59,9 +61,16 @@ function fixtureDeckHtml(holdReady: boolean): string {
     document.body.dataset.max = state.max == null ? '' : String(state.max)
     window.history.replaceState(null, '', '#/' + state.h)
   }
+  const verticalMove = (delta) => {
+    const nextV = state.v + delta
+    if (state.h !== FS || nextV < 0 || nextV > 1) return
+    state.v = nextV
+    render()
+    post('state', status())
+  }
   const localMove = (delta) => {
     const nextF = state.f + delta
-    if (state.h === FS && nextF >= -1 && nextF <= LAST_F) {
+    if (state.h === FS && state.v === 0 && nextF >= -1 && nextF <= LAST_F) {
       if (delta > 0 && state.max === FS && state.exactF != null && nextF > state.exactF) return
       state.f = nextF
     } else {
@@ -70,6 +79,7 @@ function fixtureDeckHtml(holdReady: boolean): string {
       const target = state.max != null && next > state.max ? state.max : next
       if (target === state.h) return
       state.h = target
+      state.v = 0
       if (state.h === FS) state.f = delta > 0 ? -1 : LAST_F
     }
     render()
@@ -78,6 +88,8 @@ function fixtureDeckHtml(holdReady: boolean): string {
   window.addEventListener('keydown', (event) => {
     if (event.key === 'ArrowRight') localMove(1)
     if (event.key === 'ArrowLeft') localMove(-1)
+    if (event.key === 'ArrowDown') verticalMove(1)
+    if (event.key === 'ArrowUp') verticalMove(-1)
   })
   window.addEventListener('message', (event) => {
     const message = event.data
@@ -97,6 +109,7 @@ function fixtureDeckHtml(holdReady: boolean): string {
       const target = payload.state && Number.isFinite(payload.state.indexh) ? payload.state.indexh : state.h
       if (name === 'syncToInstructor') state.explicit = false
       state.h = target
+      state.v = Number.isFinite(payload.state.indexv) ? payload.state.indexv : 0
       if (target === FS) state.f = Number.isFinite(payload.state.indexf) ? payload.state.indexf : -1
       if (!state.explicit) state.max = target
       if (state.max === FS && target === FS) state.exactF = state.f
@@ -108,12 +121,13 @@ function fixtureDeckHtml(holdReady: boolean): string {
       const targetV = Number.isFinite(target.v) ? target.v : 0
       const targetF = Number.isFinite(target.f) ? target.f : -1
       const past = state.h > target.h
-        || (state.h === target.h && target.h === FS && targetV === 0 && state.f > targetF)
+        || (state.h === target.h && target.h === FS && targetV === 0 && state.v === 0 && state.f > targetF)
       state.max = target.h
       state.explicit = true
       state.exactF = target.h === FS && targetV === 0 ? targetF : null
       if (past) {
         state.h = target.h
+        state.v = 0
         if (target.h === FS) state.f = targetF
       }
       state.log.push(name + ':' + target.h)
@@ -121,6 +135,8 @@ function fixtureDeckHtml(holdReady: boolean): string {
     } else if (name === 'syncInstructorPosition') {
       // Records the instructor position without moving the student.
       const target = payload.state && Number.isFinite(payload.state.indexh) ? payload.state.indexh : state.h
+      const targetV = Number.isFinite(payload.state.indexv) ? payload.state.indexv : 0
+      const targetF = Number.isFinite(payload.state.indexf) ? payload.state.indexf : -1
       if (!state.explicit) {
         state.max = target
         state.exactF = null
@@ -128,8 +144,10 @@ function fixtureDeckHtml(holdReady: boolean): string {
       // Like the runtime, the exact lock follows the instructor's fragment on the
       // boundary slide whether the boundary is explicit or not; an explicit maximum
       // itself does not move.
-      if (state.max === FS && target === FS) {
-        state.exactF = Number.isFinite(payload.state.indexf) ? payload.state.indexf : -1
+      if (state.max === FS && target === FS && targetV === 0) {
+        state.exactF = targetF
+        // A student down the stack returns up to the instructor's fragment.
+        if (state.h === FS && state.v > 0) state.f = targetF
       }
       state.log.push(name + ':' + target)
     } else if (name === 'clearBoundary') {
@@ -284,14 +302,14 @@ function deckFrame(page: Page): Frame {
   return frame
 }
 
-async function deckState(frame: Frame): Promise<{ h: number; f: number; max: number | null; explicit: boolean; log: string[] }> {
+async function deckState(frame: Frame): Promise<{ h: number; v: number; f: number; max: number | null; explicit: boolean; log: string[] }> {
   return await frame.evaluate(() => {
-    const state = (window as unknown as { __deck: { h: number; f: number; max: number | null; explicit: boolean; log: string[] } }).__deck
-    return { h: state.h, f: state.f, max: state.max, explicit: state.explicit, log: [...state.log] }
+    const state = (window as unknown as { __deck: { h: number; v: number; f: number; max: number | null; explicit: boolean; log: string[] } }).__deck
+    return { h: state.h, v: state.v, f: state.f, max: state.max, explicit: state.explicit, log: [...state.log] }
   })
 }
 
-async function pressInDeck(frame: Frame, key: 'ArrowLeft' | 'ArrowRight'): Promise<void> {
+async function pressInDeck(frame: Frame, key: 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown'): Promise<void> {
   await frame.evaluate((pressedKey) => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: pressedKey }))
   }, key)
@@ -330,13 +348,13 @@ function collectHostReports(page: Page, label: string, field: string): { reports
  * any boundary command it sends in response is already on its way before the
  * test's next step.
  */
-async function pressAndAwaitHost(page: Page, frame: Frame, key: 'ArrowLeft' | 'ArrowRight'): Promise<void> {
+async function pressAndAwaitHost(page: Page, frame: Frame, key: 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown'): Promise<void> {
   const { reports, stop } = collectHostReports(page, '[SyncDeck][StudentLocalIndicesUpdate]', 'localIndices')
   try {
     await pressInDeck(frame, key)
-    const { h, f } = await deckState(frame)
-    const expectedF = h === FRAGMENT_SLIDE_H ? f : 0
-    await expect.poll(() => reports.some((indices) => indices.h === h && indices.f === expectedF)).toBe(true)
+    const { h, v, f } = await deckState(frame)
+    const expectedF = h === FRAGMENT_SLIDE_H && v === 0 ? f : 0
+    await expect.poll(() => reports.some((indices) => indices.h === h && indices.v === v && indices.f === expectedF)).toBe(true)
   } finally {
     stop()
   }
@@ -435,17 +453,18 @@ async function setUp(browser: Browser, activitySlideH: number, options: { holdRe
   }
 }
 
-async function pressRepeatedly(frame: Frame, key: 'ArrowLeft' | 'ArrowRight', times: number): Promise<void> {
+async function pressRepeatedly(frame: Frame, key: 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown', times: number): Promise<void> {
   for (let index = 0; index < times; index += 1) {
     await pressInDeck(frame, key)
   }
 }
 
-async function expectDeck(frame: Frame, expected: { h?: number; f?: number; max?: number | null }): Promise<void> {
+async function expectDeck(frame: Frame, expected: { h?: number; v?: number; f?: number; max?: number | null }): Promise<void> {
   await expect.poll(async () => {
     const state = await deckState(frame)
     return {
       ...(expected.h === undefined ? {} : { h: state.h }),
+      ...(expected.v === undefined ? {} : { v: state.v }),
       ...(expected.f === undefined ? {} : { f: state.f }),
       ...(expected.max === undefined ? {} : { max: state.max }),
     }
@@ -502,6 +521,39 @@ test.describe('SyncDeck student boundary navigation', () => {
       await expectDeck(frame, { h: 3 })
       await pressRepeatedly(frame, 'ArrowRight', 5)
       await expectDeck(frame, { h: 5, max: 5 })
+    } finally {
+      await close()
+    }
+  })
+
+  test('a student down the stack still gets the instructor fragment for when they return up', async ({ browser }) => {
+    const { instructorPage, sessionId, studentPage, close } = await setUp(browser, 3)
+    try {
+      await sendInstructorState(instructorPage, FRAGMENT_SLIDE_H, null, 1)
+      const frame = await openStudent(studentPage, sessionId)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 1, max: FRAGMENT_SLIDE_H })
+      await sendInstructorSyncToInstructor(instructorPage, FRAGMENT_SLIDE_H, 1)
+      await expect.poll(async () => (await deckState(frame)).log).toContain(`syncToInstructor:${FRAGMENT_SLIDE_H}`)
+
+      // Fragment Back, then down into the stack below the instructor's slide.
+      await pressAndAwaitHost(studentPage, frame, 'ArrowLeft')
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, v: 0, f: 0 })
+      await pressAndAwaitHost(studentPage, frame, 'ArrowDown')
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, v: 1 })
+
+      // The instructor shows the next top-slide fragment. Its setState is held back
+      // (the student is on another child of that stack), but the position still
+      // reaches the deck, so the student does not move.
+      const beforeAdvance = (await deckState(frame)).log.length
+      await sendInstructorStateAndAwaitHost(instructorPage, studentPage, frame, FRAGMENT_SLIDE_H, null, 2)
+      expect(await commandsSince(frame, beforeAdvance)).toEqual([`syncInstructorPosition:${FRAGMENT_SLIDE_H}`])
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, v: 1 })
+
+      // Back up the stack: the new fragment is reachable, and no further.
+      await pressInDeck(frame, 'ArrowUp')
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, v: 0 })
+      await pressRepeatedly(frame, 'ArrowRight', 3)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, v: 0, f: 2, max: FRAGMENT_SLIDE_H })
     } finally {
       await close()
     }

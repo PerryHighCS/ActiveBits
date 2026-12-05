@@ -429,11 +429,13 @@ through activity-specific props.
   boundary slide, so `f: -1` would hide the fragments the instructor has shown there. The deck must
   run reveal-iframe-sync 2.2.0 or later (`REVEAL_SYNC_PROTOCOL_MIN_VERSION`; older versions are
   logged as incompatible). A student who stepped back with the deck's own controls (keyboard,
-  touch) keeps the deck in follow mode: the host sends no boundary, and an instructor sync that the
-  backtrack suppresses is sent as `syncInstructorPosition` instead of being dropped
-  (`resolveBacktrackSuppressedInstructorSync`), on live forwarding and on the post-ready replay. The
-  deck records the instructor position, moving its follow-mode boundary and exact fragment lock,
-  without moving the student. Position syncs never move an explicit boundary, so when an instructor
+  touch) keeps the deck in follow mode: the host sends no boundary. An instructor sync that the
+  host holds back, because of that backtrack or because the student is on another vertical child of
+  the instructor's stack, is sent as `syncInstructorPosition` instead of being dropped
+  (`resolveSuppressedInstructorPositionSync`), on live forwarding and on the post-ready replay. The
+  deck records the instructor position, moving its follow-mode boundary, exact fragment lock and
+  remembered top-slide fragment, without moving the student, so a student who returns up the stack
+  can reach the fragments shown meanwhile. Position syncs never move an explicit boundary, so when an instructor
   release expires on a boundary-free payload (a relayed `setState` past it) and the host does not
   own the deck's boundary, the host retires it (`resolveExpiredInstructorGrantRetirement`): with
   `clearBoundary` when a position sync for that payload follows (a forwarded `setState`, or
@@ -442,7 +444,8 @@ through activity-specific props.
   forward limit. The forwarding decision is made once per payload, before the boundary steps, and
   reused when forwarding. Payloads that arrive while the deck loads are decided and queued first;
   the queue keeps only the latest boundary command, so a retirement replaces a queued expired
-  release. All boundary inputs live in one
+  release, and only the latest `syncInstructorPosition`, so position syncs cannot fill the queue cap
+  and push out a queued boundary. All boundary inputs live in one
   record, `StudentBoundaryState` (`instructorGrant` and `hostBoundary`), owned by the student host.
   The effective max is never stored: it is always derived from the last instructor position and the
   grant (`resolveStudentEffectiveMaxPosition`). The grant only changes on payloads that state it, an

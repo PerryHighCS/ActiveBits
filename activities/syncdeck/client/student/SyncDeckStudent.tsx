@@ -1146,6 +1146,13 @@ function resolvePendingIframePayloadCoalesceKey(rawPayload: unknown): string | n
     return 'boundary'
   }
 
+  // Only the latest recorded instructor position matters; without a key, repeated
+  // updates for a backtracked student would push earlier commands (a queued
+  // boundary) out of the capped queue.
+  if (name === 'syncInstructorPosition') {
+    return 'syncInstructorPosition'
+  }
+
   return null
 }
 
@@ -2100,26 +2107,28 @@ export function resolveHostLocalBoundaryRefresh(params: {
 
 
 /**
- * The command to send in place of an instructor sync that the student's
- * backtrack suppresses, or null to drop it.
+ * The command to send in place of an instructor sync the host suppresses, or
+ * null to drop it.
  *
- * A student who stepped back does not receive the instructor's \`setState\`,
- * which would move them. They get \`syncInstructorPosition\` (reveal-iframe-sync
- * 2.2.0+) instead: it records the instructor position (follow-mode boundary,
- * exact fragment lock, remembered top-slide fragment and the base for relative
- * \`next\`/\`prev\`) without moving the student, so the student can move forward
- * to wherever the instructor is. Syncs held back for vertical independence, and
- * commands without an instructor position, are dropped.
+ * The host holds back an instructor \`setState\` that would move the student:
+ * when the student stepped back (backtrack opt-out), and when the student is on
+ * another child of the instructor's vertical stack (vertical independence).
+ * Either way the deck still needs the instructor position, or its follow-mode
+ * boundary, exact fragment lock and remembered top-slide fragment go stale (a
+ * student who returns up the stack would find the instructor's newer
+ * fragments locked). \`syncInstructorPosition\` (reveal-iframe-sync 2.2.0+)
+ * records the position, including the base for relative \`next\`/\`prev\`,
+ * without moving the student. Suppressed commands without an instructor
+ * position (relative \`up\`/\`down\`) are dropped.
  *
  * Owner: SyncDeck student host.
  */
-export function resolveBacktrackSuppressedInstructorSync(params: {
-  suppressForwardSyncByBacktrack: boolean
-  suppressForwardSyncByVerticalIndependence: boolean
+export function resolveSuppressedInstructorPositionSync(params: {
+  suppressForwardSync: boolean
   instructorIndices: BoundaryIndices | null
 }): Record<string, unknown> | null {
-  const { suppressForwardSyncByBacktrack, suppressForwardSyncByVerticalIndependence, instructorIndices } = params
-  if (!suppressForwardSyncByBacktrack || suppressForwardSyncByVerticalIndependence || instructorIndices == null) {
+  const { suppressForwardSync, instructorIndices } = params
+  if (!suppressForwardSync || instructorIndices == null) {
     return null
   }
   return buildRevealCommandMessage('syncInstructorPosition', {
@@ -2805,16 +2814,15 @@ const SyncDeckStudent: FC = () => {
           localStudentPosition: localStudentIndicesRef.current,
           incomingInstructorIndices,
         })
-        const backtrackSuppressedSync = revealCommand == null
+        const suppressedPositionSync = revealCommand == null
           ? null
-          : resolveBacktrackSuppressedInstructorSync({
-            suppressForwardSyncByBacktrack,
-            suppressForwardSyncByVerticalIndependence,
+          : resolveSuppressedInstructorPositionSync({
+            suppressForwardSync,
             instructorIndices: incomingInstructorIndices,
           })
         const positionSyncFollows = revealCommand != null
           && incomingInstructorIndices != null
-          && ((!suppressForwardSync && isRevealPositionSyncCommand(revealCommand)) || backtrackSuppressedSync != null)
+          && ((!suppressForwardSync && isRevealPositionSyncCommand(revealCommand)) || suppressedPositionSync != null)
 
         // Before the position sync below, which then captures the follow-mode boundary.
         const grantRetirement = resolveExpiredInstructorGrantRetirement({
@@ -2896,8 +2904,8 @@ const SyncDeckStudent: FC = () => {
             traceSync('forward_reveal_command_to_iframe', {
               action: extractRevealCommandName(revealCommand) ?? undefined,
             })
-          } else if (backtrackSuppressedSync) {
-            sendPayloadToIframe(backtrackSuppressedSync)
+          } else if (suppressedPositionSync) {
+            sendPayloadToIframe(suppressedPositionSync)
             traceSync('forward_instructor_position_to_backtracked_student', {
               action: 'syncInstructorPosition',
             })
@@ -2935,11 +2943,7 @@ const SyncDeckStudent: FC = () => {
     if (revealCommand != null) {
       const semanticInstructorCommandName = resolveSemanticInstructorCommandName(payload)
       const incomingInstructorIndices = extractIndicesFromRevealStateMessage(payload)
-      const {
-        suppressForwardSync,
-        suppressForwardSyncByBacktrack,
-        suppressForwardSyncByVerticalIndependence,
-      } = shouldSuppressInstructorRevealCommandForwarding({
+      const { suppressForwardSync } = shouldSuppressInstructorRevealCommandForwarding({
         semanticInstructorCommandName,
         studentHasBacktrackOptOut: studentBacktrackOptOutRef.current,
         localStudentPosition: localStudentIndicesRef.current,
@@ -2949,13 +2953,12 @@ const SyncDeckStudent: FC = () => {
       if (!suppressForwardSync) {
         sendPayloadToIframe(revealCommand)
       } else {
-        const backtrackSuppressedSync = resolveBacktrackSuppressedInstructorSync({
-          suppressForwardSyncByBacktrack,
-          suppressForwardSyncByVerticalIndependence,
+        const suppressedPositionSync = resolveSuppressedInstructorPositionSync({
+          suppressForwardSync,
           instructorIndices: incomingInstructorIndices,
         })
-        if (backtrackSuppressedSync) {
-          sendPayloadToIframe(backtrackSuppressedSync)
+        if (suppressedPositionSync) {
+          sendPayloadToIframe(suppressedPositionSync)
         }
       }
     }
