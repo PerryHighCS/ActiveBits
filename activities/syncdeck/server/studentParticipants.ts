@@ -125,8 +125,14 @@ function asRecord(value: unknown): Record<string, unknown> | null {
  * its participant auth tokens and its pending entry tokens, copied from
  * `original` (the child as it was before the revocation). Everything else in
  * `current` is kept, so a change another writer committed after the revocation
- * survives. A record `current` already has (for example the participant was
- * accepted again) is left as is. Returns true when `current` changed.
+ * survives.
+ *
+ * Restoring is all-or-nothing on the participant's authentication lifecycle: if
+ * `current` holds any record for the participant (it rejoined, was accepted
+ * again, or received a new entry token after the revocation), nothing is
+ * restored. Re-adding the old records next to newer ones would make credentials
+ * that were replaced or consumed after the revocation valid again. Returns true
+ * when `current` changed.
  */
 export function restoreRevokedChildParticipantRecords(
   current: { data: unknown },
@@ -136,6 +142,18 @@ export function restoreRevokedChildParticipantRecords(
   const currentData = asRecord(current.data)
   const originalData = asRecord(original.data)
   if (!currentData || !originalData) {
+    return false
+  }
+
+  const belongsToParticipant = {
+    acceptedEntryParticipants: (key: string) => key === participantId,
+    participantAuthTokens: (_token: string, ownerId: unknown) => ownerId === participantId,
+    entryParticipants: (_token: string, values: unknown) => asRecord(values)?.participantId === participantId,
+  } as const
+  const fields = Object.keys(belongsToParticipant) as Array<keyof typeof belongsToParticipant>
+  const currentHasParticipantRecord = fields.some((field) => Object.entries(asRecord(currentData[field]) ?? {})
+    .some(([key, value]) => belongsToParticipant[field](key, value)))
+  if (currentHasParticipantRecord) {
     return false
   }
 
@@ -161,8 +179,8 @@ export function restoreRevokedChildParticipantRecords(
     }
   }
 
-  restoreEntries('acceptedEntryParticipants', (key) => key === participantId)
-  restoreEntries('participantAuthTokens', (_token, ownerId) => ownerId === participantId)
-  restoreEntries('entryParticipants', (_token, values) => asRecord(values)?.participantId === participantId)
+  for (const field of fields) {
+    restoreEntries(field, belongsToParticipant[field])
+  }
   return changed
 }

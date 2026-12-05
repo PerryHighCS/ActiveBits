@@ -128,14 +128,33 @@ void test('restoreRevokedChildParticipantRecords decision table', () => {
       },
     },
     {
-      name: 'leaves a record the participant already has again',
+      name: 'restores nothing once the participant was accepted again with a new token',
       current: () => {
         const next = revoked()
         ;(next.data.acceptedEntryParticipants as Record<string, unknown>)['student-1'] = { participantId: 'student-1', displayName: 'Ada (rejoined)', acceptedAt: 9 }
+        ;(next.data.participantAuthTokens as Record<string, unknown>)['token-new'] = 'student-1'
         return next
       },
-      expectChanged: true,
-      check: (data) => assert.equal(((data.acceptedEntryParticipants as Record<string, { displayName: string }>)['student-1'])?.displayName, 'Ada (rejoined)'),
+      expectChanged: false,
+      check: (data) => {
+        assert.equal(((data.acceptedEntryParticipants as Record<string, { displayName: string }>)['student-1'])?.displayName, 'Ada (rejoined)')
+        assert.deepEqual(data.participantAuthTokens, { 'token-b': 'student-2', 'token-new': 'student-1' }, 'the old token stays revoked')
+        assert.deepEqual(Object.keys(data.entryParticipants as object), ['entry-b'])
+      },
+    },
+    {
+      name: 'restores nothing once the participant holds only a new pending entry token',
+      current: () => {
+        const next = revoked()
+        ;(next.data.entryParticipants as Record<string, unknown>)['entry-new'] = { participantId: 'student-1', displayName: 'Ada' }
+        return next
+      },
+      expectChanged: false,
+      check: (data) => {
+        assert.equal((data.acceptedEntryParticipants as Record<string, unknown>)['student-1'], undefined)
+        assert.deepEqual(data.participantAuthTokens, { 'token-b': 'student-2' })
+        assert.deepEqual(Object.keys(data.entryParticipants as object).sort(), ['entry-b', 'entry-new'])
+      },
     },
     {
       name: 'restores into a child whose containers were removed',
@@ -148,7 +167,7 @@ void test('restoreRevokedChildParticipantRecords decision table', () => {
       },
     },
     {
-      name: 'reports no change when nothing was revoked',
+      name: 'restores nothing when nothing was revoked',
       current: () => structuredClone(original),
       expectChanged: false,
       check: (data) => assert.deepEqual(data, original.data),

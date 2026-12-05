@@ -69,3 +69,12 @@ This is the Resonance part of #313 (project-wide atomic session mutation).
 - [x] Participant-return rollback restored whole child snapshots, erasing later commits. It now
       re-adds only the revoked records to the current child under the lock
       (`restoreRevokedChildParticipantRecords`, decision table plus route regression).
+
+## Review round 2 (Copilot)
+
+- [x] Rollback could restore an old auth token next to a newer acceptance, reviving a replaced
+      credential. Compensation is now all-or-nothing: it restores only when the child holds no
+      record for the participant.
+- [x] Embedded manager token consumption ran outside the lock, so a stale child writer could
+      write the consumed token back. Both exchanges now consume under the lock (the capability
+      exchange consumes and issues in one span); overlap regressions for both routes.

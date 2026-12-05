@@ -2205,12 +2205,14 @@ export default function setupSyncDeckRoutes(app: SyncDeckRouteApp, sessions: Ses
       return
     }
 
-    if (!await consumeSessionDataToken.call(
+    // Consume inside the session write lock: a child writer that read before the
+    // consume would otherwise write the one-time token back with its stale copy.
+    if (!await withSessionWriteLock(sessionId, () => consumeSessionDataToken.call(
       sessions,
       sessionId,
       'embeddedManagerEntryToken',
       token,
-    )) {
+    ))) {
       res.status(403).json({ error: 'invalid embedded manager credentials' })
       return
     }
@@ -2255,73 +2257,78 @@ export default function setupSyncDeckRoutes(app: SyncDeckRouteApp, sessions: Ses
         res.status(500).json({ error: 'embedded manager capability unavailable' })
         return
       }
+      const setCookie = res.cookie.bind(res)
 
-      const consumeEntryToken = consumeEntryTokenStrict(sessionId, 'embeddedManagerEntryToken', token)
-      if (!consumeEntryToken) {
-        console.error(JSON.stringify({
-          activity: 'syncdeck',
-          event: 'embedded-manager-token-consume-unavailable',
-          sessionId,
-        }))
-        res.status(500).json({ error: 'embedded manager credentials unavailable' })
-        return
-      }
-
-      // The record the atomic consume returns is the exact incarnation whose
-      // one-time entry token was just validated and removed. Use it directly
-      // rather than a re-read: a re-read could observe a delete+recreate in the
-      // gap and authorize a capability for a session whose token was never
-      // presented. It is also already post-consumption, so persisting the
-      // capability from it cannot resurrect the bootstrap token.
-      const consumedSession = await consumeEntryToken
-      if (!consumedSession) {
-        res.status(403).json({ error: 'invalid embedded manager credentials' })
-        return
-      }
-      try {
-        let capabilityToken: string
-        // Bind to the exact session incarnation whose one-time entry token was
-        // just consumed. If the id was deleted/recreated between the strict read
-        // above and the compare-and-set, the shared helper aborts the CAS
-        // (sentinel throw, not a no-op draft commit) and reports the mismatch.
-        const capabilityOutcome = await issueManagerCapabilityAtomically(sessions, sessionId, {
-          expectedType: consumedSession.type ?? '',
-          expectedCreated: getSessionCreatedIdentity(consumedSession),
-        })
-        if (capabilityOutcome.status === 'issued') {
-          capabilityToken = capabilityOutcome.token
-        } else if (capabilityOutcome.status === 'no-atomic-store') {
-          capabilityToken = issueActivityCapability(consumedSession, 'manager').token
-          await sessions.set(sessionId, consumedSession)
-        } else if (capabilityOutcome.status === 'incarnation-mismatch') {
+      // Consume the one-time token and issue the capability in one locked span,
+      // so no child writer holding an earlier copy can write the token back.
+      await withSessionWriteLock(sessionId, async () => {
+        const consumeEntryToken = consumeEntryTokenStrict(sessionId, 'embeddedManagerEntryToken', token)
+        if (!consumeEntryToken) {
           console.error(JSON.stringify({
             activity: 'syncdeck',
-            event: 'embedded-manager-capability-incarnation-mismatch',
+            event: 'embedded-manager-token-consume-unavailable',
             sessionId,
           }))
-          res.status(404).json({ error: 'embedded activity session not found' })
+          res.status(500).json({ error: 'embedded manager credentials unavailable' })
           return
-        } else {
-          throw new Error('Atomic manager capability persistence failed')
         }
-        writeActivityCapabilityCookie({ cookie: res.cookie.bind(res) }, sessionId, 'manager', capabilityToken)
-      } catch (error) {
-        console.error(JSON.stringify({
-          activity: 'syncdeck',
-          event: 'embedded-manager-capability-persistence-failed',
-          sessionId,
-          errorName: error instanceof Error ? error.name : 'unknown',
-        }))
-        res.status(500).json({ error: 'embedded manager capability unavailable' })
-        return
-      }
 
-      console.info(JSON.stringify({
-        activity: 'syncdeck',
-        event: 'embedded-manager-capability-issued',
-        sessionId,
-      }))
-      res.json({ ok: true })
+        // The record the atomic consume returns is the exact incarnation whose
+        // one-time entry token was just validated and removed. Use it directly
+        // rather than a re-read: a re-read could observe a delete+recreate in the
+        // gap and authorize a capability for a session whose token was never
+        // presented. It is also already post-consumption, so persisting the
+        // capability from it cannot resurrect the bootstrap token.
+        const consumedSession = await consumeEntryToken
+        if (!consumedSession) {
+          res.status(403).json({ error: 'invalid embedded manager credentials' })
+          return
+        }
+        try {
+          let capabilityToken: string
+          // Bind to the exact session incarnation whose one-time entry token was
+          // just consumed. If the id was deleted/recreated between the strict read
+          // above and the compare-and-set, the shared helper aborts the CAS
+          // (sentinel throw, not a no-op draft commit) and reports the mismatch.
+          const capabilityOutcome = await issueManagerCapabilityAtomically(sessions, sessionId, {
+            expectedType: consumedSession.type ?? '',
+            expectedCreated: getSessionCreatedIdentity(consumedSession),
+          })
+          if (capabilityOutcome.status === 'issued') {
+            capabilityToken = capabilityOutcome.token
+          } else if (capabilityOutcome.status === 'no-atomic-store') {
+            capabilityToken = issueActivityCapability(consumedSession, 'manager').token
+            await sessions.set(sessionId, consumedSession)
+          } else if (capabilityOutcome.status === 'incarnation-mismatch') {
+            console.error(JSON.stringify({
+              activity: 'syncdeck',
+              event: 'embedded-manager-capability-incarnation-mismatch',
+              sessionId,
+            }))
+            res.status(404).json({ error: 'embedded activity session not found' })
+            return
+          } else {
+            throw new Error('Atomic manager capability persistence failed')
+          }
+          writeActivityCapabilityCookie({ cookie: setCookie }, sessionId, 'manager', capabilityToken)
+        } catch (error) {
+          console.error(JSON.stringify({
+            activity: 'syncdeck',
+            event: 'embedded-manager-capability-persistence-failed',
+            sessionId,
+            errorName: error instanceof Error ? error.name : 'unknown',
+          }))
+          res.status(500).json({ error: 'embedded manager capability unavailable' })
+          return
+        }
+
+        console.info(JSON.stringify({
+          activity: 'syncdeck',
+          event: 'embedded-manager-capability-issued',
+          sessionId,
+        }))
+        res.json({ ok: true })
+      })
     } catch (storeError) {
       console.error(JSON.stringify({
         activity: 'syncdeck',
