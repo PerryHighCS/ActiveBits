@@ -1925,3 +1925,11 @@ Use this log for durable findings that future contributors and agents should reu
 - Why it matters: After adding server routes, restart `npm run dev` before manual testing; an HTML-instead-of-JSON error usually means a stale server, not a routing bug.
 - Evidence: Commissioned Ideas Phase 7 podium check against a dev server started before the `podium-step` route existed.
 - Owner: Claude
+
+### 2026-12-05 - SyncDeck deck capabilities come from the deck's own envelope version
+
+- Area: SyncDeck student host <-> syncdeck-reveal runtime
+- Discovery: Every reveal-iframe-sync message a deck posts carries the runtime's `IFRAME_SYNC_VERSION` as the envelope `version` (2.2.0 added `syncInstructorPosition`). The host-side `REVEAL_SYNC_PROTOCOL_VERSION` (2.1.0) is only what ActiveBits stamps on messages it builds, and the compatibility check is major-only, so feature detection must read the deck's messages (`source: 'reveal-iframe-sync'`), not the host constant. Decks load the runtime from GitHub Pages or a bundled copy, so old and new runtimes coexist.
+- Why it matters: Gate new runtime commands per loaded deck and reset the answer on iframe load; keep the older-runtime path until bundled copies are gone.
+- Evidence: `resolveDeckInstructorPositionSyncSupport` in `activities/syncdeck/client/student/SyncDeckStudent.tsx`; SyncDeck-Reveal#28.
+- Owner: Claude
