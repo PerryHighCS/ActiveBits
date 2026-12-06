@@ -2579,6 +2579,59 @@ void test('resolveSuppressedInstructorPositionSync decision table, through the f
 })
 
 
+void test('extractIndicesFromRevealStateMessage reads a setState as the runtime applies it', () => {
+  const setState = (state: unknown) => ({
+    type: 'reveal-sync',
+    version: '2.2.0',
+    action: 'command',
+    role: 'instructor',
+    source: 'activebits-syncdeck-host',
+    payload: { name: 'setState', payload: { state } },
+  })
+  const cases: Array<[string, unknown, { h: number; v: number; f: number } | null]> = [
+    ['all indices', { indexh: 9, indexv: 0, indexf: 2 }, { h: 9, v: 0, f: 2 }],
+    ['omitted indexf is before the first fragment', { indexh: 9, indexv: 0 }, { h: 9, v: 0, f: -1 }],
+    ['explicit indexf 0 is kept', { indexh: 9, indexv: 0, indexf: 0 }, { h: 9, v: 0, f: 0 }],
+    ['omitted indexv is the top slide', { indexh: 9, indexf: 1 }, { h: 9, v: 0, f: 1 }],
+    ['indices form', { indices: { h: 9, v: 1, f: 0 } }, { h: 9, v: 1, f: 0 }],
+    ['indices form without f', { indices: { h: 9, v: 0 } }, { h: 9, v: 0, f: -1 }],
+    ['no slide named', { indexv: 0, indexf: 1 }, null],
+    ['non-object state', 'nope', null],
+  ]
+  for (const [name, state, expected] of cases) {
+    assert.deepEqual(extractIndicesFromRevealStateMessage(setState(state)), expected, name)
+  }
+})
+
+void test('a suppressed setState without indexf is sent as a position before the first fragment', () => {
+  const relay = {
+    type: 'reveal-sync',
+    version: '2.2.0',
+    action: 'command',
+    role: 'instructor',
+    source: 'activebits-syncdeck-host',
+    payload: { name: 'setState', payload: { state: { indexh: 9, indexv: 0 } } },
+  }
+  const instructorIndices = extractIndicesFromRevealStateMessage(relay)
+  for (const [name, backtracked, student] of [
+    ['backtracked to slide 8', true, { h: 8, v: 0, f: 0 }],
+    ['down the stack below slide 9', false, { h: 9, v: 1, f: 0 }],
+  ] as const) {
+    const { suppressForwardSync } = shouldSuppressInstructorRevealCommandForwarding({
+      semanticInstructorCommandName: resolveSemanticInstructorCommandName(relay),
+      studentHasBacktrackOptOut: backtracked,
+      localStudentPosition: student,
+      incomingInstructorIndices: instructorIndices,
+    })
+    assert.equal(suppressForwardSync, true, name)
+    const sent = resolveSuppressedInstructorPositionSync({ suppressForwardSync, instructorIndices })
+    assert.deepEqual((sent as { payload?: unknown } | null)?.payload, {
+      name: 'syncInstructorPosition',
+      payload: { state: { indexh: 9, indexv: 0, indexf: -1 } },
+    }, `${name}: fragment 0 stays hidden until the instructor shows it`)
+  }
+})
+
 void test('resolveExpiredInstructorGrantRetirement decision table', () => {
   const at = (h: number, v = 0, f = 0) => ({ h, v, f })
   type Indices = { h: number; v: number; f: number } | null

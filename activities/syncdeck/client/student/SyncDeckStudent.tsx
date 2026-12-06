@@ -846,14 +846,9 @@ export function extractIndicesFromRevealStateMessage(rawPayload: unknown): { h: 
     const commandPayload = message.payload as { name?: unknown; payload?: unknown }
     if (commandPayload.name === 'setState' && isPlainObject(commandPayload.payload)) {
       const statePayload = commandPayload.payload as { state?: unknown }
-      if (isPlainObject(statePayload.state)) {
-        const state = statePayload.state as { indexh?: unknown; indexv?: unknown; indexf?: unknown }
-        return normalizeIndices({
-          h: state.indexh,
-          v: state.indexv,
-          f: state.indexf,
-        })
-      }
+      // Read as the runtime will apply it, so an omitted fragment is -1 here too,
+      // including in the syncInstructorPosition sent in place of a suppressed setState.
+      return resolveRuntimeStateIndices(statePayload.state)
     }
   }
 
@@ -2240,16 +2235,26 @@ export function resolveQueuedHostLocalBoundary(queue: readonly unknown[]): Bound
 /**
  * The position a runtime `setState`-style payload names, read as the 2.2.0
  * runtime reads it (`stateIndicesFromPayload`): `indexh`/`indexv`/`indexf`
- * or `indices`, with `h` and `v` defaulting to 0 and an omitted fragment
- * to -1 (before the first fragment).
+ * or `indices`, with `v` defaulting to 0 and an omitted fragment to -1
+ * (before the first fragment). Unlike the runtime, which moves to slide 0, a
+ * state naming no slide gives null: the host does not read it as an
+ * instructor position, and every state the host builds names its slide.
+ *
+ * Owner: SyncDeck student host. Shared by the instructor-position extractor
+ * (`extractIndicesFromRevealStateMessage`) and the deck boundary model
+ * (`reduceDeckExplicitBoundary`), so both read a state as the deck applies it.
  */
-function resolveRuntimeStateIndices(state: unknown): BoundaryIndices | null {
+export function resolveRuntimeStateIndices(state: unknown): BoundaryIndices | null {
   if (!isPlainObject(state)) {
     return null
   }
   const indices = isPlainObject(state.indices) ? state.indices : null
+  const h = state.indexh ?? indices?.h
+  if (h == null) {
+    return null
+  }
   return normalizeIndices({
-    h: state.indexh ?? indices?.h ?? 0,
+    h,
     v: state.indexv ?? indices?.v ?? 0,
     f: state.indexf ?? indices?.f ?? -1,
   })

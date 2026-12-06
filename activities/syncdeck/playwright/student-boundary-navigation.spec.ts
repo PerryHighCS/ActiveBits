@@ -251,7 +251,7 @@ async function sendInstructorState(page: Page, h: number, studentBoundaryH: numb
  * Broadcasts the boundary-free \`setState\` command SyncDeckManager relays when the
  * instructor moves with its own overlay navigation.
  */
-async function sendInstructorSetStateRelay(page: Page, h: number, v = 0, f = 0): Promise<void> {
+async function sendInstructorSetStateRelay(page: Page, h: number, v = 0, f: number | null = 0): Promise<void> {
   await page.evaluate(({ targetH, targetV, targetF }) => {
     const ws = (window as unknown as { __instructorSocket: WebSocket }).__instructorSocket
     ws.send(JSON.stringify({
@@ -263,7 +263,8 @@ async function sendInstructorSetStateRelay(page: Page, h: number, v = 0, f = 0):
         role: 'instructor',
         source: 'activebits-syncdeck-host',
         ts: Date.now(),
-        payload: { name: 'setState', payload: { state: { indexh: targetH, indexv: targetV, indexf: targetF } } },
+        // A null fragment leaves indexf out, which the runtime reads as before the first fragment.
+        payload: { name: 'setState', payload: { state: targetF == null ? { indexh: targetH, indexv: targetV } : { indexh: targetH, indexv: targetV, indexf: targetF } } },
       },
     }))
   }, { targetH: h, targetV: v, targetF: f })
@@ -976,6 +977,31 @@ test.describe('SyncDeck student boundary navigation', () => {
       // Fragment 2, shown during the reload, is reachable; nothing past it.
       await pressRepeatedly(frame, 'ArrowRight', 5)
       await expectDeck(frame, { h: FRAGMENT_SLIDE_H, v: 0, f: 2, max: FRAGMENT_SLIDE_H })
+    } finally {
+      await close()
+    }
+  })
+
+  test('a relayed setState without a fragment keeps the first fragment hidden from a student who stepped back', async ({ browser }) => {
+    const { instructorPage, sessionId, studentPage, close } = await setUp(browser, 3)
+    try {
+      await sendInstructorState(instructorPage, FRAGMENT_SLIDE_H - 1, null)
+      const frame = await openStudent(studentPage, sessionId)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H - 1, max: FRAGMENT_SLIDE_H - 1 })
+      await sendInstructorSyncToInstructor(instructorPage, FRAGMENT_SLIDE_H - 1, 0)
+      await expect.poll(async () => (await deckState(frame)).log).toContain(`syncToInstructor:${FRAGMENT_SLIDE_H - 1}`)
+      await pressAndAwaitHost(studentPage, frame, 'ArrowLeft')
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H - 2 })
+
+      // The instructor moves to slide 9 with a relay that names no fragment: the start
+      // of the slide, before its first fragment.
+      const beforeAdvance = (await deckState(frame)).log.length
+      await awaitHostInstructorUpdate(studentPage, FRAGMENT_SLIDE_H, () => sendInstructorSetStateRelay(instructorPage, FRAGMENT_SLIDE_H, 0, null))
+      await flushHostToDeck(studentPage, frame)
+      expect(await commandsSince(frame, beforeAdvance)).toEqual([`syncInstructorPosition:${FRAGMENT_SLIDE_H}`])
+
+      await pressRepeatedly(frame, 'ArrowRight', 4)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, v: 0, f: -1, max: FRAGMENT_SLIDE_H })
     } finally {
       await close()
     }
