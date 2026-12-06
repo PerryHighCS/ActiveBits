@@ -2242,25 +2242,45 @@ export function resolveQueuedHostLocalBoundary(queue: readonly unknown[]): Bound
  * to a deck that has just signalled ready, and the boundary record afterwards.
  *
  * Owner: SyncDeck student host. Invariant: after the replay the deck holds the
- * instructor's release whenever one is in effect. A freshly loaded deck holds
- * no boundary except a host boundary flushed from the pre-ready queue, and the
+ * instructor's release whenever one is in effect, without moving the student
+ * back from a position the release allowed. A freshly loaded deck holds no
+ * boundary except a host boundary flushed from the pre-ready queue, and the
  * latest instructor payload is not a reliable source: a boundary-free relay
  * keeps the release (`resolveInboundInstructorGrant`) without carrying it. So
  * the release comes from `instructorGrant`, which is cleared once the
- * instructor passes it. Restoring it is an instructor-owned boundary change, as
- * on live forwarding, so the host stops tracking its own boundary. With no
- * release nothing is sent: a flushed host boundary stays tracked, and
- * otherwise the replayed position sync sets the follow-mode boundary.
+ * instructor passes it.
+ *
+ * The grant is stored in end-of-slide form (`f: -1`), but the runtime treats
+ * a student boundary on a top slide as an exact fragment lock and snaps back a
+ * student past it, which no later position sync undoes. Before the reload the
+ * instructor's syncs had already moved that lock to the instructor's fragment.
+ * So when the instructor is on the released slide's stack, the restored
+ * boundary is the instructor's exact position. On the top slide it locks at
+ * the instructor's fragment; on a vertical child it sets no top-slide lock,
+ * as in follow mode. A release ahead of the instructor's slide is restored as
+ * stated.
+ *
+ * Restoring it is an instructor-owned boundary change, as on live forwarding,
+ * so the host stops tracking its own boundary. With no release nothing is
+ * sent: a flushed host boundary stays tracked, and otherwise the replayed
+ * position sync sets the follow-mode boundary.
  */
-export function resolveReplayBoundaryRestore(boundaryState: StudentBoundaryState): {
+export function resolveReplayBoundaryRestore(
+  boundaryState: StudentBoundaryState,
+  instructorIndices: BoundaryIndices | null,
+): {
   restoreBoundary: BoundaryIndices | null
   nextBoundaryState: StudentBoundaryState
 } {
-  if (boundaryState.instructorGrant == null) {
+  const grant = boundaryState.instructorGrant
+  if (grant == null) {
     return { restoreBoundary: null, nextBoundaryState: boundaryState }
   }
+  const instructorOnReleasedStack = instructorIndices != null
+    && grant.v === 0
+    && instructorIndices.h === grant.h
   return {
-    restoreBoundary: boundaryState.instructorGrant,
+    restoreBoundary: instructorOnReleasedStack ? { ...instructorIndices } : grant,
     nextBoundaryState: { ...boundaryState, hostBoundary: null },
   }
 }
@@ -2961,7 +2981,10 @@ const SyncDeckStudent: FC = () => {
 
     // Restore the release from the boundary record, not from this payload: a
     // boundary-free relay can be the latest payload while a release still applies.
-    const { restoreBoundary, nextBoundaryState } = resolveReplayBoundaryRestore(studentBoundaryStateRef.current)
+    const { restoreBoundary, nextBoundaryState } = resolveReplayBoundaryRestore(
+      studentBoundaryStateRef.current,
+      lastInstructorIndicesRef.current,
+    )
     studentBoundaryStateRef.current = nextBoundaryState
     if (restoreBoundary != null) {
       sendPayloadToIframe(buildOutboundSetStudentBoundaryCommand(restoreBoundary))

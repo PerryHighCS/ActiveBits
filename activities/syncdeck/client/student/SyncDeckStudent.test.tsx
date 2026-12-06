@@ -2674,18 +2674,23 @@ void test('resolveReplayBoundaryRestore decision table', () => {
     name: string
     instructorGrant: { h: number; v: number; f: number } | null
     hostBoundary: { h: number; v: number; f: number } | null
+    instructorIndices: { h: number; v: number; f: number } | null
     expectedRestore: { h: number; v: number; f: number } | null
     expectedHostBoundary: { h: number; v: number; f: number } | null
   }> = [
-    { name: 'no release and no host boundary: the replayed position sets the follow boundary', instructorGrant: null, hostBoundary: null, expectedRestore: null, expectedHostBoundary: null },
-    { name: 'no release, flushed host boundary stays tracked', instructorGrant: null, hostBoundary: at(4, 0, 2), expectedRestore: null, expectedHostBoundary: at(4, 0, 2) },
-    { name: 'release is restored and owned by the instructor', instructorGrant: end(6), hostBoundary: null, expectedRestore: end(6), expectedHostBoundary: null },
-    { name: 'release replaces a flushed host boundary, which stops being tracked', instructorGrant: end(6), hostBoundary: at(6, 0, 0), expectedRestore: end(6), expectedHostBoundary: null },
-    { name: 'release on a vertical child is restored as stated', instructorGrant: end(6, 1), hostBoundary: null, expectedRestore: end(6, 1), expectedHostBoundary: null },
+    { name: 'no release and no host boundary: the replayed position sets the follow boundary', instructorGrant: null, hostBoundary: null, instructorIndices: at(4), expectedRestore: null, expectedHostBoundary: null },
+    { name: 'no release, flushed host boundary stays tracked', instructorGrant: null, hostBoundary: at(4, 0, 2), instructorIndices: at(4, 0, 2), expectedRestore: null, expectedHostBoundary: at(4, 0, 2) },
+    { name: 'release ahead of the instructor slide is restored as stated and owned by the instructor', instructorGrant: end(6), hostBoundary: null, instructorIndices: at(4), expectedRestore: end(6), expectedHostBoundary: null },
+    { name: 'release replaces a flushed host boundary, which stops being tracked', instructorGrant: end(6), hostBoundary: at(6, 0, 0), instructorIndices: at(4), expectedRestore: end(6), expectedHostBoundary: null },
+    { name: 'release with no known instructor position is restored as stated', instructorGrant: end(6), hostBoundary: null, instructorIndices: null, expectedRestore: end(6), expectedHostBoundary: null },
+    { name: 'instructor on the released top slide: lock at the instructor fragment, not before the first', instructorGrant: end(9), hostBoundary: null, instructorIndices: at(9, 0, 2), expectedRestore: at(9, 0, 2), expectedHostBoundary: null },
+    { name: 'instructor at the start of the released top slide: same as the stated release', instructorGrant: end(9), hostBoundary: null, instructorIndices: at(9, 0, -1), expectedRestore: at(9, 0, -1), expectedHostBoundary: null },
+    { name: 'instructor down the released stack: no top-slide lock to snap a student on the top slide', instructorGrant: end(9), hostBoundary: null, instructorIndices: at(9, 1, 0), expectedRestore: at(9, 1, 0), expectedHostBoundary: null },
+    { name: 'release on a vertical child with the instructor on its top slide is restored as stated', instructorGrant: end(6, 1), hostBoundary: null, instructorIndices: at(6, 0, 1), expectedRestore: end(6, 1), expectedHostBoundary: null },
   ]
 
   for (const testCase of cases) {
-    const result = resolveReplayBoundaryRestore({ instructorGrant: testCase.instructorGrant, hostBoundary: testCase.hostBoundary })
+    const result = resolveReplayBoundaryRestore({ instructorGrant: testCase.instructorGrant, hostBoundary: testCase.hostBoundary }, testCase.instructorIndices)
     assert.deepEqual(result.restoreBoundary, testCase.expectedRestore, testCase.name)
     assert.deepEqual(result.nextBoundaryState, { instructorGrant: testCase.instructorGrant, hostBoundary: testCase.expectedHostBoundary }, testCase.name)
   }
@@ -2702,13 +2707,13 @@ void test('a release followed by a boundary-free relay is still restored on repl
   })
   const afterRelay = resolveInboundInstructorGrant({ rawPayload: relay(4), instructorIndices: { h: 4, v: 0, f: 0 }, previousGrant: released })
   assert.deepEqual(
-    resolveReplayBoundaryRestore({ instructorGrant: afterRelay, hostBoundary: null }).restoreBoundary,
+    resolveReplayBoundaryRestore({ instructorGrant: afterRelay, hostBoundary: null }, { h: 4, v: 0, f: 0 }).restoreBoundary,
     { h: 6, v: 0, f: -1 },
     'the release outlives the relay that became the latest payload',
   )
 
   const afterPassing = resolveInboundInstructorGrant({ rawPayload: relay(7), instructorIndices: { h: 7, v: 0, f: 0 }, previousGrant: afterRelay })
-  assert.equal(resolveReplayBoundaryRestore({ instructorGrant: afterPassing, hostBoundary: null }).restoreBoundary, null, 'a passed release is not restored')
+  assert.equal(resolveReplayBoundaryRestore({ instructorGrant: afterPassing, hostBoundary: null }, { h: 7, v: 0, f: 0 }).restoreBoundary, null, 'a passed release is not restored')
 })
 
 void test('resolveInboundInstructorGrant decision table', () => {

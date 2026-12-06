@@ -465,7 +465,12 @@ through activity-specific props.
   instructor release that is still in effect from `instructorGrant` (`resolveReplayBoundaryRestore`),
   not from that payload: a boundary-free relay can be the latest payload while the release still
   applies, and the fresh deck would otherwise follow only the instructor and lose the released
-  slides. The restored release is instructor-owned, so host boundary tracking stops.
+  slides. The restored release is instructor-owned, so host boundary tracking stops. When the
+  instructor is on the released slide's stack, the release is restored at the instructor's exact
+  position rather than the stored end-of-slide form: the runtime treats a top-slide student boundary
+  as an exact fragment lock and snaps back a student past it, which no later position sync undoes,
+  while before the reload the instructor's syncs had already moved that lock to the instructor's
+  fragment (or, with the instructor down the stack, left no top-slide lock).
 
 `client/index.ts` (components/footer only, lazy-loaded chunk):
 ```typescript

@@ -37,11 +37,17 @@ function fixtureDeckHtml(holdReady: boolean): string {
 <body tabindex="0"><p id="slide">Slide 0</p>
 <script>
   // Like Reveal.js with hash navigation, the current slide survives a reload.
-  const restoredH = Number.parseInt(window.location.hash.replace('#/', ''), 10)
+  // The hash is #/h/v/f, f being the top slide's fragment on slide FS.
+  const [restoredH, restoredV, restoredF] = window.location.hash.replace('#/', '').split('/').map((part) => Number.parseInt(part, 10))
   const FS = ${FRAGMENT_SLIDE_H}
   const LAST_F = ${LAST_FRAGMENT_F}
   const VERSION = '2.2.0'
-  const state = { h: Number.isFinite(restoredH) ? restoredH : 0, v: 0, f: -1, max: null, exactF: null, explicit: false, log: [] }
+  const state = {
+    h: Number.isFinite(restoredH) ? restoredH : 0,
+    v: Number.isFinite(restoredV) ? restoredV : 0,
+    f: Number.isFinite(restoredF) ? restoredF : -1,
+    max: null, exactF: null, explicit: false, log: [],
+  }
   window.__deck = state
   // On slide FS, state.f is the top slide's fragment; it is kept while the student is
   // down the stack (v = 1) and shown again when they return up.
@@ -59,7 +65,7 @@ function fixtureDeckHtml(holdReady: boolean): string {
     document.body.dataset.h = String(state.h)
     document.body.dataset.f = String(state.f)
     document.body.dataset.max = state.max == null ? '' : String(state.max)
-    window.history.replaceState(null, '', '#/' + state.h)
+    window.history.replaceState(null, '', '#/' + state.h + '/' + state.v + '/' + state.f)
   }
   const verticalMove = (delta) => {
     const nextV = state.v + delta
@@ -112,7 +118,8 @@ function fixtureDeckHtml(holdReady: boolean): string {
       state.v = Number.isFinite(payload.state.indexv) ? payload.state.indexv : 0
       if (target === FS) state.f = Number.isFinite(payload.state.indexf) ? payload.state.indexf : -1
       if (!state.explicit) state.max = target
-      if (state.max === FS && target === FS) state.exactF = state.f
+      // Like the runtime, only a top-slide position moves the exact fragment lock.
+      if (state.max === FS && target === FS && state.v === 0) state.exactF = state.f
       state.log.push(name + ':' + target)
       // Like the runtime, report the position a remote move landed on.
       remoteMoved = true
@@ -244,8 +251,8 @@ async function sendInstructorState(page: Page, h: number, studentBoundaryH: numb
  * Broadcasts the boundary-free \`setState\` command SyncDeckManager relays when the
  * instructor moves with its own overlay navigation.
  */
-async function sendInstructorSetStateRelay(page: Page, h: number): Promise<void> {
-  await page.evaluate((targetH) => {
+async function sendInstructorSetStateRelay(page: Page, h: number, v = 0, f = 0): Promise<void> {
+  await page.evaluate(({ targetH, targetV, targetF }) => {
     const ws = (window as unknown as { __instructorSocket: WebSocket }).__instructorSocket
     ws.send(JSON.stringify({
       type: 'syncdeck-state-update',
@@ -256,10 +263,10 @@ async function sendInstructorSetStateRelay(page: Page, h: number): Promise<void>
         role: 'instructor',
         source: 'activebits-syncdeck-host',
         ts: Date.now(),
-        payload: { name: 'setState', payload: { state: { indexh: targetH, indexv: 0, indexf: 0 } } },
+        payload: { name: 'setState', payload: { state: { indexh: targetH, indexv: targetV, indexf: targetF } } },
       },
     }))
-  }, h)
+  }, { targetH: h, targetV: v, targetF: f })
 }
 
 /**
@@ -389,11 +396,18 @@ async function sendInstructorStateAndAwaitHost(
  * student host has handled it, then until everything the host sent the deck in
  * response has arrived.
  */
-async function sendInstructorSetStateRelayAndAwaitHost(instructorPage: Page, studentPage: Page, frame: Frame, h: number): Promise<void> {
+async function sendInstructorSetStateRelayAndAwaitHost(
+  instructorPage: Page,
+  studentPage: Page,
+  frame: Frame,
+  h: number,
+  v = 0,
+  f = 0,
+): Promise<void> {
   const { reports, stop } = collectHostReports(studentPage, '[SyncDeck][StudentInboundInstructorIndices]', 'instructorIndices')
   try {
-    await sendInstructorSetStateRelay(instructorPage, h)
-    await expect.poll(() => reports.some((indices) => indices.h === h)).toBe(true)
+    await sendInstructorSetStateRelay(instructorPage, h, v, f)
+    await expect.poll(() => reports.some((indices) => indices.h === h && indices.v === v && indices.f === f)).toBe(true)
   } finally {
     stop()
   }
@@ -847,6 +861,72 @@ test.describe('SyncDeck student boundary navigation', () => {
 
       await pressRepeatedly(frame, 'ArrowRight', 3)
       await expectDeck(frame, { h: 6, max: 6 })
+    } finally {
+      await close()
+    }
+  })
+
+  test('a release through the instructor slide, queued while the deck loads, keeps the instructor fragment', async ({ browser }) => {
+    const { instructorPage, sessionId, studentPage, close } = await setUp(browser, 3, { holdReady: true })
+    try {
+      const frame = await openStudent(studentPage, sessionId)
+
+      // Before the deck is ready: the instructor is on the second fragment of slide 9
+      // and releases through slide 9. The host queues the payloads for the deck.
+      await awaitHostInstructorUpdate(studentPage, FRAGMENT_SLIDE_H, () => sendInstructorState(instructorPage, FRAGMENT_SLIDE_H, FRAGMENT_SLIDE_H, 2))
+      expect(await commandsSince(frame, 0)).toEqual([])
+
+      await studentPage.evaluate(() => {
+        const deck = document.querySelector<HTMLIFrameElement>('iframe[title="SyncDeck Student Presentation"]')
+        deck?.contentWindow?.postMessage({ type: 'test-ready' }, '*')
+      })
+      // The replay restores the release at the instructor's fragment, so it does not
+      // snap the student back before the first fragment, however the replayed
+      // position is forwarded.
+      await expect.poll(async () => (await deckState(frame)).log.filter((entry) => entry === `setStudentBoundary:${FRAGMENT_SLIDE_H}`).length).toBe(2)
+      await flushHostToDeck(studentPage, frame)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, v: 0, f: 2, max: FRAGMENT_SLIDE_H })
+
+      // The instructor's fragment is the limit on that slide.
+      await pressInDeck(frame, 'ArrowRight')
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, v: 0, f: 2, max: FRAGMENT_SLIDE_H })
+    } finally {
+      await close()
+    }
+  })
+
+  test('a released slide reloaded on its top slide, with the instructor down its stack, keeps the student fragment', async ({ browser }) => {
+    const { instructorPage, sessionId, studentPage, close } = await setUp(browser, 3)
+    try {
+      await sendInstructorState(instructorPage, FRAGMENT_SLIDE_H, null, 2)
+      let frame = await openStudent(studentPage, sessionId)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 2 })
+      await sendInstructorSyncToInstructor(instructorPage, FRAGMENT_SLIDE_H, 2)
+      await expect.poll(async () => (await deckState(frame)).log).toContain(`syncToInstructor:${FRAGMENT_SLIDE_H}`)
+
+      // The instructor releases through slide 9; the student steps back one fragment.
+      await sendInstructorStateAndAwaitHost(instructorPage, studentPage, frame, FRAGMENT_SLIDE_H, FRAGMENT_SLIDE_H, 2)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, v: 0, f: 2, max: FRAGMENT_SLIDE_H })
+      await pressAndAwaitHost(studentPage, frame, 'ArrowLeft')
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, v: 0, f: 1 })
+
+      // The instructor moves down the stack with a boundary-free relay; the release stays.
+      await sendInstructorSetStateRelayAndAwaitHost(instructorPage, studentPage, frame, FRAGMENT_SLIDE_H, 1, 0)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, v: 0, f: 1 })
+
+      const reloadedFrameAttached = studentPage.waitForEvent('framenavigated', (navigated) => navigated.url().startsWith(DECK_URL))
+      await frame.evaluate(() => {
+        window.location.reload()
+      })
+      frame = await reloadedFrameAttached
+      await expect.poll(async () => (await deckState(frame).catch(() => ({ log: [] as string[] }))).log).toContain(`setStudentBoundary:${FRAGMENT_SLIDE_H}`)
+      await flushHostToDeck(studentPage, frame)
+
+      // The restored release does not snap the student back before the first fragment,
+      // and the top slide's fragments stay open while the instructor is down the stack.
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, v: 0, f: 1, max: FRAGMENT_SLIDE_H })
+      await pressInDeck(frame, 'ArrowRight')
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, v: 0, f: 2 })
     } finally {
       await close()
     }
