@@ -15,6 +15,15 @@ There are two closely related but different shapes to keep straight:
 
 In some activities those shapes are nearly identical. In others, the host normalizes or transforms the launch payload before the child reads it.
 
+## Embedded Instructor Manager Bootstrap
+
+SyncDeck starts embedded instructor iframes only after `POST /api/syncdeck/:sessionId/embedded-activity/start` returns a short-lived `managerEntryToken`. That single-use token is redeemed at one of two child-manager exchange endpoints, depending on how the child activity authenticates its instructor:
+
+- **Passcode exchange** (legacy) — `GET /api/syncdeck/embedded-manager-passcode?sessionId=<child-session-id>&token=<manager-entry-token>` returns the child activity's instructor passcode. Used by activities whose manager still authenticates with a passcode. It rejects a child that has no instructor passcode, because there is nothing to hand back.
+- **Capability exchange** — `GET /api/syncdeck/embedded-manager-capability?sessionId=<child-session-id>&token=<manager-entry-token>` issues an httpOnly manager capability cookie (`activebits_cap_manager_<base64url(child-session-id)>`) scoped to the child session and returns `{ ok: true }`. No passcode crosses the iframe boundary. This is the activity-agnostic parent-derived handoff from the shared runtime-authentication plan. **Endpoint availability is not the same as activity adoption.** The endpoint will accept any embedded child that presents a valid one-time entry token minted by its parent — so no activity needs its own passcode to authenticate an embedded manager through it — but a child only *becomes* capability-authenticated once its manager client actually redeems the token via `useEmbeddedManagerCapabilityExchange`. As of this writing the sole adopter is **Video Sync**: its embedded manager stays gated until the capability call resolves and its `/manager-access` check re-confirms authority. Every other embedded manager, including credentialless children such as Raffle, still ignores the accompanying token (see `buildEmbeddedManagerBootstrapPayload` in `activities/syncdeck/server/routes.ts`) and stays a public principal until it migrates; the capability exchange is available to them, not yet used by them.
+
+Both endpoints consume the entry token atomically (one redemption only), so the one-time token cannot be resurrected. They differ after the consume: the legacy passcode exchange returns the passcode it captured *before* the atomic consume and does not re-read or re-persist the child; the capability exchange re-reads the child session after consumption and issues the capability onto that fresh record before writing the cookie. A credentialless child still receives an empty `managerBootstrap` object alongside the token so the parent can reuse the same mount/retry lifecycle; once activities have migrated off the passcode exchange it simply redeems the token at the capability endpoint. This is host-managed runtime state, not deck-authored `data-activity-options`; do not add credentials or bootstrap tokens to deck payloads.
+
 ## Resonance
 
 ### Deck launch payload
@@ -171,6 +180,10 @@ Field guidance:
 
 Video Sync reads `selectedOptions.sourceUrl` from embedded launch state. Keep that field present and canonical.
 
+### Embedded manager authentication
+
+Video Sync's embedded manager does not receive a passcode. It redeems the `managerEntryToken` at the capability exchange (`GET /api/syncdeck/embedded-manager-capability`) for an httpOnly manager capability cookie — see [Embedded Instructor Manager Bootstrap](#embedded-instructor-manager-bootstrap). Nothing about this is deck-authored.
+
 ## Algorithm Demo
 
 ### Recommended launch payload
@@ -254,11 +267,40 @@ Practical guidance:
 
 Gallery Walk currently behaves more like a session-configured embedded activity than a deep-link-heavy one. Treat `title` as a host-seeded config value rather than a broad standalone permalink contract.
 
+## Postboard
+
+### Deck launch payload
+
+Postboard can seed a single moderated note board prompt and approval mode.
+
+```html
+<section
+  data-activity-id="postboard"
+  data-activity-trigger="slide-enter"
+  data-activity-options='{"prompt":"What should we add to the board?","autoApprove":"false"}'
+>
+```
+
+Field guidance:
+
+- `prompt` seeds the board prompt shown to instructors and students
+- `autoApprove` accepts `"true"` or `"false"`; omit it to default to manual instructor approval
+- students still join through the normal embedded child session entry flow and provide the required display name
+- instructor-authored notes are approved immediately; student notes follow the selected approval mode
+
+### Child embedded launch state
+
+Postboard reads `embeddedLaunch.selectedOptions.prompt` and `embeddedLaunch.selectedOptions.autoApprove` when SyncDeck creates the child session. The child session normalizer copies those values into live Postboard session state:
+
+- `prompt` becomes `session.data.prompt.text`
+- `autoApprove` becomes `session.data.settings.autoApprove`
+- `embeddedLaunch.selectedOptions` remains available for launch/recovery metadata
+
 ## MobCode
 
 ### Deck launch payload
 
-MobCode can seed starter files for an embedded live coding session.
+MobCode can seed starter files for an embedded live coding session or a student-owned solo workspace.
 
 Example:
 
@@ -266,7 +308,7 @@ Example:
 <section
   data-activity-id="mobcode"
   data-activity-trigger="slide-enter"
-  data-activity-options='{"files":{"main.py":"name = input(\"Name? \")\nprint(f\"Hello, {name}!\")\n","README.md":"Pair on the starter code and explain each change.\n"},"activeFile":"main.py","runnerId":"brython-terminal"}'
+  data-activity-options='{"files":{"main.py":"name = input(\"Name? \")\nprint(f\"Hello, {name}!\")\n","README.md":"Pair on the starter code and explain each change.\n"},"activeFile":"main.py","runnerId":"brython-terminal","startTryItMode":true}'
 >
 ```
 
@@ -275,6 +317,8 @@ Field guidance:
 - `files` is an object map of relative virtual paths to UTF-8 text content
 - `activeFile` is optional and should match one of the `files` keys when provided
 - `runnerId` is optional; use `brython-terminal` to preselect the Python popup runner for Python-focused launches
+- `startTryItMode` is optional and boolean-only. For a live embedded session, `true` enables students' private `My code` workspaces and publishes the initial instructor files as their reset baseline. It does not affect solo launches.
+- MobCode live sessions broadcast instructor changes by default. Setting `startTryItMode` to `true` starts the embedded child in Try it mode with instructor broadcasting disabled.
 - paths are normalized as safe relative virtual paths such as `src/Main.java`; traversal segments such as `../`, empty paths, oversized paths, and reserved JavaScript object segments such as `__proto__`, `constructor`, or `prototype` are rejected and will not load
 - MobCode currently keeps up to 250 starter files, truncates individual file content at 1 MB, and stops accepting starter content once the total workspace seed reaches 4 MiB
 - omit `files` to start with an empty MobCode workspace
@@ -282,6 +326,8 @@ Field guidance:
 ### Child embedded launch state
 
 MobCode reads `embeddedLaunch.selectedOptions.files` and `embeddedLaunch.selectedOptions.activeFile` only when the child session is first created without an existing MobCode file tree. After that, the live session state under `groups.default` is authoritative, so later reloads or reconnects do not overwrite instructor edits with the original starter payload.
+
+When SyncDeck is in solo mode, MobCode creates a distinct server-backed self-paced workspace from this same payload for the student who launches it. The student receives an opaque scoped edit token for that workspace; it is not an instructor passcode. The workspace state can therefore be retained for later activity reporting, unlike a browser-only editor.
 
 MobCode also reads `embeddedLaunch.selectedOptions.runnerId` through the child session API so the instructor and students use the instructor-selected runner. The current supported value is `brython-terminal`; unsupported values are ignored and the activity falls back to the default runner. In the student view, available runner options collapse to the instructor-selected runner so students cannot switch to a different implementation.
 
