@@ -818,6 +818,40 @@ test.describe('SyncDeck student boundary navigation', () => {
     }
   })
 
+  test('an instructor release survives an iframe reload after a relayed boundary-free setState', async ({ browser }) => {
+    const { instructorPage, sessionId, studentPage, close } = await setUp(browser, 3)
+    try {
+      await sendInstructorState(instructorPage, 3, null)
+      let frame = await openStudent(studentPage, sessionId)
+      await expectDeck(frame, { h: 3, max: 3 })
+      await sendInstructorSyncToInstructor(instructorPage, 3, 0)
+      await expect.poll(async () => (await deckState(frame)).log).toContain('syncToInstructor:3')
+
+      // The instructor releases through 6.
+      await sendInstructorStateAndAwaitHost(instructorPage, studentPage, frame, 3, 6)
+      await expectDeck(frame, { h: 3, max: 6 })
+
+      // A boundary-free relay becomes the latest instructor payload; the release still applies.
+      await sendInstructorSetStateRelayAndAwaitHost(instructorPage, studentPage, frame, 4)
+      await expectDeck(frame, { h: 4, max: 6 })
+
+      // The reloaded deck has no boundary of its own. The replay after its ready signal
+      // must restore the release, not just the boundary-free relay.
+      const reloadedFrameAttached = studentPage.waitForEvent('framenavigated', (navigated) => navigated.url().startsWith(DECK_URL))
+      await frame.evaluate(() => {
+        window.location.reload()
+      })
+      frame = await reloadedFrameAttached
+      await expect.poll(async () => (await deckState(frame).catch(() => ({ log: [] as string[] }))).log).toContain('setState:4')
+      await expectDeck(frame, { h: 4, max: 6 })
+
+      await pressRepeatedly(frame, 'ArrowRight', 3)
+      await expectDeck(frame, { h: 6, max: 6 })
+    } finally {
+      await close()
+    }
+  })
+
   test('an instructor release ahead of the instructor survives overlay Back and a relayed boundary-free setState', async ({ browser }) => {
     const { instructorPage, sessionId, studentPage, close } = await setUp(browser, 3)
     try {

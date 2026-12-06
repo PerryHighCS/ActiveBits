@@ -1933,3 +1933,11 @@ Use this log for durable findings that future contributors and agents should reu
 - Evidence: `activities/syncdeck/shared/revealSyncProtocol.ts`; SyncDeck-Reveal#28; ActiveBits #410.
 - Follow-up action: None.
 - Owner: Claude
+
+- Date: 2026-12-06
+- Area: activities (SyncDeck student host boundary state)
+- Discovery: Several #410 review rounds traced to one root cause: boundary decisions read whatever instructor message arrived last instead of the host-owned `StudentBoundaryState`. The latest payload may be a boundary-free relay, a relative command, or a sync the host held back. None of those carries the release that is still in effect. The last case was the post-ready replay, which rebuilt the deck's boundary from the latest payload, so a reload after a boundary-free relay dropped the instructor's release (now `resolveReplayBoundaryRestore`).
+- Why it matters: Any path that re-establishes deck state (replay, reload, retirement, refresh) must derive the boundary from `instructorGrant`/`hostBoundary` and `resolveStudentEffectiveMaxPosition`. Use the latest payload only for the position to forward.
+- Evidence: `activities/syncdeck/client/student/SyncDeckStudent.tsx` (`replayLatestInstructorSyncToIframe`); Playwright "an instructor release survives an iframe reload after a relayed boundary-free setState".
+- Follow-up action: None.
+- Owner: Claude

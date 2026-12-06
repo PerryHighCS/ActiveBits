@@ -2237,6 +2237,34 @@ export function resolveQueuedHostLocalBoundary(queue: readonly unknown[]): Bound
   return hostBoundary
 }
 
+/**
+ * The explicit boundary to restore when the latest instructor sync is replayed
+ * to a deck that has just signalled ready, and the boundary record afterwards.
+ *
+ * Owner: SyncDeck student host. Invariant: after the replay the deck holds the
+ * instructor's release whenever one is in effect. A freshly loaded deck holds
+ * no boundary except a host boundary flushed from the pre-ready queue, and the
+ * latest instructor payload is not a reliable source: a boundary-free relay
+ * keeps the release (`resolveInboundInstructorGrant`) without carrying it. So
+ * the release comes from `instructorGrant`, which is cleared once the
+ * instructor passes it. Restoring it is an instructor-owned boundary change, as
+ * on live forwarding, so the host stops tracking its own boundary. With no
+ * release nothing is sent: a flushed host boundary stays tracked, and
+ * otherwise the replayed position sync sets the follow-mode boundary.
+ */
+export function resolveReplayBoundaryRestore(boundaryState: StudentBoundaryState): {
+  restoreBoundary: BoundaryIndices | null
+  nextBoundaryState: StudentBoundaryState
+} {
+  if (boundaryState.instructorGrant == null) {
+    return { restoreBoundary: null, nextBoundaryState: boundaryState }
+  }
+  return {
+    restoreBoundary: boundaryState.instructorGrant,
+    nextBoundaryState: { ...boundaryState, hostBoundary: null },
+  }
+}
+
 export function buildStudentLocalBoundaryRefreshPayload(
   maxPosition: { h: number; v: number; f: number },
 ): Record<string, unknown> {
@@ -2931,12 +2959,12 @@ const SyncDeckStudent: FC = () => {
       return
     }
 
-    const boundaryCommand = toRevealBoundaryCommandMessage(
-      payload,
-      lastInstructorIndicesRef.current,
-    )
-    if (boundaryCommand != null) {
-      sendPayloadToIframe(boundaryCommand)
+    // Restore the release from the boundary record, not from this payload: a
+    // boundary-free relay can be the latest payload while a release still applies.
+    const { restoreBoundary, nextBoundaryState } = resolveReplayBoundaryRestore(studentBoundaryStateRef.current)
+    studentBoundaryStateRef.current = nextBoundaryState
+    if (restoreBoundary != null) {
+      sendPayloadToIframe(buildOutboundSetStudentBoundaryCommand(restoreBoundary))
     }
 
     const revealCommand = toRevealCommandMessage(payload)

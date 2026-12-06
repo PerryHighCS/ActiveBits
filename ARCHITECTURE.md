@@ -461,6 +461,11 @@ through activity-specific props.
   loads, the tracker is reset to the host boundary still waiting in the pre-ready payload queue, or
   cleared if none is queued (`resolveQueuedHostLocalBoundary`). Without this, a student pulled past
   a stale boundary is snapped back to it on their next local move and loses the forward control.
+  After the reloaded deck signals ready, the host replays the latest instructor sync. It restores an
+  instructor release that is still in effect from `instructorGrant` (`resolveReplayBoundaryRestore`),
+  not from that payload: a boundary-free relay can be the latest payload while the release still
+  applies, and the fresh deck would otherwise follow only the instructor and lose the released
+  slides. The restored release is instructor-owned, so host boundary tracking stops.
 
 `client/index.ts` (components/footer only, lazy-loaded chunk):
 ```typescript
