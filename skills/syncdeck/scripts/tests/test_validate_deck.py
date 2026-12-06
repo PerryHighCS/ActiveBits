@@ -106,26 +106,62 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(errors, ['Missing required element: an element with id="storyboard"'])
 
     def test_instance_keys(self):
+        share = 'these activities would share one session'
         cases = [
-            ('derived keys only', '<section data-activity-id=\'quiz\'>Q</section>', []),
+            ('derived keys only',
+             "<section data-activity-id='quiz'>Q</section><section data-activity-id='quiz'>Q</section>", []),
             ('mixed quoting', '<section data-activity-id="quiz" data-activity-instance-key=\'q1\'>Q</section>', []),
             ('distinct explicit keys',
              '<section data-activity-id="a" data-activity-instance-key="k1"></section>'
              '<section data-activity-id="b" data-activity-instance-key="k2"></section>', []),
+            ('derived keys in a vertical stack',
+             '<section><section data-activity-id="quiz"></section><section data-activity-id="quiz"></section></section>', []),
+            ('key on a non-activity element is ignored',
+             '<section><div data-activity-instance-key="k1"></div></section>'
+             '<section data-activity-id="a" data-activity-instance-key="k1"></section>', []),
+            ('key on a section without an activity is ignored',
+             '<section data-activity-instance-key="k1"></section>'
+             '<section data-activity-id=" " data-activity-instance-key="k1"></section>'
+             '<section data-activity-id="a" data-activity-instance-key="k1"></section>', []),
             ('duplicate explicit keys',
-             '<section data-activity-id="a" data-activity-instance-key="k1"></section>'
+             '<section data-activity-id="a" data-activity-instance-key="k1"></section>\n'
              "<section data-activity-id='b' data-activity-instance-key='k1'></section>",
-             ["Duplicate data-activity-instance-key 'k1': these activities would share one session"]),
+             [f"Duplicate activity instance key 'k1' (lines 1, 2): {share}"]),
+            ('explicit keys equal after trimming',
+             '<section data-activity-id="a" data-activity-instance-key="k1"></section>'
+             '<section data-activity-id="b" data-activity-instance-key=" k1 "></section>',
+             [f"Duplicate activity instance key 'k1' (lines 1, 1): {share}"]),
+            ('blank explicit key falls back to the derived key',
+             '<section data-activity-id="quiz" data-activity-instance-key="  "></section>'
+             '<section data-activity-id="poll" data-activity-instance-key="quiz:0:0"></section>',
+             [f"Duplicate activity instance key 'quiz:0:0' (lines 1, 1): {share}"]),
+            ('explicit key equal to another activity\'s derived key',
+             '<section data-activity-id="quiz"></section>'
+             '<section data-activity-id="quiz" data-activity-instance-key="quiz:0:0"></section>',
+             [f"Duplicate activity instance key 'quiz:0:0' (lines 1, 1): {share}"]),
+            ('derived key uses the stack child index',
+             '<section></section><section><section></section><section data-activity-id="quiz"></section></section>'
+             '<section data-activity-id="poll" data-activity-instance-key="quiz:1:1"></section>',
+             [f"Duplicate activity instance key 'quiz:1:1' (lines 1, 1): {share}"]),
         ]
         for description, slides, expected in cases:
             with self.subTest(description):
                 oks, warnings, errors = validate_deck.validate(deck(slides))
                 self.assertEqual((warnings, errors), ([], expected))
 
-    def test_unbalanced_sections(self):
-        print('[TEST] expecting an unbalanced <section> error')
-        self.assertEqual(self.errors(deck('<section>A</section><section>B')),
-                         ['Unbalanced <section> tags: 2 opens, 1 closes'])
+    def test_section_nesting(self):
+        print('[TEST] expecting unbalanced <section> errors')
+        cases = [
+            ('balanced stack', '<section><section>A</section><section>B</section></section>', []),
+            ('never closed', '<section>A</section><section>B',
+             ['Unbalanced <section> tags: 1 section(s) never closed']),
+            ('close before open, equal totals', '</section><section>A',
+             ['Unbalanced <section> tags: </section> at line 1 closes no open section',
+              'Unbalanced <section> tags: 1 section(s) never closed']),
+        ]
+        for description, slides, expected in cases:
+            with self.subTest(description):
+                self.assertEqual(self.errors(deck(slides)), expected)
 
 
 if __name__ == '__main__':

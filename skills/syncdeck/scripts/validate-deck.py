@@ -24,8 +24,11 @@ Checks:
     - Every data-activity-options value is complete, valid JSON
     - Required structural elements present: an element with id="storyboard",
       initSyncDeckReveal, standaloneHosting, revealOverrides
-    - No two activities share an explicit data-activity-instance-key. The key
-      is optional: without it the runtime derives {activityId}:{h}:{v}.
+    - <section> tags nest properly: no closing tag before its opening tag,
+      none left open
+    - No two activities share an effective instance key. A slide's key is its
+      trimmed data-activity-instance-key, or, when that is absent or blank,
+      the {activityId}:{h}:{v} key the runtime derives from its position.
     - "<!-- SLIDE NN · ... -->" comments match the flattened position of the
       <section> they precede. This mirrors Reveal's slideNumber 'c/t'
       counter, which counts every leaf <section> in document order,
@@ -50,7 +53,6 @@ import re
 import json
 import bisect
 import argparse
-from collections import Counter
 from html.parser import HTMLParser
 
 
@@ -71,10 +73,12 @@ class DeckParser(HTMLParser):
     """Collect the markup facts the checks need, with source offsets.
 
     section_events: (offset, is_closing) for every live <section> tag.
+    stray_closes:   offsets of </section> tags with no open section.
     comments:       (start_offset, end_offset, text) for every live comment.
     activity_options: (offset, value) for every data-activity-options
                     attribute, value decoded (None when the attribute is bare).
-    activity_ids / instance_keys: decoded attribute values, document order.
+    activities:     (offset, effective_instance_key) for every <section> with
+                    a non-blank data-activity-id, keyed as the runtime keys it.
     has_storyboard: an element carries id="storyboard" (any quoting).
     """
 
@@ -82,11 +86,14 @@ class DeckParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self._line_starts = [0] + [m.end() for m in re.finditer('\n', html)]
         self.section_events = []
+        self.stray_closes = []
         self.comments = []
         self.activity_options = []
-        self.activity_ids = []
-        self.instance_keys = []
+        self.activities = []
         self.has_storyboard = False
+        self.depth = 0  # open <section> count; 0 after a balanced deck
+        self._h = -1    # index of the current top-level section
+        self._v = -1    # index of the current child within that section
         self.feed(html)
         self.close()
 
@@ -96,21 +103,34 @@ class DeckParser(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         offset = self._offset()
-        if tag == 'section':
-            self.section_events.append((offset, False))
-        for name, value in attrs:
-            if name == 'id' and value == 'storyboard':
-                self.has_storyboard = True
-            elif name == 'data-activity-options':
-                self.activity_options.append((offset, value))
-            elif name == 'data-activity-id' and value:
-                self.activity_ids.append(value)
-            elif name == 'data-activity-instance-key' and value:
-                self.instance_keys.append(value)
+        attr_map = dict(attrs)
+        if attr_map.get('id') == 'storyboard':
+            self.has_storyboard = True
+        if 'data-activity-options' in attr_map:
+            self.activity_options.append((offset, attr_map['data-activity-options']))
+        if tag != 'section':
+            return
+        self.section_events.append((offset, False))
+        self.depth += 1
+        if self.depth == 1:
+            self._h, self._v = self._h + 1, -1
+        elif self.depth == 2:
+            self._v += 1
+        activity_id = (attr_map.get('data-activity-id') or '').strip()
+        if activity_id:
+            explicit_key = (attr_map.get('data-activity-instance-key') or '').strip()
+            key = explicit_key or f'{activity_id}:{self._h}:{max(self._v, 0)}'
+            self.activities.append((offset, key))
 
     def handle_endtag(self, tag):
-        if tag == 'section':
-            self.section_events.append((self._offset(), True))
+        if tag != 'section':
+            return
+        offset = self._offset()
+        if self.depth == 0:
+            self.stray_closes.append(offset)
+            return
+        self.section_events.append((offset, True))
+        self.depth -= 1
 
     def handle_comment(self, data):
         start = self._offset()
@@ -176,11 +196,13 @@ def validate(html):
 
     # ── Slide count ────────────────────────────────────────────────────
     opens = sum(1 for _, closing in parsed.section_events if not closing)
-    closes = len(parsed.section_events) - opens
-    if opens == closes:
+    for offset in parsed.stray_closes:
+        errors.append(f'Unbalanced <section> tags: </section> at line {line_of(html, offset)} '
+                      'closes no open section')
+    if parsed.depth:
+        errors.append(f'Unbalanced <section> tags: {parsed.depth} section(s) never closed')
+    if not parsed.stray_closes and not parsed.depth:
         oks.append(f'Slides: {len(leaf_section_starts(parsed))} ({opens} <section> tags)')
-    else:
-        errors.append(f'Unbalanced <section> tags: {opens} opens, {closes} closes')
 
     # ── Activity options JSON ──────────────────────────────────────────
     oks.append(f'Activity option blocks: {len(parsed.activity_options)}')
@@ -206,20 +228,20 @@ def validate(html):
             errors.append(f'Missing required element: {pattern} (pattern: {pattern!r})')
 
     # ── Activity instance keys ─────────────────────────────────────────
-    # The key is an optional override; without it the runtime derives a
-    # stable {activityId}:{h}:{v} key. Only a repeated explicit key makes two
-    # activities share one session.
-    duplicates = sorted(k for k, n in Counter(parsed.instance_keys).items() if n > 1)
-    for key in duplicates:
+    # Sessions are stored under the effective key (explicit override or the
+    # derived {activityId}:{h}:{v}), so any two activities with the same
+    # effective key share one session, whichever way each key was made.
+    lines_by_key = {}
+    for offset, key in parsed.activities:
+        lines_by_key.setdefault(key, []).append(line_of(html, offset))
+    duplicates = {k: lines for k, lines in lines_by_key.items() if len(lines) > 1}
+    for key, lines in sorted(duplicates.items()):
         errors.append(
-            f'Duplicate data-activity-instance-key {key!r}: '
+            f'Duplicate activity instance key {key!r} (lines {", ".join(map(str, lines))}): '
             'these activities would share one session'
         )
     if not duplicates:
-        oks.append(
-            f'Activities: {len(parsed.activity_ids)}, '
-            f'explicit instance keys: {len(parsed.instance_keys)}'
-        )
+        oks.append(f'Activities: {len(parsed.activities)}, all with distinct instance keys')
 
     # ── Slide comment numbering ────────────────────────────────────────
     comments, mismatches = check_slide_numbering(html, parsed)

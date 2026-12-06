@@ -28,6 +28,7 @@ Typical workflow when converting a PPTX to a SyncDeck HTML deck:
 """
 
 import os
+import sys
 import re
 import posixpath
 import zipfile
@@ -84,20 +85,25 @@ def _read_rels(z, part_path):
 def slide_part_paths(z):
     """Slide parts in displayed order, from the sldIdLst of ppt/presentation.xml.
 
-    A package without a readable presentation part falls back to the slideN
-    part-name order.
+    A readable presentation part is authoritative, even when it lists no
+    slides: leftover slide parts it does not reference are not shown. Only a
+    package whose presentation part (or its relationships) is missing or
+    unparseable falls back to the slideN part-name order.
     """
     presentation = 'ppt/presentation.xml'
     names = set(z.namelist())
     if presentation in names:
-        rels = _read_rels(z, presentation)
-        root = ET.fromstring(z.read(presentation))
-        ordered = []
-        for sld_id in root.iter(NS_P + 'sldId'):
-            rel = rels.get(sld_id.get(NS_R + 'id'))
-            if rel and rel[0].endswith(REL_TYPE_SLIDE) and rel[1] in names:
-                ordered.append(rel[1])
-        if ordered:
+        try:
+            rels = _read_rels(z, presentation)
+            root = ET.fromstring(z.read(presentation))
+        except ET.ParseError as e:
+            print(f'WARN {presentation} or its relationships are unreadable ({e}); listing slides by part name', file=sys.stderr)
+        else:
+            ordered = []
+            for sld_id in root.iter(NS_P + 'sldId'):
+                rel = rels.get(sld_id.get(NS_R + 'id'))
+                if rel and rel[0].endswith(REL_TYPE_SLIDE) and rel[1] in names:
+                    ordered.append(rel[1])
             return ordered
     return sorted(
         (f for f in names if re.fullmatch(r'ppt/slides/slide\d+\.xml', f)),
