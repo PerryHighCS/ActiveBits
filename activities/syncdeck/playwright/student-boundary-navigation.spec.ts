@@ -937,6 +937,50 @@ test.describe('SyncDeck student boundary navigation', () => {
     }
   })
 
+  test('a fragment shown while the deck reloads stays reachable after the instructor moves down the stack', async ({ browser }) => {
+    const { instructorPage, sessionId, studentPage, close } = await setUp(browser, 3, { holdReady: true })
+    const signalReady = () => studentPage.evaluate(() => {
+      const deck = document.querySelector<HTMLIFrameElement>('iframe[title="SyncDeck Student Presentation"]')
+      deck?.contentWindow?.postMessage({ type: 'test-ready' }, '*')
+    })
+    try {
+      await sendInstructorState(instructorPage, FRAGMENT_SLIDE_H, null, 1)
+      let frame = await openStudent(studentPage, sessionId)
+      await signalReady()
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 1 })
+      await sendInstructorSyncToInstructor(instructorPage, FRAGMENT_SLIDE_H, 1)
+      await expect.poll(async () => (await deckState(frame)).log).toContain(`syncToInstructor:${FRAGMENT_SLIDE_H}`)
+
+      // The instructor releases slide 9 at fragment 1; the student steps back to slide 8.
+      await sendInstructorStateAndAwaitHost(instructorPage, studentPage, frame, FRAGMENT_SLIDE_H, FRAGMENT_SLIDE_H, 1)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 1, max: FRAGMENT_SLIDE_H })
+      for (let step = 0; step < 3; step += 1) {
+        await pressAndAwaitHost(studentPage, frame, 'ArrowLeft')
+      }
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H - 1 })
+
+      // The deck reloads and stays silent. Meanwhile the instructor shows fragment 2,
+      // then moves down the stack; the pre-ready queue keeps only the latter.
+      const reloadedFrameAttached = studentPage.waitForEvent('framenavigated', (navigated) => navigated.url().startsWith(DECK_URL))
+      await frame.evaluate(() => {
+        window.location.reload()
+      })
+      frame = await reloadedFrameAttached
+      await awaitHostInstructorUpdate(studentPage, FRAGMENT_SLIDE_H, () => sendInstructorSetStateRelay(instructorPage, FRAGMENT_SLIDE_H, 0, 2))
+      await awaitHostInstructorUpdate(studentPage, FRAGMENT_SLIDE_H, () => sendInstructorSetStateRelay(instructorPage, FRAGMENT_SLIDE_H, 1, 0))
+      await signalReady()
+      await expect.poll(async () => (await deckState(frame).catch(() => ({ log: [] as string[] }))).log).toContain(`setStudentBoundary:${FRAGMENT_SLIDE_H}`)
+      await flushHostToDeck(studentPage, frame)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H - 1, max: FRAGMENT_SLIDE_H })
+
+      // Fragment 2, shown during the reload, is reachable; nothing past it.
+      await pressRepeatedly(frame, 'ArrowRight', 5)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, v: 0, f: 2, max: FRAGMENT_SLIDE_H })
+    } finally {
+      await close()
+    }
+  })
+
   test('an instructor release ahead of the instructor survives overlay Back and a relayed boundary-free setState', async ({ browser }) => {
     const { instructorPage, sessionId, studentPage, close } = await setUp(browser, 3)
     try {

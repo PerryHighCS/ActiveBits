@@ -466,10 +466,11 @@ through activity-specific props.
   not from that payload: a boundary-free relay can be the latest payload while the release still
   applies, and the fresh deck would otherwise follow only the instructor and lose the released
   slides. The restored release is instructor-owned, so host boundary tracking stops. The host
-  models the deck's explicit boundary from every command it posts (`reduceDeckExplicitBoundary`,
-  not reset on reload): a boundary command sets it, a position sync on its top slide moves the
-  exact fragment lock, and a sync down the stack leaves the lock at the instructor's last top-slide
-  fragment, as the runtime does. When that boundary is on the released slide, the replay restores
+  models the deck's explicit boundary from every command it sends (`reduceDeckExplicitBoundary`,
+  fed when the host sends a payload, before the pre-ready queue can coalesce it away, and not reset
+  on reload): a boundary command sets it, a position sync on its top slide moves the exact fragment
+  lock, and a sync down the stack leaves the lock at the instructor's last top-slide fragment, as
+  the runtime does, including its default of `-1` for an omitted fragment. When that boundary is on the released slide, the replay restores
   it instead of the stored end-of-slide form. The runtime treats a top-slide student boundary as an
   exact fragment lock and snaps back a student past it, which no later position sync undoes, so the
   bare `f: -1` form would move the student back and change which fragments are open.

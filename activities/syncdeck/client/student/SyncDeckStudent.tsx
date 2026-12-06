@@ -2238,12 +2238,32 @@ export function resolveQueuedHostLocalBoundary(queue: readonly unknown[]): Bound
 }
 
 /**
- * The explicit boundary the presentation holds, as the commands this host has
- * posted to it set it, or null when it holds none (follow mode).
+ * The position a runtime `setState`-style payload names, read as the 2.2.0
+ * runtime reads it (`stateIndicesFromPayload`): `indexh`/`indexv`/`indexf`
+ * or `indices`, with `h` and `v` defaulting to 0 and an omitted fragment
+ * to -1 (before the first fragment).
+ */
+function resolveRuntimeStateIndices(state: unknown): BoundaryIndices | null {
+  if (!isPlainObject(state)) {
+    return null
+  }
+  const indices = isPlainObject(state.indices) ? state.indices : null
+  return normalizeIndices({
+    h: state.indexh ?? indices?.h ?? 0,
+    v: state.indexv ?? indices?.v ?? 0,
+    f: state.indexf ?? indices?.f ?? -1,
+  })
+}
+
+/**
+ * The explicit boundary the presentation should hold, as the commands this
+ * host has sent it set it, or null when it should hold none (follow mode).
  *
- * Owner: SyncDeck student host (`sendPayloadToIframe` feeds every posted
- * payload through this reducer). It mirrors reveal-iframe-sync 2.2.0 for a
- * student deck:
+ * Owner: SyncDeck student host. `sendPayloadToIframe` feeds every payload
+ * through this reducer when the host sends it, before the pre-ready queue can
+ * coalesce it away, so the model is the boundary the deck should hold. It
+ * mirrors reveal-iframe-sync 2.2.0 for a student deck, including its defaults
+ * (an omitted fragment is -1, before the first fragment):
  * - `setStudentBoundary`/`allowStudentForwardTo` set the boundary at the
  *   requested position. On a top slide (`v: 0`) that position is an exact
  *   fragment lock; a request on a vertical child sets no top-slide lock.
@@ -2256,7 +2276,8 @@ export function resolveQueuedHostLocalBoundary(queue: readonly unknown[]): Bound
  *   They are left out; the instructor's next absolute sync corrects the model.
  *
  * It is deliberately not reset when the iframe reloads: it then records the
- * boundary the deck held before the reload, which the replay restores
+ * boundary the deck held before the reload, updated by the payloads sent while
+ * it loads, which the replay restores
  * (`resolveReplayBoundaryRestore`).
  */
 export function reduceDeckExplicitBoundary(
@@ -2273,7 +2294,7 @@ export function reduceDeckExplicitBoundary(
     case 'allowStudentForwardTo': {
       const rawRequested = commandPayload?.indices ?? commandPayload
       const requested = isPlainObject(rawRequested)
-        ? normalizeIndices({ h: rawRequested.h, v: rawRequested.v ?? 0, f: rawRequested.f })
+        ? normalizeIndices({ h: rawRequested.h, v: rawRequested.v ?? 0, f: rawRequested.f ?? -1 })
         : null
       return requested ?? previous
     }
@@ -2286,12 +2307,9 @@ export function reduceDeckExplicitBoundary(
       if (previous == null) {
         return null
       }
-      const state = command.name === 'slide'
-        ? commandPayload
-        : (isPlainObject(commandPayload?.state) ? commandPayload.state as Record<string, unknown> : null)
       const synced = command.name === 'slide'
-        ? normalizeIndices({ h: state?.h, v: state?.v ?? 0, f: state?.f ?? 0 })
-        : normalizeIndices({ h: state?.indexh, v: state?.indexv ?? 0, f: state?.indexf ?? 0 })
+        ? normalizeIndices({ h: commandPayload?.h ?? 0, v: commandPayload?.v ?? 0, f: commandPayload?.f ?? -1 })
+        : resolveRuntimeStateIndices(commandPayload?.state ?? commandPayload)
       if (synced == null || synced.h !== previous.h || synced.v !== 0) {
         return previous
       }
@@ -2630,7 +2648,9 @@ const SyncDeckStudent: FC = () => {
     return result.queue.length
   }, [traceSync])
 
-  const sendPayloadToIframe = useCallback((payload: unknown) => {
+  // Posts a payload, or queues it until the deck can take it. Queued payloads
+  // are flushed through here, so they are modelled once, when first sent.
+  const postOrQueuePayloadToIframe = useCallback((payload: unknown) => {
     if (!presentationOrigin) {
       const queueDepth = queuePendingIframePayload(payload, 'missing-presentation-origin')
       traceSync('queue_payload_missing_presentation_origin', {
@@ -2671,7 +2691,6 @@ const SyncDeckStudent: FC = () => {
 
     try {
       target.postMessage(payload, targetOrigin)
-      deckExplicitBoundaryRef.current = reduceDeckExplicitBoundary(deckExplicitBoundaryRef.current, payload)
       traceSync('post_message_to_iframe', {
         targetOrigin,
       })
@@ -2682,6 +2701,15 @@ const SyncDeckStudent: FC = () => {
       })
     }
   }, [getIframeRuntimeOrigin, presentationOrigin, queuePendingIframePayload, traceSync])
+
+  // Every payload the host sends to the deck. The deck boundary model is fed
+  // here, when the host sends it, not when it is posted: the pre-ready queue
+  // coalesces payloads, and a dropped top-slide sync still moved the lock the
+  // deck should hold (reduceDeckExplicitBoundary).
+  const sendPayloadToIframe = useCallback((payload: unknown) => {
+    deckExplicitBoundaryRef.current = reduceDeckExplicitBoundary(deckExplicitBoundaryRef.current, payload)
+    postOrQueuePayloadToIframe(payload)
+  }, [postOrQueuePayloadToIframe])
 
   const setBacktrackOptOut = useCallback((value: boolean) => {
     studentBacktrackOptOutRef.current = value
@@ -3235,7 +3263,7 @@ const SyncDeckStudent: FC = () => {
           const queuedPayloads = [...pendingPayloadQueueRef.current]
           pendingPayloadQueueRef.current = []
           for (const queuedPayload of queuedPayloads) {
-            sendPayloadToIframe(queuedPayload)
+            postOrQueuePayloadToIframe(queuedPayload)
           }
           traceSync('flush_queued_iframe_payloads', {
             count: queuedPayloads.length,
@@ -3254,6 +3282,7 @@ const SyncDeckStudent: FC = () => {
     }
   }, [
     applyDrawingToolModeToIframe,
+    postOrQueuePayloadToIframe,
     preloadActivityBundlesFromGroupedRequestPayload,
     replayLatestInstructorSyncToIframe,
     sendPayloadToIframe,

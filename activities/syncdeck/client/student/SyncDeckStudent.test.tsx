@@ -2688,6 +2688,11 @@ void test('reduceDeckExplicitBoundary decision table, mirroring the 2.2.0 runtim
     { name: 'setStudentBoundary sets the requested position', previous: null, payload: posted('setStudentBoundary', { indices: at(9, 0, -1) }), expected: at(9, 0, -1) },
     { name: 'allowStudentForwardTo sets the requested position', previous: at(4), payload: posted('allowStudentForwardTo', { indices: at(9, 0, 1) }), expected: at(9, 0, 1) },
     { name: 'a request without v is on the top slide', previous: null, payload: posted('setStudentBoundary', { indices: { h: 9, f: 1 } }), expected: at(9, 0, 1) },
+    { name: 'a request without f is before the first fragment, as in the runtime', previous: null, payload: posted('setStudentBoundary', { indices: { h: 9, v: 0 } }), expected: at(9, 0, -1) },
+    { name: 'a setState without indexf locks before the first fragment', previous: at(9, 0, 1), payload: posted('setState', { state: { indexh: 9, indexv: 0 } }), expected: at(9, 0, -1) },
+    { name: 'a setState naming indices is read like indexh/indexv/indexf', previous: at(9, 0, -1), payload: posted('setState', { state: { indices: { h: 9, v: 0, f: 2 } } }), expected: at(9, 0, 2) },
+    { name: 'a syncInstructorPosition without indexf locks before the first fragment', previous: at(9, 0, 1), payload: posted('syncInstructorPosition', { state: { indexh: 9, indexv: 0 } }), expected: at(9, 0, -1) },
+    { name: 'a slide without f locks before the first fragment', previous: at(9, 0, 1), payload: posted('slide', { h: 9, v: 0 }), expected: at(9, 0, -1) },
     { name: 'a request on a vertical child is kept as requested', previous: null, payload: posted('setStudentBoundary', { indices: at(9, 1, 0) }), expected: at(9, 1, 0) },
     { name: 'a request without indices keeps the boundary', previous: at(9, 0, 1), payload: posted('setStudentBoundary', {}), expected: at(9, 0, 1) },
     { name: 'clearBoundary returns to follow mode', previous: at(9, 0, 1), payload: posted('clearBoundary'), expected: null },
@@ -2707,6 +2712,21 @@ void test('reduceDeckExplicitBoundary decision table, mirroring the 2.2.0 runtim
   for (const testCase of cases) {
     assert.deepEqual(reduceDeckExplicitBoundary(testCase.previous, testCase.payload), testCase.expected, testCase.name)
   }
+})
+
+void test('an omitted-fragment setState, then a move down the stack, is restored before the first fragment', () => {
+  const posted = (name: string, payload: Record<string, unknown>) => ({
+    type: 'reveal-sync', version: '2.2.0', action: 'command', role: 'instructor', source: 'reveal-iframe-sync', payload: { name, payload },
+  })
+  let deckBoundary = reduceDeckExplicitBoundary(null, posted('setStudentBoundary', { indices: { h: 9, v: 0, f: -1 } }))
+  deckBoundary = reduceDeckExplicitBoundary(deckBoundary, posted('setState', { state: { indexh: 9, indexv: 0, indexf: 1 } }))
+  deckBoundary = reduceDeckExplicitBoundary(deckBoundary, posted('setState', { state: { indexh: 9, indexv: 0 } }))
+  deckBoundary = reduceDeckExplicitBoundary(deckBoundary, posted('setState', { state: { indexh: 9, indexv: 1, indexf: 0 } }))
+  assert.deepEqual(
+    resolveReplayBoundaryRestore({ instructorGrant: { h: 9, v: 0, f: -1 }, hostBoundary: null }, deckBoundary).restoreBoundary,
+    { h: 9, v: 0, f: -1 },
+    'no fragment the deck hid is opened by the restore',
+  )
 })
 
 void test('resolveReplayBoundaryRestore decision table', () => {
