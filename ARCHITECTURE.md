@@ -423,27 +423,31 @@ through activity-specific props.
   later instructor `setState` syncs, and remote syncs skip boundary enforcement. The host therefore
   records the position of its own boundary and, on every inbound instructor payload, re-sends it
   before forwarding the instructor `setState` whenever the effective instructor max has moved,
-  including to another fragment or vertical slide on the same horizontal slide
-  (`resolveHostLocalBoundaryRefresh`). A host boundary carries the exact max position, not the
+  including to another fragment on the boundary's top slide (`resolveHostLocalBoundaryRefresh`).
+  A move down the boundary slide's own vertical stack is not refreshed: the runtime never limits
+  those children, and a boundary requested on a vertical child would clear the top-slide fragment
+  lock, which no later vertical sync restores. A host boundary carries the exact max position, not the
   end-of-slide form: the runtime keeps the requested top-level fragment as an exact lock on the
-  boundary slide, so `f: -1` would hide the fragments the instructor has shown there. A local move
-  with the deck's own controls (keyboard, touch) that starts a backtrack takes the boundary over the
-  same way (`resolveLocalBacktrackBoundaryTakeover`): a backtracked student no longer receives
-  instructor `setState` syncs, which are what advance the runtime's follow-mode boundary, so without
-  a host boundary the student could not move past the instructor's position from when they went
-  back. The host never sends its boundary while the student is on that boundary's top-level slide
-  (`shouldDeferHostBoundary`): after every command but a position sync, the runtime resets the
-  exact lock to the student's current position on the boundary slide, so the boundary would lock
-  a student who is behind it at their current fragment. With no host boundary the takeover records
-  the max as host-owned without sending it (the deck's follow-mode boundary is already there); a
-  stale host boundary stays recorded. The refresh, which also runs on the student's own position
-  updates, sends a held-back boundary once the student leaves that slide. When a held-back
-  boundary is stale and a forwarded instructor `setState` lands the student exactly at the max
-  (for example the instructor moves back to the student's slide), the host forwards it as
-  `syncToInstructor` instead (`shouldHandStaleHostBoundaryToInstructorSync`), so the deck drops the
-  stale boundary and follows at the corrected max with no exact lock. The refresh for an
-  instructor payload judges this by the deck's position before the payload, since following the
-  instructor updates the host's record of the student position before the deck moves. All boundary inputs live in one
+  boundary slide, so `f: -1` would hide the fragments the instructor has shown there. The deck must
+  run reveal-iframe-sync 2.2.0 or later (`REVEAL_SYNC_PROTOCOL_MIN_VERSION`; older versions are
+  logged as incompatible). A student who stepped back with the deck's own controls (keyboard,
+  touch) keeps the deck in follow mode: the host sends no boundary. An instructor sync that the
+  host holds back, because of that backtrack or because the student is on another vertical child of
+  the instructor's stack, is sent as `syncInstructorPosition` instead of being dropped
+  (`resolveSuppressedInstructorPositionSync`), on live forwarding and on the post-ready replay. The
+  deck records the instructor position, moving its follow-mode boundary, exact fragment lock and
+  remembered top-slide fragment, without moving the student, so a student who returns up the stack
+  can reach the fragments shown meanwhile. Position syncs never move an explicit boundary, so when an instructor
+  release expires on a boundary-free payload (a relayed `setState` past it) and the host does not
+  own the deck's boundary, the host retires it (`resolveExpiredInstructorGrantRetirement`): with
+  `clearBoundary` when a position sync for that payload follows (a forwarded `setState`, or
+  `syncInstructorPosition`), which then captures the follow-mode boundary at the instructor, and
+  otherwise with the effective max sent as a tracked host boundary, so the deck never loses its
+  forward limit. The forwarding decision is made once per payload, before the boundary steps, and
+  reused when forwarding. Payloads that arrive while the deck loads are decided and queued first;
+  the queue keeps only the latest boundary command, so a retirement replaces a queued expired
+  release, and only the latest `syncInstructorPosition`, so position syncs cannot fill the queue cap
+  and push out a queued boundary. All boundary inputs live in one
   record, `StudentBoundaryState` (`instructorGrant` and `hostBoundary`), owned by the student host.
   The effective max is never stored: it is always derived from the last instructor position and the
   grant (`resolveStudentEffectiveMaxPosition`). The grant only changes on payloads that state it, an
@@ -459,6 +463,19 @@ through activity-specific props.
   loads, the tracker is reset to the host boundary still waiting in the pre-ready payload queue, or
   cleared if none is queued (`resolveQueuedHostLocalBoundary`). Without this, a student pulled past
   a stale boundary is snapped back to it on their next local move and loses the forward control.
+  After the reloaded deck signals ready, the host replays the latest instructor sync. It restores an
+  instructor release that is still in effect from `instructorGrant` (`resolveReplayBoundaryRestore`),
+  not from that payload: a boundary-free relay can be the latest payload while the release still
+  applies, and the fresh deck would otherwise follow only the instructor and lose the released
+  slides. The restored release is instructor-owned, so host boundary tracking stops. The host
+  models the deck's explicit boundary from every command it sends (`reduceDeckExplicitBoundary`,
+  fed when the host sends a payload, before the pre-ready queue can coalesce it away, and not reset
+  on reload): a boundary command sets it, a position sync on its top slide moves the exact fragment
+  lock, and a sync down the stack leaves the lock at the instructor's last top-slide fragment, as
+  the runtime does, including its default of `-1` for an omitted fragment. When that boundary is on the released slide, the replay restores
+  it instead of the stored end-of-slide form. The runtime treats a top-slide student boundary as an
+  exact fragment lock and snaps back a student past it, which no later position sync undoes, so the
+  bare `f: -1` form would move the student back and change which fragments are open.
 
 `client/index.ts` (components/footer only, lazy-loaded chunk):
 ```typescript

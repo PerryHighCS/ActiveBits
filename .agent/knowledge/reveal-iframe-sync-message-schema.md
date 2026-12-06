@@ -120,6 +120,7 @@ Use `action: "command"` with a command payload.
 - `setStudentBoundary` (alias for explicit boundary set)
 - `clearBoundary` — removes explicit boundary; student reverts to "follow instructor" mode (boundary auto-captures from next sync)
 - `syncToInstructor` — clears any explicit boundary, applies the supplied instructor state, and resumes follow-instructor mode in one command
+- `syncInstructorPosition` — records the instructor's position for a student without moving the deck (since 2.2.0)
 - `toggleOverview` — opens/closes the custom storyboard strip (does **not** activate Reveal's built-in grid overview)
 - `showOverview` — opens the custom storyboard strip
 - `hideOverview` — closes the custom storyboard strip
@@ -192,6 +193,7 @@ Notes:
 - Boundary enforcement remains horizontally canonicalized for stored `studentBoundary` status (`{ h, v: 0, f: -1 }`), but the runtime may retain the requested `f` as an exact same-slide lock target when the student is on the top-level boundary slide (`v = 0`) so they do not reveal additional fragments ahead of the instructor at boundary `h`.
 - Vertical child-slide movement inside a released stack remains locally navigable at the boundary `h` position. Fragment progression on the top-level boundary slide (`v = 0`) is instead tied to the instructor's exact released fragment position.
 - Exception: when the boundary is pulled back behind a student and the host is intentionally snapping that student back to the instructor's exact current position, the runtime may temporarily retain the requested `v` / `f` as an exact lock target so the student cannot continue fragments independently after the pullback. This exact lock applies only to that snap-back case; normal released-region enforcement remains horizontal-only.
+- The exact lock comes only from the requested boundary, a position sync (`setState`, `slide`, `syncToInstructor`, `syncInstructorPosition`), or a relative `next` / `prev` that moved the deck to the instructor. Other commands (boundary, pause, overview, chalkboard) never re-derive it from the student's current position, so a student who stepped back on the boundary slide keeps access to the instructor's revealed fragments (since 2.2.0; earlier runtimes re-locked such a student at their own fragment).
 - Navigation enforcement (preventing forward travel) applies only when role is `student`.
 - When sent to an **instructor** iframe, the boundary is stored and shown as a visual marker in the storyboard strip together with the released-range highlight (display only — the instructor can still navigate freely). A `studentBoundaryChanged` message is still emitted with `role: "instructor"`.
 - With default plugin settings (`studentCanNavigateBack: true`, `studentCanNavigateForward: false`), student forward progress is limited to the granted instructor `h.f` boundary. Local movement within a released vertical stack may still remain available through `canGoUp` / `canGoDown`.
@@ -246,6 +248,26 @@ Notes:
 - The provided `state` is then applied using the same student sync logic as `setState`, including same-`h` stack preservation and overview-to-storyboard routing.
 - After the sync lands, follow-instructor capture immediately re-establishes the student's boundary at the synced instructor position.
 - For `instructor` or `standalone` roles, this behaves like `setState`.
+
+#### `syncInstructorPosition` (since 2.2.0)
+
+Tells a student iframe where the instructor is without moving the student. Hosts send it instead of `setState` to a student who has stepped back from the instructor, so the student's forward limit keeps up with the instructor while they review earlier content.
+
+```json
+{
+  "name": "syncInstructorPosition",
+  "payload": {
+    "state": { "indexh": 4, "indexv": 0, "indexf": 2 }
+  }
+}
+```
+
+Notes:
+- For `student` role, the runtime records the position as the latest synced instructor position, remembers its top-slide fragment, and, in follow-instructor mode, captures the boundary there exactly as a `setState` would. The exact fragment lock on the boundary slide follows the instructor's fragment, so a student who stepped back can move forward to it and no further.
+- The deck does not move. A student already past the supplied position is not snapped back; send `setState` or `syncToInstructor` to move them.
+- Like `setState`, it does not change an explicit boundary.
+- For `instructor` or `standalone` roles it is ignored.
+- Hosts should send it only to iframes that report protocol version `2.2.0` or later; earlier runtimes answer an unknown command with a `warn` message.
 
 #### `toggleOverview` / `showOverview` / `hideOverview`
 

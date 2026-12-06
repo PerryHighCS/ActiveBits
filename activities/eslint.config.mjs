@@ -61,7 +61,7 @@ const tsBaseConfig = {
 }
 
 export default [
-  { ignores: ['dist', 'node_modules'] },
+  { ignores: ['dist', 'node_modules', '**/playwright/vendor/**'] },
   tsBaseConfig,
   {
     files: ['**/client/**/*.{ts,tsx}'],

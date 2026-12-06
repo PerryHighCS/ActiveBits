@@ -1,29 +1,40 @@
-export const REVEAL_SYNC_PROTOCOL_VERSION = '2.1.0'
+export const REVEAL_SYNC_PROTOCOL_VERSION = '2.2.0'
+
+/**
+ * Oldest reveal-iframe-sync runtime ActiveBits supports. 2.2.0 added
+ * `syncInstructorPosition`, which the SyncDeck student host sends to students
+ * who stepped back from the instructor; older runtimes ignore it.
+ */
+export const REVEAL_SYNC_PROTOCOL_MIN_VERSION = '2.2.0'
 
 export interface RevealSyncProtocolCompatibility {
   compatible: boolean
   expectedVersion: string
   receivedVersion: string | null
-  reason: 'compatible' | 'missing-version' | 'invalid-version' | 'major-mismatch'
+  reason: 'compatible' | 'missing-version' | 'invalid-version' | 'major-mismatch' | 'below-minimum-version'
 }
 
-const REVEAL_SYNC_PROTOCOL_MAJOR = Number(REVEAL_SYNC_PROTOCOL_VERSION.split('.')[0])
-
-function parseSemverMajor(value: string): number | null {
-  const trimmed = value.trim()
-  if (trimmed.length === 0) {
-    return null
-  }
-
-  const [major] = trimmed.split('.')
-  if (!major || !/^\d+$/.test(major)) {
-    return null
-  }
-
-  const parsed = Number(major)
-  return Number.isFinite(parsed) ? parsed : null
+interface ParsedProtocolVersion {
+  major: number
+  minor: number
 }
 
+function parseProtocolVersion(value: string): ParsedProtocolVersion | null {
+  const match = /^(\d+)\.(\d+)(?:\.\d+)?(?:[-+].*)?$/.exec(value.trim())
+  if (!match) {
+    return null
+  }
+  return { major: Number(match[1]), minor: Number(match[2]) }
+}
+
+const SUPPORTED = parseProtocolVersion(REVEAL_SYNC_PROTOCOL_VERSION) as ParsedProtocolVersion
+const MINIMUM = parseProtocolVersion(REVEAL_SYNC_PROTOCOL_MIN_VERSION) as ParsedProtocolVersion
+
+/**
+ * Whether a reveal-sync envelope version can interoperate with this host: the
+ * same major version, at or above REVEAL_SYNC_PROTOCOL_MIN_VERSION. Callers log
+ * incompatible versions; they do not drop the message.
+ */
 export function assessRevealSyncProtocolCompatibility(version: unknown): RevealSyncProtocolCompatibility {
   if (typeof version !== 'string') {
     return {
@@ -34,8 +45,8 @@ export function assessRevealSyncProtocolCompatibility(version: unknown): RevealS
     }
   }
 
-  const receivedMajor = parseSemverMajor(version)
-  if (receivedMajor == null) {
+  const received = parseProtocolVersion(version)
+  if (received == null) {
     return {
       compatible: false,
       expectedVersion: REVEAL_SYNC_PROTOCOL_VERSION,
@@ -44,12 +55,21 @@ export function assessRevealSyncProtocolCompatibility(version: unknown): RevealS
     }
   }
 
-  if (REVEAL_SYNC_PROTOCOL_MAJOR !== receivedMajor) {
+  if (received.major !== SUPPORTED.major) {
     return {
       compatible: false,
       expectedVersion: REVEAL_SYNC_PROTOCOL_VERSION,
       receivedVersion: version,
       reason: 'major-mismatch',
+    }
+  }
+
+  if (received.minor < MINIMUM.minor) {
+    return {
+      compatible: false,
+      expectedVersion: REVEAL_SYNC_PROTOCOL_VERSION,
+      receivedVersion: version,
+      reason: 'below-minimum-version',
     }
   }
 
