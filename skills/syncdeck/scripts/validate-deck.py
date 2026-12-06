@@ -139,10 +139,23 @@ class DeckParser(HTMLParser):
 
 def leaf_section_starts(parsed):
     """Offsets of leaf sections: an opening tag whose next section tag closes
-    it. Wrappers of vertical stacks are not slides."""
+    it. Wrappers of vertical stacks are not slides, and neither is an opening
+    tag that is never closed. (Stray closing tags are not in section_events,
+    so each closing event closes the most recent open section.)"""
     events = parsed.section_events
-    return [pos for (pos, closing), nxt in zip(events, events[1:] + [(None, True)])
+    return [pos for (pos, closing), nxt in zip(events, events[1:] + [(None, False)])
             if not closing and nxt[1]]
+
+
+def section_nesting_errors(html, parsed):
+    """Errors for <section> tags that do not nest: a closing tag with no open
+    section, or sections never closed. Slide numbers are meaningless, and
+    --renumber refuses to run, while any are present."""
+    errors = [f'Unbalanced <section> tags: </section> at line {line_of(html, offset)} '
+              'closes no open section' for offset in parsed.stray_closes]
+    if parsed.depth:
+        errors.append(f'Unbalanced <section> tags: {parsed.depth} section(s) never closed')
+    return errors
 
 
 def check_slide_numbering(html, parsed=None):
@@ -196,12 +209,9 @@ def validate(html):
 
     # ── Slide count ────────────────────────────────────────────────────
     opens = sum(1 for _, closing in parsed.section_events if not closing)
-    for offset in parsed.stray_closes:
-        errors.append(f'Unbalanced <section> tags: </section> at line {line_of(html, offset)} '
-                      'closes no open section')
-    if parsed.depth:
-        errors.append(f'Unbalanced <section> tags: {parsed.depth} section(s) never closed')
-    if not parsed.stray_closes and not parsed.depth:
+    nesting_errors = section_nesting_errors(html, parsed)
+    errors.extend(nesting_errors)
+    if not nesting_errors:
         oks.append(f'Slides: {len(leaf_section_starts(parsed))} ({opens} <section> tags)')
 
     # ── Activity options JSON ──────────────────────────────────────────
@@ -278,7 +288,14 @@ def main():
         if source.startswith('http://') or source.startswith('https://'):
             print('ERR --renumber requires a local file path, not a URL.', file=sys.stderr)
             sys.exit(1)
-        _, mismatches = check_slide_numbering(html)
+        parsed = DeckParser(html)
+        nesting_errors = section_nesting_errors(html, parsed)
+        if nesting_errors:
+            for e in nesting_errors:
+                print(f'ERR {e}', file=sys.stderr)
+            print('ERR Fix the <section> nesting before renumbering; nothing was changed.', file=sys.stderr)
+            sys.exit(1)
+        _, mismatches = check_slide_numbering(html, parsed)
         if not mismatches:
             print('OK  Slide comment numbering already correct. Nothing to renumber.')
             sys.exit(0)

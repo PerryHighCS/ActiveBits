@@ -47,6 +47,12 @@ class SlideNumberingTest(unittest.TestCase):
             ('drifted comment',
              '<!-- SLIDE 01 --><section>A</section><!-- SLIDE 05 --><section>B</section>',
              [(1, 1), (5, 2)]),
+            ('unclosed final section is not a slide',
+             '<!-- SLIDE 01 --><section>A</section><!-- SLIDE 05 --><section>B',
+             [(1, 1), (5, None)]),
+            ('unclosed wrapper around a closed child',
+             '<!-- SLIDE 01 --><section><!-- SLIDE 01 --><section>A</section>',
+             [(1, 1), (1, 1)]),
             ('comment after the last section',
              '<section>A</section><!-- SLIDE 09 -->',
              [(9, None)]),
@@ -69,6 +75,32 @@ class SlideNumberingTest(unittest.TestCase):
         _, mismatches = validate_deck.check_slide_numbering(html)
         fixed = validate_deck.renumber_slides(html, mismatches)
         self.assertIn('<!--\n  SLIDE 01\n-->', fixed)
+
+
+class RenumberCliTest(unittest.TestCase):
+    def run_renumber(self, html):
+        import subprocess, sys, tempfile, os
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'deck.html')
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(html)
+            result = subprocess.run([sys.executable, str(_SCRIPT), path, '--renumber'],
+                                    capture_output=True, text=True)
+            with open(path, encoding='utf-8') as f:
+                return result, f.read()
+
+    def test_refuses_to_renumber_invalid_nesting(self):
+        print('[TEST] expecting --renumber to refuse an unclosed section')
+        html = deck('<!-- SLIDE 05 --><section>A')
+        result, after = self.run_renumber(html)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('never closed', result.stderr)
+        self.assertEqual(after, html)
+
+    def test_renumbers_valid_deck(self):
+        result, after = self.run_renumber(deck('<!-- SLIDE 05 --><section>A</section>'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('<!-- SLIDE 01 -->', after)
 
 
 class ValidateTest(unittest.TestCase):
