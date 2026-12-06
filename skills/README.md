@@ -16,6 +16,14 @@ This folder contains shared agent skills vendored into ActiveBits.
 git subtree push --prefix=skills/syncdeck syncdeck-agent-skills main
 ```
 
+## Script Tests
+
+`skills/syncdeck/scripts/` has stdlib-only unit tests. They are not part of `npm test`; run them after changing a script:
+
+```bash
+python3 -m unittest discover -s skills/syncdeck/scripts/tests
+```
+
 ## Important
 
 - Treat `skills/syncdeck/` as the canonical local copy
