@@ -1949,5 +1949,5 @@ Use this log for durable findings that future contributors and agents should reu
   2. In WebKit, after the host's first queued sync moves a fresh deck, the deck can report slide 0 while Reveal.js finishes initializing. That report is read the same way.
 - Why it matters: A student whose deck reloads, or who joins in Safari, may need to navigate forward themselves. A fix would treat the first report after an iframe load or ready as a reset rather than a local move. That needs its own design and tests; it is out of scope for #410.
 - Evidence: `activities/syncdeck/playwright/student-real-runtime.spec.ts` probes; host trace `StudentLocalIndicesUpdate {previousLocalIndices: 8/0/0, localIndices: 0/0/-1, shouldEnableLocalBacktrackOptOut: true}`.
-- Follow-up action: Open an issue for the reload/ready backtrack misread.
+- Follow-up action: Tracked in issue #411.
 - Owner: Claude
