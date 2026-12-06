@@ -16,15 +16,23 @@ Usage:
     python3 validate-deck.py Decks/CSP/Algorithms/my-deck.html --renumber
 
 The deck is read into an element tree with an HTML parser, so commented-out
-markup and script text are never counted, attribute quoting and character
-references are handled as a browser would, and slides are found with the
-runtime's own selectors: horizontal slides are `.reveal .slides > section`,
-and a stack's vertical slides are its `> section` children.
+markup, script text and <template> contents are never counted, attribute
+quoting and character references are handled as a browser would, and slides
+are found as the runtime finds them: the first `.reveal` element is the
+wrapper, its first `.slides` descendant is the container, horizontal slides
+are the container's `> section` children, and a stack's vertical slides are
+its `> section` children. Sections with data-visibility="hidden" are removed
+first, as Reveal removes them (unless showHiddenSlides is on).
 
 Checks:
     - <section> tags nest properly: every section is closed by its own
       </section>, and no </section> appears without an open section. A
       self-closing <section/> stays open, as in browsers.
+    - The slide structure is one the validator models exactly: no section
+      nested inside a vertical slide (Reveal supports two levels), and no
+      hidden slides when the deck mentions showHiddenSlides (the validator
+      cannot tell whether they are shown). --renumber refuses decks that
+      fail this or the nesting check.
     - Every data-activity-options value is a JSON object (the runtime's
       JSON.parse rejects NaN/Infinity and replaces non-objects with {})
     - Required structural elements present: a .slides element inside a
@@ -34,14 +42,15 @@ Checks:
       trimmed data-activity-instance-key, or, when that is absent or blank,
       the {activityId}:{h}:{v} key the runtime derives from its position.
     - "<!-- SLIDE NN · ... -->" comments inside .reveal .slides match the
-      flattened position of the slide they precede. This mirrors Reveal's
-      slideNumber 'c/t' counter, which counts every slide in document order,
-      including vertical-stack children — a stack's children simply appear
-      later in that same flattened sequence, so no separate h/v notation is
-      needed for the comment to stay accurate. A stack's wrapper <section> is
-      not a slide of its own, so a comment above a wrapper takes the number
-      of the stack's first child. SLIDE comments outside the slides container
-      are not checked.
+      number Reveal's slideNumber 'c/t' counter shows for the slide they
+      precede. That counter counts every slide in document order, including
+      vertical-stack children — a stack's children simply appear later in
+      that same flattened sequence, so no separate h/v notation is needed for
+      the comment to stay accurate — and skips slides marked
+      data-visibility="uncounted". A stack's wrapper <section> is not a slide
+      of its own, so a comment above a wrapper takes the number of the
+      stack's first child. SLIDE comments outside the slides container are
+      not checked.
 
 --renumber rewrites every drifted "SLIDE NN" comment in place to match its
 section's true flattened position and leaves all other comment text alone.
@@ -76,18 +85,24 @@ def line_of(html, offset):
 
 VOID_ELEMENTS = frozenset(
     'area base br col embed hr img input link meta source track wbr'.split())
-# Opening one of these closes an open <p>, as in browsers, so an unclosed
-# paragraph does not adopt the section that follows it.
+# Opening one of these closes a <p> open in button scope (with anything
+# opened inside it), as in browsers, so an unclosed paragraph does not adopt
+# the section that follows it.
 CLOSES_P = frozenset(
     'address article aside blockquote details div dl fieldset figcaption figure '
     'footer form h1 h2 h3 h4 h5 h6 header hr main menu nav ol p pre section '
     'table ul'.split())
+# Elements that bound "button scope" in the HTML parsing algorithm: a <p>
+# outside one of these is not closed by a block start tag inside it.
+BUTTON_SCOPE_BOUNDARIES = frozenset(
+    'applet button caption html marquee object table td template th'.split())
 
 
 class Element:
-    __slots__ = ('tag', 'attrs', 'classes', 'start', 'end', 'closed', 'parent', 'children')
+    __slots__ = ('tag', 'attrs', 'classes', 'start', 'end', 'closed', 'parent', 'children',
+                 'inert', 'removed')
 
-    def __init__(self, tag, attrs, start, parent):
+    def __init__(self, tag, attrs, start, parent, inert=False):
         self.tag = tag
         self.attrs = attrs
         self.classes = (attrs.get('class') or '').split()
@@ -96,6 +111,8 @@ class Element:
         self.closed = False   # ended by its own closing tag
         self.parent = parent
         self.children = []
+        self.inert = inert    # inside a <template>: not part of the live document
+        self.removed = False  # removed by Reveal at init (hidden slide)
 
     def ancestors(self):
         node = self.parent
@@ -104,7 +121,12 @@ class Element:
             node = node.parent
 
     def child_sections(self):
-        return [c for c in self.children if c.tag == 'section']
+        return [c for c in self.children if c.tag == 'section' and not c.removed]
+
+    def descendants(self):
+        for child in self.children:
+            yield child
+            yield from child.descendants()
 
 
 class DeckParser(HTMLParser):
@@ -115,7 +137,7 @@ class DeckParser(HTMLParser):
     comments:     (start_offset, end_offset, text) for every live comment.
     activity_options: (offset, value) for every data-activity-options
                   attribute, value decoded (None when the attribute is bare).
-    has_storyboard: an element carries id="storyboard" (any quoting).
+    has_storyboard: a live element carries id="storyboard" (any quoting).
 
     Element ends follow the browser: a closing tag ends the innermost open
     element with that name and everything opened inside it; a closing tag
@@ -136,6 +158,24 @@ class DeckParser(HTMLParser):
         self.close()
         for element in self._open[1:]:
             element.end = len(html)
+        self.wrapper = next((e for e in self.elements
+                             if 'reveal' in e.classes and not e.inert), None)
+        self.hidden_sections = []
+        if self.wrapper is not None:
+            self._remove_hidden_slides()
+
+    def _remove_hidden_slides(self):
+        """Mirror Reveal's init: each section[data-visibility="hidden"] in the
+        wrapper is removed, or its parent section when it is the only child."""
+        self.hidden_sections = [e for e in self.wrapper.descendants()
+                                if e.tag == 'section' and not e.inert
+                                and e.attrs.get('data-visibility') == 'hidden']
+        for section in self.hidden_sections:
+            parent = section.parent
+            if parent.tag == 'section' and len(parent.children) == 1:
+                parent.removed = True
+            else:
+                section.removed = True
 
     def _offset(self):
         line, col = self.getpos()
@@ -149,17 +189,27 @@ class DeckParser(HTMLParser):
     def handle_starttag(self, tag, attrs):
         offset = self._offset()
         attr_map = dict(attrs)
-        if attr_map.get('id') == 'storyboard':
+        inert = any(e.tag == 'template' for e in self._open)
+        if attr_map.get('id') == 'storyboard' and not inert:
             self.has_storyboard = True
         if 'data-activity-options' in attr_map:
             self.activity_options.append((offset, attr_map['data-activity-options']))
-        if tag in CLOSES_P and self._open[-1].tag == 'p':
-            self._pop_to(len(self._open) - 1, offset)
-        element = Element(tag, attr_map, offset, self._open[-1])
+        if tag in CLOSES_P:
+            self._close_p_in_button_scope(offset)
+        element = Element(tag, attr_map, offset, self._open[-1], inert)
         self._open[-1].children.append(element)
         self.elements.append(element)
         if tag not in VOID_ELEMENTS:
             self._open.append(element)
+
+    def _close_p_in_button_scope(self, offset):
+        for index in range(len(self._open) - 1, 0, -1):
+            tag = self._open[index].tag
+            if tag == 'p':
+                self._pop_to(index, offset)
+                return
+            if tag in BUTTON_SCOPE_BOUNDARIES:
+                return
 
     def handle_startendtag(self, tag, attrs):
         # Browsers ignore the slash on a non-void element: <section/> opens a
@@ -182,16 +232,17 @@ class DeckParser(HTMLParser):
 
 
 def slides_container(parsed):
-    """The first `.slides` element with a separate `.reveal` ancestor (the
-    runtime's `.reveal .slides`), or None."""
-    for element in parsed.elements:
-        if 'slides' in element.classes and any('reveal' in a.classes for a in element.ancestors()):
-            return element
-    return None
+    """The runtime's slides container: the first `.slides` descendant of the
+    first `.reveal` element, or None (the runtime throws without one)."""
+    if parsed.wrapper is None:
+        return None
+    return next((e for e in parsed.wrapper.descendants()
+                 if 'slides' in e.classes and not e.inert), None)
 
 
 def deck_slides(parsed):
-    """The deck's slides in Reveal order, as (element, h, v) tuples.
+    """The deck's slides in Reveal order, as (element, h, v) tuples, after
+    hidden slides are removed.
 
     Horizontal slides are the container's direct <section> children; a
     horizontal slide with direct <section> children is a stack, and its
@@ -225,6 +276,37 @@ def section_nesting_errors(html, parsed):
     return errors
 
 
+def slide_model_errors(html, parsed):
+    """Errors for decks whose slide positions the validator cannot model
+    exactly: bad <section> nesting, a section nested inside a vertical slide,
+    or hidden slides when showHiddenSlides may be on. Slide numbers and
+    derived activity keys are unreliable, and --renumber refuses to run,
+    while any are present."""
+    errors = section_nesting_errors(html, parsed)
+    container = slides_container(parsed)
+    for slide, _, _ in deck_slides(parsed):
+        if slide.parent is not container:
+            for nested in slide.child_sections():
+                errors.append(f'Unsupported slide structure: <section> at line {line_of(html, nested.start)} '
+                              'is nested inside a vertical slide; Reveal supports two levels')
+    if parsed.hidden_sections and 'showHiddenSlides' in html:
+        errors.append('Unsupported slide structure: the deck hides slides with '
+                      'data-visibility="hidden" and mentions showHiddenSlides, so the '
+                      'validator cannot tell which slides Reveal shows')
+    return errors
+
+
+def reveal_slide_numbers(parsed):
+    """{slide element: the number Reveal's 'c' counter shows on it}: one more
+    than the counted slides before it, skipping data-visibility="uncounted"."""
+    numbers, counted = {}, 0
+    for slide, _, _ in deck_slides(parsed):
+        numbers[slide] = counted + 1
+        if slide.attrs.get('data-visibility') != 'uncounted':
+            counted += 1
+    return numbers
+
+
 def deck_activities(parsed):
     """(offset, effective_instance_key) for every slide with a non-blank
     data-activity-id, keyed as the runtime keys it."""
@@ -244,8 +326,11 @@ def _reject_json_constant(name):
 
 def check_slide_numbering(html, parsed=None):
     """Find every '<!-- ... SLIDE NN ... -->' comment and compare NN against
-    the 1-based rank, in document order, of the leaf <section> it precedes
-    (a vertical stack's wrapper section is skipped, as Reveal skips it).
+    the slide it precedes (a vertical stack's wrapper section is skipped, as
+    Reveal skips it).
+
+    The number is the one Reveal shows for that slide (see
+    reveal_slide_numbers).
 
     Returns (comments, mismatches): comments is every SLIDE-comment found
     (each a dict with comment_number/expected_number/line/offset/width);
@@ -256,7 +341,9 @@ def check_slide_numbering(html, parsed=None):
     """
     parsed = parsed or DeckParser(html)
     container = slides_container(parsed)
-    slide_starts = [slide.start for slide, _, _ in deck_slides(parsed) if slide.closed]
+    numbers = reveal_slide_numbers(parsed)
+    slides = [slide for slide, _, _ in deck_slides(parsed) if slide.closed]
+    slide_starts = [slide.start for slide in slides]
     comments = []
     for start, end, text in parsed.comments:
         num_match = re.search(r'\bSLIDE\s+(\d+)\b', text)
@@ -266,7 +353,7 @@ def check_slide_numbering(html, parsed=None):
         # The first slide starting at or after the comment's end; a slide
         # that touches the comment counts the same as one after whitespace.
         idx = bisect.bisect_left(slide_starts, end)
-        expected_number = idx + 1 if inside and idx < len(slide_starts) else None
+        expected_number = numbers[slides[idx]] if inside and idx < len(slides) else None
         comments.append({
             'comment_number': int(num_match.group(1)),
             'expected_number': expected_number,
@@ -296,9 +383,9 @@ def validate(html):
     oks, warnings, errors = [], [], []
 
     # ── Slide count ────────────────────────────────────────────────────
-    nesting_errors = section_nesting_errors(html, parsed)
-    errors.extend(nesting_errors)
-    if not nesting_errors:
+    model_errors = slide_model_errors(html, parsed)
+    errors.extend(model_errors)
+    if not model_errors:
         oks.append(f'Slides: {len(deck_slides(parsed))}')
 
     # ── Activity options JSON ──────────────────────────────────────────
@@ -385,11 +472,11 @@ def main():
             print('ERR --renumber requires a local file path, not a URL.', file=sys.stderr)
             sys.exit(1)
         parsed = DeckParser(html)
-        nesting_errors = section_nesting_errors(html, parsed)
-        if nesting_errors:
-            for e in nesting_errors:
+        model_errors = slide_model_errors(html, parsed)
+        if model_errors:
+            for e in model_errors:
                 print(f'ERR {e}', file=sys.stderr)
-            print('ERR Fix the <section> nesting before renumbering; nothing was changed.', file=sys.stderr)
+            print('ERR Fix the slide structure before renumbering; nothing was changed.', file=sys.stderr)
             sys.exit(1)
         _, mismatches = check_slide_numbering(html, parsed)
         if not mismatches:

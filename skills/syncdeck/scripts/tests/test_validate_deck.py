@@ -41,15 +41,52 @@ class SlideNumberingTest(unittest.TestCase):
             ('unclosed paragraph before a section',
              '<p>note<!-- SLIDE 01 --><section>A</section><!-- SLIDE 02 --><section>B</section>',
              [(1, 1), (2, 2)]),
-            ('third-level section is part of its vertical slide',
-             '<section><!-- SLIDE 01 --><section>A<section>inner</section></section></section>'
+            ('paragraph closed through an inline child',
+             '<p><span>note<!-- SLIDE 01 --><section>A</section><!-- SLIDE 02 --><section>B</section>',
+             [(1, 1), (2, 2)]),
+            ('paragraph outside a button is not closed from inside it',
+             '<!-- SLIDE 01 --><section>A</section><p><button>x<section>in button</section></button></p>'
              '<!-- SLIDE 02 --><section>B</section>',
              [(1, 1), (2, 2)]),
+            ('sections inside a template are not slides',
+             '<template><section>T</section></template><!-- SLIDE 01 --><section>A</section>',
+             [(1, 1)]),
+            ('hidden slide is removed',
+             '<!-- SLIDE 01 --><section>A</section><section data-visibility="hidden">H</section>'
+             '<!-- SLIDE 02 --><section>B</section>',
+             [(1, 1), (2, 2)]),
+            ('only hidden child removes its stack',
+             '<section><section data-visibility="hidden">H</section></section>'
+             '<!-- SLIDE 01 --><section><section>A</section><section data-visibility="hidden">H2</section></section>',
+             [(1, 1)]),
+            ('uncounted slide is skipped by the counter',
+             '<!-- SLIDE 01 --><section>A</section><!-- SLIDE 02 --><section data-visibility="uncounted">U</section>'
+             '<!-- SLIDE 02 --><section>B</section>',
+             [(1, 1), (2, 2), (2, 2)]),
         ]
         for description, slides, expected in cases:
             with self.subTest(description):
                 found, _ = numbering(deck(slides))
                 self.assertEqual(found, expected)
+
+    def test_unsupported_structures(self):
+        print('[TEST] expecting unsupported slide structure errors')
+        cases = [
+            ('section inside a vertical slide',
+             '<section><section>A<section>inner</section></section></section>',
+             ['Unsupported slide structure: <section> at line 1 is nested inside a vertical slide; '
+              'Reveal supports two levels']),
+            ('hidden slides with showHiddenSlides mentioned',
+             '<section>A</section><section data-visibility="hidden">H</section>'
+             '<script>Reveal.configure({ showHiddenSlides: true })</script>',
+             ['Unsupported slide structure: the deck hides slides with data-visibility="hidden" and '
+              'mentions showHiddenSlides, so the validator cannot tell which slides Reveal shows']),
+            ('showHiddenSlides without hidden slides is fine',
+             '<section>A</section><script>Reveal.configure({ showHiddenSlides: true })</script>', []),
+        ]
+        for description, slides, expected in cases:
+            with self.subTest(description):
+                self.assertEqual(validate_deck.validate(deck(slides))[2], expected)
 
     def test_renumber_leaves_outside_comments_alone(self):
         html = deck('<!-- SLIDE 03 --><section>A</section>', head='<!-- SLIDE 09 · not a slide -->')
@@ -134,6 +171,14 @@ class RenumberCliTest(unittest.TestCase):
         self.assertIn('never closed', result.stderr)
         self.assertEqual(after, html)
 
+    def test_refuses_to_renumber_unsupported_structure(self):
+        print('[TEST] expecting --renumber to refuse a nested vertical slide')
+        html = deck('<section><!-- SLIDE 05 --><section>A<section>x</section></section></section>')
+        result, after = self.run_renumber(html)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('nested inside a vertical slide', result.stderr)
+        self.assertEqual(after, html)
+
     def test_renumbers_valid_deck(self):
         result, after = self.run_renumber(deck('<!-- SLIDE 05 --><section>A</section>'))
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -175,8 +220,10 @@ class ValidateTest(unittest.TestCase):
         for markup in ('<div id="storyboard">', "<div id='storyboard'>", '<div id=storyboard>', '<div  id = "storyboard" >'):
             with self.subTest(markup):
                 self.assertEqual(self.errors(deck('<section>A</section>', storyboard=markup + '</div>' + tail)), [])
-        errors = self.errors(deck('<section>A</section>', storyboard='<!-- <div id="storyboard"> -->' + tail))
-        self.assertEqual(errors, ['Missing required element: an element with id="storyboard"'])
+        for inactive in ('<!-- <div id="storyboard"> -->', '<template><div id="storyboard"></div></template>'):
+            with self.subTest(inactive):
+                errors = self.errors(deck('<section>A</section>', storyboard=inactive + tail))
+                self.assertEqual(errors, ['Missing required element: an element with id="storyboard"'])
 
     def test_slides_container_is_required(self):
         print('[TEST] expecting missing .reveal .slides errors')
@@ -188,6 +235,12 @@ class ValidateTest(unittest.TestCase):
                 self.assertEqual(errors, ['Missing required element: a .slides element inside a .reveal element'])
         nested = '<div class="reveal"><div class="wrap"><div class="slides"><section>A</section></div></div></div>'
         self.assertEqual(validate_deck.validate(nested + REQUIRED)[2], [])
+        templated = ('<template><div class="reveal"><div class="slides"><section>T</section></div></div></template>'
+                     '<div class="reveal"><div class="slides"><section data-activity-id="quiz"></section>'
+                     '<section data-activity-id="poll" data-activity-instance-key="quiz:0:0"></section></div></div>')
+        self.assertEqual(validate_deck.validate(templated + REQUIRED)[2],
+                         ["Duplicate activity instance key 'quiz:0:0' (lines 1, 1): "
+                          'these activities would share one session'])
 
     def test_instance_keys(self):
         share = 'these activities would share one session'
@@ -230,6 +283,10 @@ class ValidateTest(unittest.TestCase):
              '<section>Intro</section><section data-activity-id="quiz"></section>'),
             ('section in a wrapping div does not shift h',
              '<div><section>Intro</section></div><section data-activity-id="quiz"></section>'
+             '<section data-activity-id="poll" data-activity-instance-key="quiz:0:0"></section>',
+             [f"Duplicate activity instance key 'quiz:0:0' (lines 1, 1): {share}"]),
+            ('hidden slide does not shift h',
+             '<section data-visibility="hidden">H</section><section data-activity-id="quiz"></section>'
              '<section data-activity-id="poll" data-activity-instance-key="quiz:0:0"></section>',
              [f"Duplicate activity instance key 'quiz:0:0' (lines 1, 1): {share}"]),
             ('derived key uses the stack child index',

@@ -35,9 +35,14 @@ import zipfile
 import xml.etree.ElementTree as ET
 import argparse
 
-NS_A = '{http://schemas.openxmlformats.org/drawingml/2006/main}'
-NS_P = '{http://schemas.openxmlformats.org/presentationml/2006/main}'
-NS_R = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
+# Transitional and Strict Open XML use different namespace URIs for the
+# same vocabularies; a .pptx may use either family.
+NS_A = ('{http://schemas.openxmlformats.org/drawingml/2006/main}',
+        '{http://purl.oclc.org/ooxml/drawingml/main}')
+NS_P = ('{http://schemas.openxmlformats.org/presentationml/2006/main}',
+        '{http://purl.oclc.org/ooxml/presentationml/main}')
+NS_R = ('{http://schemas.openxmlformats.org/officeDocument/2006/relationships}',
+        '{http://purl.oclc.org/ooxml/officeDocument/relationships}')
 REL_TYPE_SLIDE = '/slide'
 REL_TYPE_NOTES = '/notesSlide'
 REL_TYPE_IMAGE = '/image'
@@ -47,7 +52,7 @@ def _texts(xml_content):
     """Return all non-empty text runs from a PPTX XML file, joined by spaces."""
     root = ET.fromstring(xml_content)
     parts = []
-    for t in root.iter(NS_A + 't'):
+    for t in (e for e in root.iter() if e.tag in {ns + 't' for ns in NS_A}):
         if t.text and t.text.strip():
             parts.append(t.text.strip())
     return ' '.join(parts)
@@ -100,7 +105,7 @@ def slide_part_paths(z):
         root = ET.fromstring(z.read(presentation))
     except ET.ParseError as e:
         return _fallback(f'{presentation} is unreadable ({e})', names)
-    sld_ids = list(root.iter(NS_P + 'sldId'))
+    sld_ids = [e for e in root.iter() if e.tag in {ns + 'sldId' for ns in NS_P}]
     if not sld_ids:
         return []
     if _rels_path(presentation) not in names:
@@ -111,7 +116,7 @@ def slide_part_paths(z):
         return _fallback(f'{_rels_path(presentation)} is unreadable ({e})', names)
     ordered = []
     for sld_id in sld_ids:
-        rel = rels.get(sld_id.get(NS_R + 'id'))
+        rel = rels.get(next((sld_id.get(ns + 'id') for ns in NS_R if sld_id.get(ns + 'id')), None))
         if rel and rel[0].endswith(REL_TYPE_SLIDE) and rel[1] in names:
             ordered.append(rel[1])
     return ordered

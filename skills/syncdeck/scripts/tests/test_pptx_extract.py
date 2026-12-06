@@ -84,6 +84,37 @@ class ReadSlidesTest(unittest.TestCase):
             ],
         )
 
+    def test_strict_open_xml_namespaces(self):
+        strict_p = 'http://purl.oclc.org/ooxml/presentationml/main'
+        strict_r = 'http://purl.oclc.org/ooxml/officeDocument/relationships'
+        strict_a = 'http://purl.oclc.org/ooxml/drawingml/main'
+        strict_rel = 'http://purl.oclc.org/ooxml/officeDocument/relationships/'
+        files = {
+            'ppt/presentation.xml': (
+                f'<p:presentation xmlns:p="{strict_p}" xmlns:r="{strict_r}"><p:sldIdLst>'
+                '<p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId1"/>'
+                '</p:sldIdLst></p:presentation>'
+            ),
+            'ppt/_rels/presentation.xml.rels': (
+                f'<Relationships xmlns="{REL_NS}">'
+                f'<Relationship Id="rId1" Type="{strict_rel}slide" Target="slides/slide1.xml"/>'
+                f'<Relationship Id="rId2" Type="{strict_rel}slide" Target="slides/slide2.xml"/>'
+                '</Relationships>'
+            ),
+            'ppt/slides/slide1.xml': f'<p:sld xmlns:p="{strict_p}" xmlns:a="{strict_a}"><a:t>Second</a:t></p:sld>',
+            'ppt/slides/slide2.xml': f'<p:sld xmlns:p="{strict_p}" xmlns:a="{strict_a}"><a:t>First</a:t></p:sld>',
+            'ppt/slides/_rels/slide2.xml.rels': (
+                f'<Relationships xmlns="{REL_NS}">'
+                f'<Relationship Id="rId1" Type="{strict_rel}notesSlide" Target="../notesSlides/notesSlide1.xml"/>'
+                '</Relationships>'
+            ),
+            'ppt/notesSlides/notesSlide1.xml': f'<p:notes xmlns:p="{strict_p}" xmlns:a="{strict_a}"><a:t>Strict notes</a:t></p:notes>',
+        }
+        with build_pptx(files) as z:
+            slides = pptx_extract.read_slides(z)
+        self.assertEqual([(s['text'], s['notes']) for s in slides],
+                         [('First', 'Strict notes'), ('Second', '')])
+
     def test_missing_presentation_part_falls_back_to_part_names(self):
         files = reordered_deck()
         del files['ppt/presentation.xml']
