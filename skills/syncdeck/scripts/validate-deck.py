@@ -34,8 +34,10 @@ Checks:
           .slides > section > section);
         - there is only one .slides element;
         - shuffle is not configured (Reveal would reorder the slides);
-        - no slides are hidden if the deck mentions showHiddenSlides (the
+        - no slides are hidden if a <script> mentions showHiddenSlides (the
           validator cannot tell whether they are shown).
+      Configuration (shuffle, showHiddenSlides and the required setup calls)
+      is read from live <script> text only, not comments or templates.
       --renumber refuses decks that fail this or the nesting check.
     - Every data-activity-options value is a JSON object (the runtime's
       JSON.parse rejects NaN/Infinity and replaces non-objects with {})
@@ -164,6 +166,9 @@ class DeckParser(HTMLParser):
     activity_options: (offset, value) for every data-activity-options
                   attribute, value decoded (None when the attribute is bare).
     has_storyboard: a live element carries id="storyboard" (any quoting).
+    script_text:  the text of every live <script> element, joined. Checks
+                  for deck configuration read this, so commented-out or
+                  template examples do not count.
 
     Element ends follow the browser: a closing tag ends the innermost open
     element with that name and everything opened inside it; a closing tag
@@ -180,10 +185,12 @@ class DeckParser(HTMLParser):
         self.comments = []
         self.activity_options = []
         self.has_storyboard = False
+        self._scripts = []
         self.feed(html)
         self.close()
         for element in self._open[1:]:
             element.end = len(html)
+        self.script_text = '\n'.join(self._scripts)
         self.wrapper = next((e for e in self.elements
                              if 'reveal' in e.classes and not e.inert), None)
         self.hidden_sections = []
@@ -255,6 +262,11 @@ class DeckParser(HTMLParser):
                 return
         if tag == 'section':
             self.stray_closes.append(offset)
+
+    def handle_data(self, data):
+        current = self._open[-1]
+        if current.tag == 'script' and not current.inert:
+            self._scripts.append(data)
 
     def handle_comment(self, data):
         start = self._offset()
@@ -333,10 +345,11 @@ def slide_model_errors(html, parsed):
                 errors.append(f'Unsupported slide structure: another .slides element at line '
                               f'{line_of(html, extra.start)}; Reveal and SyncDeck select '
                               '.slides > section across the whole .reveal element')
-    if re.search(r'\bshuffle\b["\']?\s*:(?!\s*false\b)', html) or 'data-shuffle' in html:
+    if (re.search(r'\bshuffle\b["\']?\s*:(?!\s*false\b)', parsed.script_text)
+            or any('data-shuffle' in e.attrs and e.is_live() for e in parsed.elements)):
         errors.append('Unsupported slide structure: the deck configures shuffle, so Reveal '
                       'reorders slides and their positions do not follow the source')
-    if parsed.hidden_sections and 'showHiddenSlides' in html:
+    if parsed.hidden_sections and 'showHiddenSlides' in parsed.script_text:
         errors.append('Unsupported slide structure: the deck hides slides with '
                       'data-visibility="hidden" and mentions showHiddenSlides, so the '
                       'validator cannot tell which slides Reveal shows')
@@ -473,7 +486,7 @@ def validate(html):
     else:
         errors.append('Missing required element: an element with id="storyboard"')
     for pattern in ('initSyncDeckReveal', 'standaloneHosting', 'revealOverrides'):
-        if pattern in html:
+        if pattern in parsed.script_text:
             oks.append(pattern)
         else:
             errors.append(f'Missing required element: {pattern} (pattern: {pattern!r})')

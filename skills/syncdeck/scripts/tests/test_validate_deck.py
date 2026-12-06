@@ -111,6 +111,12 @@ class SlideNumberingTest(unittest.TestCase):
              '<section>A</section><script>initSyncDeckReveal({ revealOverrides: { shuffle: true } })</script>',
              ['Unsupported slide structure: the deck configures shuffle, so Reveal reorders slides '
               'and their positions do not follow the source']),
+            ('shuffle only in an HTML comment is fine',
+             '<section>A</section><!-- Reveal.configure({shuffle:true}) -->', []),
+            ('shuffle only in a template script is fine',
+             '<section>A</section><template><script>Reveal.configure({shuffle:true})</script></template>', []),
+            ('data-shuffle only in a template is fine',
+             '<section>A</section><template><div data-shuffle></div></template>', []),
             ('shuffle: false is fine',
              '<section>A</section><script>Reveal.configure({ shuffle: false })</script>', []),
             ('showHiddenSlides without hidden slides is fine',
@@ -256,6 +262,16 @@ class ValidateTest(unittest.TestCase):
             with self.subTest(inactive):
                 errors = self.errors(deck('<section>A</section>', storyboard=inactive + tail))
                 self.assertEqual(errors, ['Missing required element: an element with id="storyboard"'])
+
+    def test_setup_calls_must_be_live_script(self):
+        print('[TEST] expecting missing setup-call errors')
+        commented = ('<div id="storyboard"></div>'
+                     '<!-- <script>initSyncDeckReveal({ standaloneHosting: true, revealOverrides: {} });</script> -->')
+        self.assertEqual(self.errors(deck('<section>A</section>', storyboard=commented)), [
+            "Missing required element: initSyncDeckReveal (pattern: 'initSyncDeckReveal')",
+            "Missing required element: standaloneHosting (pattern: 'standaloneHosting')",
+            "Missing required element: revealOverrides (pattern: 'revealOverrides')",
+        ])
 
     def test_slides_container_is_required(self):
         print('[TEST] expecting missing .reveal .slides errors')
