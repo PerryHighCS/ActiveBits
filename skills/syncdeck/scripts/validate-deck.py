@@ -28,12 +28,15 @@ Checks:
     - <section> tags nest properly: every section is closed by its own
       </section>, and no </section> appears without an open section. A
       self-closing <section/> stays open, as in browsers.
-    - The slide structure is one the validator models exactly: every section
-      inside a top-level slide is a direct vertical child with no sections of
-      its own (Reveal supports .slides > section > section), and no
-      hidden slides when the deck mentions showHiddenSlides (the validator
-      cannot tell whether they are shown). --renumber refuses decks that
-      fail this or the nesting check.
+    - The slide structure is one the validator models exactly:
+        - every section inside a top-level slide is a direct vertical child
+          with no sections of its own (Reveal supports
+          .slides > section > section);
+        - there is only one .slides element;
+        - shuffle is not configured (Reveal would reorder the slides);
+        - no slides are hidden if the deck mentions showHiddenSlides (the
+          validator cannot tell whether they are shown).
+      --renumber refuses decks that fail this or the nesting check.
     - Every data-activity-options value is a JSON object (the runtime's
       JSON.parse rejects NaN/Infinity and replaces non-objects with {})
     - Required structural elements present: a .slides element inside a
@@ -99,6 +102,17 @@ BUTTON_SCOPE_BOUNDARIES = frozenset(
     'applet button caption html marquee object table td template th'.split())
 
 
+# String.prototype.trim() strips ECMAScript WhiteSpace and LineTerminator
+# characters, a different set from Python's str.strip() (which keeps U+FEFF
+# and strips U+001C-U+001F and U+0085).
+JS_WHITESPACE = ('\t\n\x0b\x0c\r \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006'
+                 '\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')
+
+
+def js_trim(value):
+    return (value or '').strip(JS_WHITESPACE)
+
+
 class Element:
     __slots__ = ('tag', 'attrs', 'classes', 'start', 'end', 'closed', 'parent', 'children',
                  'inert', 'removed')
@@ -106,7 +120,8 @@ class Element:
     def __init__(self, tag, attrs, start, parent, inert=False):
         self.tag = tag
         self.attrs = attrs
-        self.classes = (attrs.get('class') or '').split()
+        # Class tokens are separated by ASCII whitespace only.
+        self.classes = re.split(r'[\t\n\f\r ]+', (attrs.get('class') or '').strip('\t\n\f\r '))
         self.start = start
         self.end = None       # offset where the element ends
         self.closed = False   # ended by its own closing tag
@@ -201,7 +216,9 @@ class DeckParser(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         offset = self._offset()
-        attr_map = dict(attrs)
+        attr_map = {}
+        for name, value in attrs:
+            attr_map.setdefault(name, value)  # browsers keep the first of repeated attributes
         inert = any(e.tag == 'template' for e in self._open)
         if attr_map.get('id') == 'storyboard' and not inert:
             self.has_storyboard = True
@@ -293,10 +310,10 @@ def section_nesting_errors(html, parsed):
 def slide_model_errors(html, parsed):
     """Errors for decks whose slide positions the validator cannot model
     exactly: bad <section> nesting, a section inside a slide that is not a
-    direct vertical child of a top-level slide,
-    or hidden slides when showHiddenSlides may be on. Slide numbers and
-    derived activity keys are unreliable, and --renumber refuses to run,
-    while any are present."""
+    direct vertical child of a top-level slide, more than one .slides
+    element, shuffling, or hidden slides when showHiddenSlides may be on.
+    Slide numbers and derived activity keys are unreliable, and --renumber
+    refuses to run, while any are present."""
     errors = section_nesting_errors(html, parsed)
     container = slides_container(parsed)
     # Reveal treats any section inside a horizontal slide as part of its stack
@@ -310,6 +327,15 @@ def slide_model_errors(html, parsed):
                 errors.append(f'Unsupported slide structure: <section> at line {line_of(html, nested.start)} '
                               'is inside a slide but is not a direct vertical child of a top-level '
                               'slide; Reveal supports only .slides > section > section')
+    if container is not None:
+        for extra in parsed.wrapper.descendants():
+            if extra is not container and 'slides' in extra.classes and extra.is_live():
+                errors.append(f'Unsupported slide structure: another .slides element at line '
+                              f'{line_of(html, extra.start)}; Reveal and SyncDeck select '
+                              '.slides > section across the whole .reveal element')
+    if re.search(r'\bshuffle\b["\']?\s*:(?!\s*false\b)', html) or 'data-shuffle' in html:
+        errors.append('Unsupported slide structure: the deck configures shuffle, so Reveal '
+                      'reorders slides and their positions do not follow the source')
     if parsed.hidden_sections and 'showHiddenSlides' in html:
         errors.append('Unsupported slide structure: the deck hides slides with '
                       'data-visibility="hidden" and mentions showHiddenSlides, so the '
@@ -320,14 +346,19 @@ def slide_model_errors(html, parsed):
 def reveal_slide_numbers(parsed):
     """{slide element: the number Reveal's 'c' counter shows on it}: the count
     of counted slides before it, plus one unless the slide itself is
-    data-visibility="uncounted" (Reveal adds 0 for those)."""
+    data-visibility="uncounted" (Reveal adds 0 for those). A top-level
+    slide with the stack class is shown but never counted for later slides."""
     numbers, counted = {}, 0
+    container = slides_container(parsed)
     for slide, _, _ in deck_slides(parsed):
         if slide.attrs.get('data-visibility') == 'uncounted':
             numbers[slide] = counted
-        else:
+            continue
+        numbers[slide] = counted + 1
+        # Reveal never counts a top-level slide with the stack class toward
+        # later slides, even one with no children.
+        if not (slide.parent is container and 'stack' in slide.classes):
             counted += 1
-            numbers[slide] = counted
     return numbers
 
 
@@ -336,9 +367,9 @@ def deck_activities(parsed):
     data-activity-id, keyed as the runtime keys it."""
     activities = []
     for slide, h, v in deck_slides(parsed):
-        activity_id = (slide.attrs.get('data-activity-id') or '').strip()
+        activity_id = js_trim(slide.attrs.get('data-activity-id'))
         if activity_id:
-            explicit_key = (slide.attrs.get('data-activity-instance-key') or '').strip()
+            explicit_key = js_trim(slide.attrs.get('data-activity-instance-key'))
             activities.append((slide.start, explicit_key or f'{activity_id}:{h}:{v}'))
     return activities
 

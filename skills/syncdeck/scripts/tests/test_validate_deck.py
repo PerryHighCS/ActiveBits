@@ -63,6 +63,9 @@ class SlideNumberingTest(unittest.TestCase):
              '<!-- SLIDE 01 --><section>A</section><!-- SLIDE 01 --><section data-visibility="uncounted">U</section>'
              '<!-- SLIDE 02 --><section>B</section>',
              [(1, 1), (1, 1), (2, 2)]),
+            ('childless .stack slide is shown but not counted',
+             '<!-- SLIDE 01 --><section class="stack">A</section><!-- SLIDE 01 --><section>B</section>',
+             [(1, 1), (1, 1)]),
             ('stack with only hidden children is removed',
              '<section><section data-visibility="hidden">H1</section><section data-visibility="hidden">H2</section></section>'
              '<!-- SLIDE 01 --><section>A</section>',
@@ -100,6 +103,16 @@ class SlideNumberingTest(unittest.TestCase):
              '<script>Reveal.configure({ showHiddenSlides: true })</script>',
              ['Unsupported slide structure: the deck hides slides with data-visibility="hidden" and '
               'mentions showHiddenSlides, so the validator cannot tell which slides Reveal shows']),
+            ('second .slides element',
+             '<section>A</section></div><div class="slides"><section>B</section>',
+             ['Unsupported slide structure: another .slides element at line 1; Reveal and SyncDeck '
+              'select .slides > section across the whole .reveal element']),
+            ('shuffle configured',
+             '<section>A</section><script>initSyncDeckReveal({ revealOverrides: { shuffle: true } })</script>',
+             ['Unsupported slide structure: the deck configures shuffle, so Reveal reorders slides '
+              'and their positions do not follow the source']),
+            ('shuffle: false is fine',
+             '<section>A</section><script>Reveal.configure({ shuffle: false })</script>', []),
             ('showHiddenSlides without hidden slides is fine',
              '<section>A</section><script>Reveal.configure({ showHiddenSlides: true })</script>', []),
         ]
@@ -309,6 +322,17 @@ class ValidateTest(unittest.TestCase):
              '<section data-activity-id="quiz"></section>'
              '<section data-activity-id="poll" data-activity-instance-key="quiz:0:0"></section>',
              [f"Duplicate activity instance key 'quiz:0:0' (lines 1, 1): {share}"]),
+            ('first of repeated attributes wins',
+             '<section data-activity-id="quiz" data-activity-id="poll"></section>'
+             '<section data-activity-id="x" data-activity-instance-key="quiz:0:0"></section>',
+             [f"Duplicate activity instance key 'quiz:0:0' (lines 1, 1): {share}"]),
+            ('keys trimmed as JavaScript trims them',
+             '<section data-activity-id="a" data-activity-instance-key="q1"></section>'
+             '<section data-activity-id="b" data-activity-instance-key="&#xFEFF;q1"></section>',
+             [f"Duplicate activity instance key 'q1' (lines 1, 1): {share}"]),
+            ('characters JavaScript does not trim stay in the key',
+             '<section data-activity-id="a" data-activity-instance-key="q1"></section>'
+             '<section data-activity-id="b" data-activity-instance-key="q1&#x85;"></section>', []),
             ('hidden slide does not shift h',
              '<section data-visibility="hidden">H</section><section data-activity-id="quiz"></section>'
              '<section data-activity-id="poll" data-activity-instance-key="quiz:0:0"></section>',
