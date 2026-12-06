@@ -15,6 +15,10 @@ Output (stdout):
     Per-slide summary: text content, image references, and speaker notes.
     With --extract-media: list of extracted filenames.
 
+Slides are listed in the presentation's displayed order (the sldIdLst of
+ppt/presentation.xml), and each slide's notes come from its own notesSlide
+relationship, so reordered decks and renumbered parts are reported correctly.
+
 Typical workflow when converting a PPTX to a SyncDeck HTML deck:
     1. Run with --extract-media to pull out images and understand slide content.
     2. Use the per-slide output to plan which slides need timers, diagrams, or
@@ -23,33 +27,110 @@ Typical workflow when converting a PPTX to a SyncDeck HTML deck:
        with relative paths (e.g. MyAssets/image3.png).
 """
 
-import sys
 import os
 import re
+import posixpath
 import zipfile
 import xml.etree.ElementTree as ET
 import argparse
+
+NS_A = '{http://schemas.openxmlformats.org/drawingml/2006/main}'
+NS_P = '{http://schemas.openxmlformats.org/presentationml/2006/main}'
+NS_R = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
+REL_TYPE_SLIDE = '/slide'
+REL_TYPE_NOTES = '/notesSlide'
+REL_TYPE_IMAGE = '/image'
 
 
 def _texts(xml_content):
     """Return all non-empty text runs from a PPTX XML file, joined by spaces."""
     root = ET.fromstring(xml_content)
     parts = []
-    for t in root.iter('{http://schemas.openxmlformats.org/drawingml/2006/main}t'):
+    for t in root.iter(NS_A + 't'):
         if t.text and t.text.strip():
             parts.append(t.text.strip())
     return ' '.join(parts)
 
 
-def _image_names(rels_content):
-    """Return base filenames of all image relationships in a slide .rels file."""
-    root = ET.fromstring(rels_content)
-    names = []
+def _rels_path(part_path):
+    """The relationships part of a package part, e.g. ppt/_rels/presentation.xml.rels."""
+    directory, name = posixpath.split(part_path)
+    return posixpath.join(directory, '_rels', name + '.rels')
+
+
+def _read_rels(z, part_path):
+    """Return the part's internal relationships as {rId: (type, target_part)}.
+
+    Targets are resolved to package paths; external targets are skipped.
+    """
+    rels_path = _rels_path(part_path)
+    if rels_path not in z.namelist():
+        return {}
+    root = ET.fromstring(z.read(rels_path))
+    base = posixpath.dirname(part_path)
+    rels = {}
     for rel in root:
-        if 'image' in rel.get('Type', ''):
-            target = rel.get('Target', '')
-            names.append(os.path.basename(target))
-    return names
+        if rel.get('TargetMode') == 'External':
+            continue
+        target = rel.get('Target', '')
+        if target.startswith('/'):
+            resolved = target.lstrip('/')
+        else:
+            resolved = posixpath.normpath(posixpath.join(base, target))
+        rels[rel.get('Id')] = (rel.get('Type', ''), resolved)
+    return rels
+
+
+def slide_part_paths(z):
+    """Slide parts in displayed order, from the sldIdLst of ppt/presentation.xml.
+
+    A package without a readable presentation part falls back to the slideN
+    part-name order.
+    """
+    presentation = 'ppt/presentation.xml'
+    names = set(z.namelist())
+    if presentation in names:
+        rels = _read_rels(z, presentation)
+        root = ET.fromstring(z.read(presentation))
+        ordered = []
+        for sld_id in root.iter(NS_P + 'sldId'):
+            rel = rels.get(sld_id.get(NS_R + 'id'))
+            if rel and rel[0].endswith(REL_TYPE_SLIDE) and rel[1] in names:
+                ordered.append(rel[1])
+        if ordered:
+            return ordered
+    return sorted(
+        (f for f in names if re.fullmatch(r'ppt/slides/slide\d+\.xml', f)),
+        key=lambda p: int(re.search(r'(\d+)\.xml$', p).group(1)),
+    )
+
+
+def read_slides(z):
+    """Return one dict per slide, in displayed order: path, text, images, notes."""
+    names = set(z.namelist())
+    slides = []
+    for slide_path in slide_part_paths(z):
+        rels = _read_rels(z, slide_path).values()
+        images = [posixpath.basename(target) for rel_type, target in rels
+                  if rel_type.endswith(REL_TYPE_IMAGE)]
+        notes_parts = [target for rel_type, target in rels
+                       if rel_type.endswith(REL_TYPE_NOTES) and target in names]
+        slides.append({
+            'path': slide_path,
+            'text': _texts(z.read(slide_path)),
+            'images': images,
+            'notes': _texts(z.read(notes_parts[0])) if notes_parts else '',
+        })
+    return slides
+
+
+def media_members(z):
+    """Regular files under ppt/media/, sorted; directory entries excluded."""
+    return sorted(
+        (info for info in z.infolist()
+         if info.filename.startswith('ppt/media/') and not info.is_dir()),
+        key=lambda info: info.filename,
+    )
 
 
 def main():
@@ -74,50 +155,32 @@ def main():
     out_dir = args.out_dir or (stem + '-assets')
 
     with zipfile.ZipFile(pptx_path) as z:
-        all_files = set(z.namelist())
-
-        slide_paths = sorted(
-            (f for f in all_files
-             if f.startswith('ppt/slides/slide')
-             and f.endswith('.xml')
-             and '_rels' not in f),
-            key=lambda p: int(re.search(r'slide(\d+)\.xml$', p).group(1)),
-        )
+        slides = read_slides(z)
 
         print(f'PPTX: {pptx_path}')
-        print(f'Slides: {len(slide_paths)}')
+        print(f'Slides: {len(slides)}')
         print()
 
-        for i, slide_path in enumerate(slide_paths, 1):
-            slide_xml  = z.read(slide_path).decode('utf-8')
-            rels_path  = f'ppt/slides/_rels/{os.path.basename(slide_path)}.rels'
-            rels_xml   = z.read(rels_path).decode('utf-8') if rels_path in all_files else '<Relationships/>'
-            notes_path = f'ppt/notesSlides/notesSlide{i}.xml'
-            notes_xml  = z.read(notes_path).decode('utf-8') if notes_path in all_files else None
-
-            text   = _texts(slide_xml)
-            images = _image_names(rels_xml)
-            notes  = _texts(notes_xml) if notes_xml else ''
-
+        for i, slide in enumerate(slides, 1):
             print(f'=== Slide {i} ===')
-            if text:
-                print(f'  Text:   {text[:500]}')
+            if slide['text']:
+                print(f"  Text:   {slide['text'][:500]}")
             else:
-                print(f'  Text:   (none — possibly Nearpod embed or image-only slide)')
-            if images:
-                print(f'  Images: {images}')
-            if notes:
-                print(f'  Notes:  {notes[:300]}')
+                print('  Text:   (none — possibly Nearpod embed or image-only slide)')
+            if slide['images']:
+                print(f"  Images: {slide['images']}")
+            if slide['notes']:
+                print(f"  Notes:  {slide['notes'][:300]}")
             print()
 
         if args.extract_media:
-            media_files = [f for f in all_files if f.startswith('ppt/media/')]
+            media = media_members(z)
             os.makedirs(out_dir, exist_ok=True)
-            print(f'Extracting {len(media_files)} media file(s) to {out_dir}/')
-            for mf in sorted(media_files):
-                filename = os.path.basename(mf)
+            print(f'Extracting {len(media)} media file(s) to {out_dir}/')
+            for info in media:
+                filename = os.path.basename(info.filename)
                 out_path = os.path.join(out_dir, filename)
-                with z.open(mf) as src, open(out_path, 'wb') as dst:
+                with z.open(info) as src, open(out_path, 'wb') as dst:
                     dst.write(src.read())
                 print(f'  {filename}')
 

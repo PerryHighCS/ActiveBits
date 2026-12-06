@@ -1,0 +1,132 @@
+"""Tests for validate-deck.py. Run: python3 -m unittest discover -s scripts/tests"""
+
+import importlib.util
+import pathlib
+import unittest
+
+_SCRIPT = pathlib.Path(__file__).resolve().parents[1] / 'validate-deck.py'
+_spec = importlib.util.spec_from_file_location('validate_deck', _SCRIPT)
+validate_deck = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(validate_deck)
+
+REQUIRED = (
+    '<div id="storyboard"></div>'
+    '<script>initSyncDeckReveal({ standaloneHosting: true, revealOverrides: {} });</script>'
+)
+
+
+def deck(slides, head='', storyboard=REQUIRED):
+    return f'<html><body>{head}<div class="slides">{slides}</div>{storyboard}</body></html>'
+
+
+def numbering(html):
+    comments, mismatches = validate_deck.check_slide_numbering(html)
+    return [(c['comment_number'], c['expected_number']) for c in comments], mismatches
+
+
+class SlideNumberingTest(unittest.TestCase):
+    def test_comment_numbers_follow_leaf_sections(self):
+        cases = [
+            # (description, slides markup, expected [(comment, expected)])
+            ('whitespace between comment and section',
+             '<!-- SLIDE 01 --> <section>A</section>\n<!-- SLIDE 02 -->\n<section>B</section>',
+             [(1, 1), (2, 2)]),
+            ('comment touching its section',
+             '<!-- SLIDE 01 --><section>A</section><!-- SLIDE 02 --><section>B</section>',
+             [(1, 1), (2, 2)]),
+            ('commented-out section before the first slide',
+             '<!-- <section>Old</section> --><!-- SLIDE 01 --><section>A</section>',
+             [(1, 1)]),
+            ('section inside script text',
+             '<script>const t = "<section>x</section>";</script><!-- SLIDE 01 --><section>A</section>',
+             [(1, 1)]),
+            ('stack wrapper takes its first child number',
+             '<!-- SLIDE 01 --><section>A</section>'
+             '<!-- SLIDE 02 --><section><section>B1</section><!-- SLIDE 03 --><section>B2</section></section>',
+             [(1, 1), (2, 2), (3, 3)]),
+            ('drifted comment',
+             '<!-- SLIDE 01 --><section>A</section><!-- SLIDE 05 --><section>B</section>',
+             [(1, 1), (5, 2)]),
+            ('comment after the last section',
+             '<section>A</section><!-- SLIDE 09 -->',
+             [(9, None)]),
+        ]
+        for description, slides, expected in cases:
+            with self.subTest(description):
+                found, _ = numbering(deck(slides))
+                self.assertEqual(found, expected)
+
+    def test_renumber_rewrites_only_drifted_numbers(self):
+        html = deck('<!-- SLIDE 01 · Intro --><section>A</section><!-- SLIDE 7 · Body --><section>B</section>')
+        _, mismatches = validate_deck.check_slide_numbering(html)
+        fixed = validate_deck.renumber_slides(html, mismatches)
+        self.assertIn('<!-- SLIDE 01 · Intro -->', fixed)
+        self.assertIn('<!-- SLIDE 02 · Body -->', fixed)
+        self.assertEqual(validate_deck.check_slide_numbering(fixed)[1], [])
+
+    def test_renumber_offsets_survive_multiline_and_entities(self):
+        html = deck('<p title="a &amp; b">x</p>\r\n<!--\n  SLIDE 3\n-->\n<section>A</section>')
+        _, mismatches = validate_deck.check_slide_numbering(html)
+        fixed = validate_deck.renumber_slides(html, mismatches)
+        self.assertIn('<!--\n  SLIDE 01\n-->', fixed)
+
+
+class ValidateTest(unittest.TestCase):
+    def errors(self, html):
+        return validate_deck.validate(html)[2]
+
+    def test_valid_deck_passes(self):
+        html = deck(
+            '<section data-activity-id="quiz" data-activity-options=\'{"questions":[]}\'>Q</section>'
+            '<section data-activity-id="poll" data-activity-options="{&quot;a&quot;:1}">P</section>'
+        )
+        oks, warnings, errors = validate_deck.validate(html)
+        self.assertEqual((warnings, errors), ([], []))
+        self.assertIn('Activity option blocks: 2', oks)
+        self.assertIn('Slides: 2 (2 <section> tags)', oks)
+
+    def test_activity_options_errors(self):
+        cases = [
+            ('truncated single-quoted JSON', '<section data-activity-options=\'{"questions":[]\'>Q</section>'),
+            ('invalid double-quoted JSON', '<section data-activity-options="{bad}">Q</section>'),
+            ('bare attribute', '<section data-activity-options>Q</section>'),
+        ]
+        for description, slides in cases:
+            with self.subTest(description):
+                errors = self.errors(deck(slides))
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn('activity-options block 1', errors[0])
+
+    def test_storyboard_accepts_any_quoting(self):
+        tail = '<script>initSyncDeckReveal({ standaloneHosting: true, revealOverrides: {} });</script>'
+        for markup in ('<div id="storyboard">', "<div id='storyboard'>", '<div id=storyboard>', '<div  id = "storyboard" >'):
+            with self.subTest(markup):
+                self.assertEqual(self.errors(deck('<section>A</section>', storyboard=markup + '</div>' + tail)), [])
+        errors = self.errors(deck('<section>A</section>', storyboard='<!-- <div id="storyboard"> -->' + tail))
+        self.assertEqual(errors, ['Missing required element: an element with id="storyboard"'])
+
+    def test_instance_keys(self):
+        cases = [
+            ('derived keys only', '<section data-activity-id=\'quiz\'>Q</section>', []),
+            ('mixed quoting', '<section data-activity-id="quiz" data-activity-instance-key=\'q1\'>Q</section>', []),
+            ('distinct explicit keys',
+             '<section data-activity-id="a" data-activity-instance-key="k1"></section>'
+             '<section data-activity-id="b" data-activity-instance-key="k2"></section>', []),
+            ('duplicate explicit keys',
+             '<section data-activity-id="a" data-activity-instance-key="k1"></section>'
+             "<section data-activity-id='b' data-activity-instance-key='k1'></section>",
+             ["Duplicate data-activity-instance-key 'k1': these activities would share one session"]),
+        ]
+        for description, slides, expected in cases:
+            with self.subTest(description):
+                oks, warnings, errors = validate_deck.validate(deck(slides))
+                self.assertEqual((warnings, errors), ([], expected))
+
+    def test_unbalanced_sections(self):
+        print('[TEST] expecting an unbalanced <section> error')
+        self.assertEqual(self.errors(deck('<section>A</section><section>B')),
+                         ['Unbalanced <section> tags: 2 opens, 1 closes'])
+
+
+if __name__ == '__main__':
+    unittest.main()

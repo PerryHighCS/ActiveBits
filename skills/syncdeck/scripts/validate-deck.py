@@ -15,15 +15,20 @@ Usage:
     # Auto-fix drifted "SLIDE NN" comment numbers (local file only)
     python3 validate-deck.py Decks/CSP/Algorithms/my-deck.html --renumber
 
+The deck is read with an HTML parser, so commented-out markup and script text
+are never counted as slides, and attribute quoting and character references
+are handled as a browser would.
+
 Checks:
-    - Balanced <section> open/close tags (each pair = one slide)
-    - All data-activity-options values parse as valid JSON
-    - Required structural elements present: #storyboard, initSyncDeckReveal,
-      standaloneHosting, revealOverrides
-    - Presence of data-activity-instance-key attributes (warns if none found)
+    - Balanced <section> open/close tags (each leaf pair = one slide)
+    - Every data-activity-options value is complete, valid JSON
+    - Required structural elements present: an element with id="storyboard",
+      initSyncDeckReveal, standaloneHosting, revealOverrides
+    - No two activities share an explicit data-activity-instance-key. The key
+      is optional: without it the runtime derives {activityId}:{h}:{v}.
     - "<!-- SLIDE NN · ... -->" comments match the flattened position of the
-      <section> they immediately precede. This mirrors Reveal's slideNumber
-      'c/t' counter, which counts every leaf <section> in document order,
+      <section> they precede. This mirrors Reveal's slideNumber 'c/t'
+      counter, which counts every leaf <section> in document order,
       including nested vertical-stack children — a stack's children simply
       appear later in that same flattened sequence, so no separate h/v
       notation is needed for the comment to stay accurate. A stack's wrapper
@@ -45,6 +50,8 @@ import re
 import json
 import bisect
 import argparse
+from collections import Counter
+from html.parser import HTMLParser
 
 
 def load_html(source):
@@ -60,8 +67,66 @@ def line_of(html, offset):
     return html.count('\n', 0, offset) + 1
 
 
-def check_slide_numbering(html):
-    """Find every '<!-- ... SLIDE NN ... -->' block and compare NN against
+class DeckParser(HTMLParser):
+    """Collect the markup facts the checks need, with source offsets.
+
+    section_events: (offset, is_closing) for every live <section> tag.
+    comments:       (start_offset, end_offset, text) for every live comment.
+    activity_options: (offset, value) for every data-activity-options
+                    attribute, value decoded (None when the attribute is bare).
+    activity_ids / instance_keys: decoded attribute values, document order.
+    has_storyboard: an element carries id="storyboard" (any quoting).
+    """
+
+    def __init__(self, html):
+        super().__init__(convert_charrefs=True)
+        self._line_starts = [0] + [m.end() for m in re.finditer('\n', html)]
+        self.section_events = []
+        self.comments = []
+        self.activity_options = []
+        self.activity_ids = []
+        self.instance_keys = []
+        self.has_storyboard = False
+        self.feed(html)
+        self.close()
+
+    def _offset(self):
+        line, col = self.getpos()
+        return self._line_starts[line - 1] + col
+
+    def handle_starttag(self, tag, attrs):
+        offset = self._offset()
+        if tag == 'section':
+            self.section_events.append((offset, False))
+        for name, value in attrs:
+            if name == 'id' and value == 'storyboard':
+                self.has_storyboard = True
+            elif name == 'data-activity-options':
+                self.activity_options.append((offset, value))
+            elif name == 'data-activity-id' and value:
+                self.activity_ids.append(value)
+            elif name == 'data-activity-instance-key' and value:
+                self.instance_keys.append(value)
+
+    def handle_endtag(self, tag):
+        if tag == 'section':
+            self.section_events.append((self._offset(), True))
+
+    def handle_comment(self, data):
+        start = self._offset()
+        self.comments.append((start, start + len('<!--') + len(data) + len('-->'), data))
+
+
+def leaf_section_starts(parsed):
+    """Offsets of leaf sections: an opening tag whose next section tag closes
+    it. Wrappers of vertical stacks are not slides."""
+    events = parsed.section_events
+    return [pos for (pos, closing), nxt in zip(events, events[1:] + [(None, True)])
+            if not closing and nxt[1]]
+
+
+def check_slide_numbering(html, parsed=None):
+    """Find every '<!-- ... SLIDE NN ... -->' comment and compare NN against
     the 1-based rank, in document order, of the leaf <section> it precedes
     (a vertical stack's wrapper section is skipped, as Reveal skips it).
 
@@ -69,26 +134,23 @@ def check_slide_numbering(html):
     (each a dict with comment_number/expected_number/line/offset/width);
     mismatches is the subset whose comment_number is wrong.
     """
-    # Leaf sections only: an opening tag followed by a closing tag before
-    # any other opening tag. Wrappers of vertical stacks are not slides.
-    tags = [(m.start(), m.group(1) == '/')
-            for m in re.finditer(r'<(/?)section\b', html)]
-    section_starts = [pos for (pos, closing), nxt in zip(tags, tags[1:] + [(None, True)])
-                      if not closing and nxt[1]]
+    parsed = parsed or DeckParser(html)
+    section_starts = leaf_section_starts(parsed)
     comments = []
-    for block in re.finditer(r'<!--(.*?)-->', html, re.DOTALL):
-        text = block.group(1)
+    for start, end, text in parsed.comments:
         num_match = re.search(r'\bSLIDE\s+(\d+)\b', text)
         if not num_match:
             continue
-        number_offset = block.start(1) + num_match.start(1)
-        idx = bisect.bisect_right(section_starts, block.end())
+        # The first section starting at or after the comment's end; a
+        # section that touches the comment counts the same as one after
+        # whitespace.
+        idx = bisect.bisect_left(section_starts, end)
         expected_number = idx + 1 if idx < len(section_starts) else None
         comments.append({
             'comment_number': int(num_match.group(1)),
             'expected_number': expected_number,
-            'line': line_of(html, block.start()),
-            'offset': number_offset,
+            'line': line_of(html, start),
+            'offset': start + len('<!--') + num_match.start(1),
             'width': len(num_match.group(1)),
         })
     mismatches = [
@@ -105,6 +167,74 @@ def renumber_slides(html, mismatches):
         start, end = m['offset'], m['offset'] + m['width']
         html = html[:start] + new_text + html[end:]
     return html
+
+
+def validate(html):
+    """Run every check. Returns (oks, warnings, errors), lists of messages."""
+    parsed = DeckParser(html)
+    oks, warnings, errors = [], [], []
+
+    # ── Slide count ────────────────────────────────────────────────────
+    opens = sum(1 for _, closing in parsed.section_events if not closing)
+    closes = len(parsed.section_events) - opens
+    if opens == closes:
+        oks.append(f'Slides: {len(leaf_section_starts(parsed))} ({opens} <section> tags)')
+    else:
+        errors.append(f'Unbalanced <section> tags: {opens} opens, {closes} closes')
+
+    # ── Activity options JSON ──────────────────────────────────────────
+    oks.append(f'Activity option blocks: {len(parsed.activity_options)}')
+    for idx, (offset, raw) in enumerate(parsed.activity_options, 1):
+        where = f'activity-options block {idx} (line {line_of(html, offset)})'
+        if raw is None:
+            errors.append(f'Empty {where}: the attribute has no value')
+            continue
+        try:
+            json.loads(raw)
+        except json.JSONDecodeError as e:
+            errors.append(f'Invalid JSON in {where}: {e}')
+
+    # ── Required structural elements ───────────────────────────────────
+    if parsed.has_storyboard:
+        oks.append('#storyboard element')
+    else:
+        errors.append('Missing required element: an element with id="storyboard"')
+    for pattern in ('initSyncDeckReveal', 'standaloneHosting', 'revealOverrides'):
+        if pattern in html:
+            oks.append(pattern)
+        else:
+            errors.append(f'Missing required element: {pattern} (pattern: {pattern!r})')
+
+    # ── Activity instance keys ─────────────────────────────────────────
+    # The key is an optional override; without it the runtime derives a
+    # stable {activityId}:{h}:{v} key. Only a repeated explicit key makes two
+    # activities share one session.
+    duplicates = sorted(k for k, n in Counter(parsed.instance_keys).items() if n > 1)
+    for key in duplicates:
+        errors.append(
+            f'Duplicate data-activity-instance-key {key!r}: '
+            'these activities would share one session'
+        )
+    if not duplicates:
+        oks.append(
+            f'Activities: {len(parsed.activity_ids)}, '
+            f'explicit instance keys: {len(parsed.instance_keys)}'
+        )
+
+    # ── Slide comment numbering ────────────────────────────────────────
+    comments, mismatches = check_slide_numbering(html, parsed)
+    if comments:
+        if mismatches:
+            for m in mismatches:
+                errors.append(
+                    f"Slide comment numbering: line {m['line']} says SLIDE {m['comment_number']:02d} "
+                    f"but its <section> is actually slide {m['expected_number']} in document order "
+                    f"(run with --renumber to fix)"
+                )
+        else:
+            oks.append(f'Slide comment numbering ({len(comments)} comments)')
+
+    return oks, warnings, errors
 
 
 def main():
@@ -137,65 +267,9 @@ def main():
         print(f'Renumbered {len(mismatches)} slide comment(s) in {source}.')
         sys.exit(0)
 
-    errors   = []
-    warnings = []
-
-    # ── Slide count ────────────────────────────────────────────────────
-    opens  = html.count('<section')
-    closes = html.count('</section')
-    if opens == closes:
-        print(f'OK  Slides: {opens}')
-    else:
-        errors.append(f'Unbalanced <section> tags: {opens} opens, {closes} closes')
-
-    # ── Activity options JSON ──────────────────────────────────────────
-    opts = re.findall(r"data-activity-options='(\{.*?\})'", html, re.DOTALL)
-    print(f'OK  Activity option blocks: {len(opts)}')
-    for idx, raw in enumerate(opts, 1):
-        try:
-            json.loads(raw)
-        except json.JSONDecodeError as e:
-            errors.append(f'Invalid JSON in activity-options block {idx}: {e}')
-
-    # ── Required structural elements ───────────────────────────────────
-    required = {
-        '#storyboard div':    'id="storyboard"',
-        'initSyncDeckReveal': 'initSyncDeckReveal',
-        'standaloneHosting':  'standaloneHosting',
-        'revealOverrides':    'revealOverrides',
-    }
-    for label, pattern in required.items():
-        if pattern in html:
-            print(f'OK  {label}')
-        else:
-            errors.append(f'Missing required element: {label} (pattern: {pattern!r})')
-
-    # ── Activity instance keys ─────────────────────────────────────────
-    keys = re.findall(r'data-activity-instance-key="([^"]+)"', html)
-    activity_count = len(re.findall(r'data-activity-id="[^"]+"', html))
-    if activity_count == 0:
-        print('OK  Instance keys: no activity slides, none needed')
-    elif len(keys) < activity_count:
-        warnings.append(
-            f'{activity_count} activity slide(s) but only {len(keys)} '
-            'data-activity-instance-key attribute(s). '
-            'Add one per activity slide to prevent duplicate session creation.'
-        )
-    else:
-        print(f'OK  Instance keys ({len(keys)}): {keys}')
-
-    # ── Slide comment numbering ────────────────────────────────────────
-    comments, mismatches = check_slide_numbering(html)
-    if comments:
-        if mismatches:
-            for m in mismatches:
-                errors.append(
-                    f"Slide comment numbering: line {m['line']} says SLIDE {m['comment_number']:02d} "
-                    f"but its <section> is actually slide {m['expected_number']} in document order "
-                    f"(run with --renumber to fix)"
-                )
-        else:
-            print(f'OK  Slide comment numbering ({len(comments)} comments)')
+    oks, warnings, errors = validate(html)
+    for ok in oks:
+        print(f'OK  {ok}')
 
     # ── Summary ────────────────────────────────────────────────────────
     print()
