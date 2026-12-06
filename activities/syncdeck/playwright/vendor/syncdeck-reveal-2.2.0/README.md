@@ -9,3 +9,5 @@ To refresh after a runtime release:
 2. Rename the folder if the protocol version changed.
 3. Update the commit above.
 4. Run `npm run test:e2e -- activities/syncdeck/playwright/student-real-runtime.spec.ts`.
+
+CodeQL flags patterns inside this third-party bundle, mostly in Reveal.js markdown/HTML parsing (`js/xss-through-dom`, `js/bad-tag-filter`). The repository uses CodeQL default setup, which cannot exclude a path, so those alerts are dismissed as "used in tests" (first done for PR #410). After a refresh, new alerts may appear for the new file contents. Check that they are inside the vendored bundle, then dismiss them the same way.
