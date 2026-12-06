@@ -28,8 +28,9 @@ Checks:
     - <section> tags nest properly: every section is closed by its own
       </section>, and no </section> appears without an open section. A
       self-closing <section/> stays open, as in browsers.
-    - The slide structure is one the validator models exactly: no section
-      nested inside a vertical slide (Reveal supports two levels), and no
+    - The slide structure is one the validator models exactly: every section
+      inside a top-level slide is a direct vertical child with no sections of
+      its own (Reveal supports .slides > section > section), and no
       hidden slides when the deck mentions showHiddenSlides (the validator
       cannot tell whether they are shown). --renumber refuses decks that
       fail this or the nesting check.
@@ -123,6 +124,15 @@ class Element:
     def child_sections(self):
         return [c for c in self.children if c.tag == 'section' and not c.removed]
 
+    def is_live(self):
+        """Part of the presentation Reveal runs: not template content, and not
+        inside a slide Reveal removed."""
+        return not any(e.inert or e.tag == 'template' or e.removed
+                       for e in (self, *self.ancestors()))
+
+    def live_descendant_sections(self):
+        return [e for e in self.descendants() if e.tag == 'section' and e.is_live()]
+
     def descendants(self):
         for child in self.children:
             yield child
@@ -134,7 +144,8 @@ class DeckParser(HTMLParser):
 
     elements:     every element, in document order.
     stray_closes: offsets of </section> tags with no open section.
-    comments:     (start_offset, end_offset, text) for every live comment.
+    comments:     (start_offset, end_offset, text, owner) for every comment
+                  outside script text; owner is the element containing it.
     activity_options: (offset, value) for every data-activity-options
                   attribute, value decoded (None when the attribute is bare).
     has_storyboard: a live element carries id="storyboard" (any quoting).
@@ -172,7 +183,9 @@ class DeckParser(HTMLParser):
                                 and e.attrs.get('data-visibility') == 'hidden']
         for section in self.hidden_sections:
             parent = section.parent
-            if parent.tag == 'section' and len(parent.children) == 1:
+            # Reveal checks the parent's child count as it stands at this
+            # step, after earlier removals.
+            if parent.tag == 'section' and sum(not c.removed for c in parent.children) == 1:
                 parent.removed = True
             else:
                 section.removed = True
@@ -228,7 +241,8 @@ class DeckParser(HTMLParser):
 
     def handle_comment(self, data):
         start = self._offset()
-        self.comments.append((start, start + len('<!--') + len(data) + len('-->'), data))
+        self.comments.append((start, start + len('<!--') + len(data) + len('-->'), data,
+                              self._open[-1]))
 
 
 def slides_container(parsed):
@@ -278,17 +292,24 @@ def section_nesting_errors(html, parsed):
 
 def slide_model_errors(html, parsed):
     """Errors for decks whose slide positions the validator cannot model
-    exactly: bad <section> nesting, a section nested inside a vertical slide,
+    exactly: bad <section> nesting, a section inside a slide that is not a
+    direct vertical child of a top-level slide,
     or hidden slides when showHiddenSlides may be on. Slide numbers and
     derived activity keys are unreliable, and --renumber refuses to run,
     while any are present."""
     errors = section_nesting_errors(html, parsed)
     container = slides_container(parsed)
-    for slide, _, _ in deck_slides(parsed):
-        if slide.parent is not container:
-            for nested in slide.child_sections():
+    # Reveal treats any section inside a horizontal slide as part of its stack
+    # (for numbering and v indexes), but navigates only direct children. The
+    # two agree only when every such section is a direct child with no
+    # sections of its own.
+    for horizontal in (container.child_sections() if container else []):
+        verticals = set(horizontal.child_sections())
+        for nested in horizontal.live_descendant_sections():
+            if nested not in verticals:
                 errors.append(f'Unsupported slide structure: <section> at line {line_of(html, nested.start)} '
-                              'is nested inside a vertical slide; Reveal supports two levels')
+                              'is inside a slide but is not a direct vertical child of a top-level '
+                              'slide; Reveal supports only .slides > section > section')
     if parsed.hidden_sections and 'showHiddenSlides' in html:
         errors.append('Unsupported slide structure: the deck hides slides with '
                       'data-visibility="hidden" and mentions showHiddenSlides, so the '
@@ -297,13 +318,16 @@ def slide_model_errors(html, parsed):
 
 
 def reveal_slide_numbers(parsed):
-    """{slide element: the number Reveal's 'c' counter shows on it}: one more
-    than the counted slides before it, skipping data-visibility="uncounted"."""
+    """{slide element: the number Reveal's 'c' counter shows on it}: the count
+    of counted slides before it, plus one unless the slide itself is
+    data-visibility="uncounted" (Reveal adds 0 for those)."""
     numbers, counted = {}, 0
     for slide, _, _ in deck_slides(parsed):
-        numbers[slide] = counted + 1
-        if slide.attrs.get('data-visibility') != 'uncounted':
+        if slide.attrs.get('data-visibility') == 'uncounted':
+            numbers[slide] = counted
+        else:
             counted += 1
+            numbers[slide] = counted
     return numbers
 
 
@@ -335,7 +359,8 @@ def check_slide_numbering(html, parsed=None):
     Returns (comments, mismatches): comments is every SLIDE-comment found
     (each a dict with comment_number/expected_number/line/offset/width);
     mismatches is the subset whose comment_number is wrong. A comment outside
-    the slides container, or after its last slide, has expected_number None.
+    the live slides container (including one in <template> content or in a
+    removed slide), or after its last slide, has expected_number None.
     Slides not ended by their own closing tag are not numbered; the nesting
     check reports them.
     """
@@ -345,11 +370,14 @@ def check_slide_numbering(html, parsed=None):
     slides = [slide for slide, _, _ in deck_slides(parsed) if slide.closed]
     slide_starts = [slide.start for slide in slides]
     comments = []
-    for start, end, text in parsed.comments:
+    for start, end, text, owner in parsed.comments:
         num_match = re.search(r'\bSLIDE\s+(\d+)\b', text)
         if not num_match:
             continue
-        inside = container is not None and container.start < start < container.end
+        # Only comments in the live part of the container are slide labels;
+        # comments in <template> content or a removed slide are not.
+        inside = (container is not None and owner.is_live()
+                  and (owner is container or container in owner.ancestors()))
         # The first slide starting at or after the comment's end; a slide
         # that touches the comment counts the same as one after whitespace.
         idx = bisect.bisect_left(slide_starts, end)

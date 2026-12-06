@@ -59,10 +59,18 @@ class SlideNumberingTest(unittest.TestCase):
              '<section><section data-visibility="hidden">H</section></section>'
              '<!-- SLIDE 01 --><section><section>A</section><section data-visibility="hidden">H2</section></section>',
              [(1, 1)]),
-            ('uncounted slide is skipped by the counter',
-             '<!-- SLIDE 01 --><section>A</section><!-- SLIDE 02 --><section data-visibility="uncounted">U</section>'
+            ('uncounted slide shows the count before it',
+             '<!-- SLIDE 01 --><section>A</section><!-- SLIDE 01 --><section data-visibility="uncounted">U</section>'
              '<!-- SLIDE 02 --><section>B</section>',
-             [(1, 1), (2, 2), (2, 2)]),
+             [(1, 1), (1, 1), (2, 2)]),
+            ('stack with only hidden children is removed',
+             '<section><section data-visibility="hidden">H1</section><section data-visibility="hidden">H2</section></section>'
+             '<!-- SLIDE 01 --><section>A</section>',
+             [(1, 1)]),
+            ('comments in a template or a removed slide are not labels',
+             '<template><!-- SLIDE 99 --></template><section data-visibility="hidden"><!-- SLIDE 98 --></section>'
+             '<!-- SLIDE 01 --><section>A</section>',
+             [(99, None), (98, None), (1, 1)]),
         ]
         for description, slides, expected in cases:
             with self.subTest(description):
@@ -74,8 +82,19 @@ class SlideNumberingTest(unittest.TestCase):
         cases = [
             ('section inside a vertical slide',
              '<section><section>A<section>inner</section></section></section>',
-             ['Unsupported slide structure: <section> at line 1 is nested inside a vertical slide; '
-              'Reveal supports two levels']),
+             ['Unsupported slide structure: <section> at line 1 is inside a slide but is not a direct '
+              'vertical child of a top-level slide; Reveal supports only .slides > section > section']),
+            ('section inside a vertical slide through a wrapper',
+             '<section><section>A<div><section>X</section></div></section><section>B</section></section>',
+             ['Unsupported slide structure: <section> at line 1 is inside a slide but is not a direct '
+              'vertical child of a top-level slide; Reveal supports only .slides > section > section']),
+            ('section inside a top-level slide through a wrapper',
+             '<section>A<div><section>X</section></div></section>',
+             ['Unsupported slide structure: <section> at line 1 is inside a slide but is not a direct '
+              'vertical child of a top-level slide; Reveal supports only .slides > section > section']),
+            ('template and hidden sections inside a slide are fine',
+             '<section>A<template><section>T</section></template></section>'
+             '<section><section>B</section><section data-visibility="hidden">H</section></section>', []),
             ('hidden slides with showHiddenSlides mentioned',
              '<section>A</section><section data-visibility="hidden">H</section>'
              '<script>Reveal.configure({ showHiddenSlides: true })</script>',
@@ -176,7 +195,7 @@ class RenumberCliTest(unittest.TestCase):
         html = deck('<section><!-- SLIDE 05 --><section>A<section>x</section></section></section>')
         result, after = self.run_renumber(html)
         self.assertEqual(result.returncode, 1)
-        self.assertIn('nested inside a vertical slide', result.stderr)
+        self.assertIn('not a direct vertical child', result.stderr)
         self.assertEqual(after, html)
 
     def test_renumbers_valid_deck(self):
@@ -283,6 +302,11 @@ class ValidateTest(unittest.TestCase):
              '<section>Intro</section><section data-activity-id="quiz"></section>'),
             ('section in a wrapping div does not shift h',
              '<div><section>Intro</section></div><section data-activity-id="quiz"></section>'
+             '<section data-activity-id="poll" data-activity-instance-key="quiz:0:0"></section>',
+             [f"Duplicate activity instance key 'quiz:0:0' (lines 1, 1): {share}"]),
+            ('stack with only hidden children does not shift h',
+             '<section><section data-visibility="hidden">H1</section><section data-visibility="hidden">H2</section></section>'
+             '<section data-activity-id="quiz"></section>'
              '<section data-activity-id="poll" data-activity-instance-key="quiz:0:0"></section>',
              [f"Duplicate activity instance key 'quiz:0:0' (lines 1, 1): {share}"]),
             ('hidden slide does not shift h',
