@@ -21,11 +21,15 @@ are handled as a browser would.
 
 Checks:
     - Balanced <section> open/close tags (each leaf pair = one slide)
-    - Every data-activity-options value is complete, valid JSON
-    - Required structural elements present: an element with id="storyboard",
+    - Every data-activity-options value is a JSON object (the runtime's
+      JSON.parse rejects NaN/Infinity and replaces non-objects with {})
+    - Required structural elements present: a .reveal .slides container,
+      an element with id="storyboard",
       initSyncDeckReveal, standaloneHosting, revealOverrides
     - <section> tags nest properly: no closing tag before its opening tag,
-      none left open
+      none left open (a self-closing <section/> stays open, as in browsers)
+    - Slides, slide numbers and activity positions count only the sections
+      inside .reveal .slides, as the runtime does
     - No two activities share an effective instance key. A slide's key is its
       trimmed data-activity-instance-key, or, when that is absent or blank,
       the {activityId}:{h}:{v} key the runtime derives from its position.
@@ -72,13 +76,20 @@ def line_of(html, offset):
 class DeckParser(HTMLParser):
     """Collect the markup facts the checks need, with source offsets.
 
+    Slides are the <section> elements inside the `.reveal .slides` container,
+    as in the runtime; sections elsewhere still count for the nesting check.
+
     section_events: (offset, is_closing) for every live <section> tag.
+    slide_events:   the same, for slide sections only.
     stray_closes:   offsets of </section> tags with no open section.
+    has_slides_container: a `.slides` element inside a `.reveal` element.
     comments:       (start_offset, end_offset, text) for every live comment.
     activity_options: (offset, value) for every data-activity-options
                     attribute, value decoded (None when the attribute is bare).
-    activities:     (offset, effective_instance_key) for every <section> with
-                    a non-blank data-activity-id, keyed as the runtime keys it.
+    activities:     (offset, effective_instance_key) for every slide section
+                    with a non-blank data-activity-id, keyed as the runtime
+                    keys it ({activityId}:{h}:{v}, h and v counted among
+                    slide sections).
     has_storyboard: an element carries id="storyboard" (any quoting).
     """
 
@@ -86,14 +97,23 @@ class DeckParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self._line_starts = [0] + [m.end() for m in re.finditer('\n', html)]
         self.section_events = []
+        self.slide_events = []
         self.stray_closes = []
+        self.has_slides_container = False
+        # Open .reveal / .slides elements: [tag, kind, same_tag_depth, opener].
+        # The depth counts same-named tags opened inside, so the container's
+        # own closing tag can be told apart from a nested one; opener ties
+        # the entries of one element (it may be both .reveal and .slides).
+        self._containers = []
+        self._tag_serial = 0
+        self._open_sections = []  # per open <section>: is it a slide?
         self.comments = []
         self.activity_options = []
         self.activities = []
         self.has_storyboard = False
         self.depth = 0  # open <section> count; 0 after a balanced deck
-        self._h = -1    # index of the current top-level section
-        self._v = -1    # index of the current child within that section
+        self._h = -1    # index of the current top-level slide section
+        self._v = -1    # index of the current child within that slide
         self.feed(html)
         self.close()
 
@@ -108,13 +128,20 @@ class DeckParser(HTMLParser):
             self.has_storyboard = True
         if 'data-activity-options' in attr_map:
             self.activity_options.append((offset, attr_map['data-activity-options']))
+        self._open_container(tag, (attr_map.get('class') or '').split())
         if tag != 'section':
             return
         self.section_events.append((offset, False))
         self.depth += 1
-        if self.depth == 1:
+        is_slide = self._in_slides()
+        self._open_sections.append(is_slide)
+        if not is_slide:
+            return
+        self.slide_events.append((offset, False))
+        slide_depth = sum(self._open_sections)
+        if slide_depth == 1:
             self._h, self._v = self._h + 1, -1
-        elif self.depth == 2:
+        elif slide_depth == 2:
             self._v += 1
         activity_id = (attr_map.get('data-activity-id') or '').strip()
         if activity_id:
@@ -122,7 +149,14 @@ class DeckParser(HTMLParser):
             key = explicit_key or f'{activity_id}:{self._h}:{max(self._v, 0)}'
             self.activities.append((offset, key))
 
+    def handle_startendtag(self, tag, attrs):
+        # Browsers ignore the slash on a non-void element: <section/> opens a
+        # section that still needs its closing tag. Void elements have no
+        # closing tag either way.
+        self.handle_starttag(tag, attrs)
+
     def handle_endtag(self, tag):
+        self._close_container(tag)
         if tag != 'section':
             return
         offset = self._offset()
@@ -131,18 +165,52 @@ class DeckParser(HTMLParser):
             return
         self.section_events.append((offset, True))
         self.depth -= 1
+        if self._open_sections.pop():
+            self.slide_events.append((offset, True))
+
+    def _in_slides(self):
+        return any(c[1] == 'slides' for c in self._containers)
+
+    def _open_container(self, tag, classes):
+        self._tag_serial += 1
+        for container in self._containers:
+            if container[0] == tag:
+                container[2] += 1
+        if 'reveal' in classes:
+            self._containers.append([tag, 'reveal', 0, self._tag_serial])
+        if 'slides' in classes and any(c[1] == 'reveal' for c in self._containers):
+            self._containers.append([tag, 'slides', 0, self._tag_serial])
+            self.has_slides_container = True
+
+    def _close_container(self, tag):
+        same = [c for c in self._containers if c[0] == tag]
+        if not same:
+            return
+        if same[-1][2] == 0:
+            # The innermost container itself closes: drop its entries.
+            opener = same[-1][3]
+            self._containers = [c for c in self._containers if c[3] != opener]
+        for container in self._containers:
+            if container[0] == tag:
+                container[2] -= 1
 
     def handle_comment(self, data):
         start = self._offset()
         self.comments.append((start, start + len('<!--') + len(data) + len('-->'), data))
 
 
+def _reject_json_constant(name):
+    """json.loads accepts NaN and ±Infinity; JSON.parse in the runtime does not."""
+    raise ValueError(f'{name} is not valid JSON')
+
+
 def leaf_section_starts(parsed):
     """Offsets of leaf sections: an opening tag whose next section tag closes
     it. Wrappers of vertical stacks are not slides, and neither is an opening
-    tag that is never closed. (Stray closing tags are not in section_events,
-    so each closing event closes the most recent open section.)"""
-    events = parsed.section_events
+    tag that is never closed. Only slide sections count. (Stray closing tags
+    are not recorded, so each closing event closes the most recent open
+    section.)"""
+    events = parsed.slide_events
     return [pos for (pos, closing), nxt in zip(events, events[1:] + [(None, False)])
             if not closing and nxt[1]]
 
@@ -222,11 +290,19 @@ def validate(html):
             errors.append(f'Empty {where}: the attribute has no value')
             continue
         try:
-            json.loads(raw)
-        except json.JSONDecodeError as e:
+            options = json.loads(raw, parse_constant=_reject_json_constant)
+        except (json.JSONDecodeError, ValueError) as e:
             errors.append(f'Invalid JSON in {where}: {e}')
+            continue
+        if not isinstance(options, dict):
+            # The runtime keeps only a JSON object; anything else becomes {}.
+            errors.append(f'Invalid {where}: expected a JSON object, got {type(options).__name__}')
 
     # ── Required structural elements ───────────────────────────────────
+    if parsed.has_slides_container:
+        oks.append('.reveal .slides container')
+    else:
+        errors.append('Missing required element: a .slides element inside a .reveal element')
     if parsed.has_storyboard:
         oks.append('#storyboard element')
     else:

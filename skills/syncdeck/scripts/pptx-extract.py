@@ -86,9 +86,11 @@ def slide_part_paths(z):
     """Slide parts in displayed order, from the sldIdLst of ppt/presentation.xml.
 
     A readable presentation part is authoritative, even when it lists no
-    slides: leftover slide parts it does not reference are not shown. Only a
-    package whose presentation part (or its relationships) is missing or
-    unparseable falls back to the slideN part-name order.
+    slides: leftover slide parts it does not reference are not shown. The
+    package falls back to the slideN part-name order when the presentation
+    part is missing or unparseable, or when it lists slides but its
+    relationships part, which maps them to slide parts, is missing or
+    unparseable.
     """
     presentation = 'ppt/presentation.xml'
     names = set(z.namelist())
@@ -99,12 +101,20 @@ def slide_part_paths(z):
         except ET.ParseError as e:
             print(f'WARN {presentation} or its relationships are unreadable ({e}); listing slides by part name', file=sys.stderr)
         else:
+            if any(True for _ in root.iter(NS_P + 'sldId')) and _rels_path(presentation) not in names:
+                print(f'WARN {presentation} lists slides but {_rels_path(presentation)} is missing; '
+                      'listing slides by part name', file=sys.stderr)
+                return _slide_parts_by_name(names)
             ordered = []
             for sld_id in root.iter(NS_P + 'sldId'):
                 rel = rels.get(sld_id.get(NS_R + 'id'))
                 if rel and rel[0].endswith(REL_TYPE_SLIDE) and rel[1] in names:
                     ordered.append(rel[1])
             return ordered
+    return _slide_parts_by_name(names)
+
+
+def _slide_parts_by_name(names):
     return sorted(
         (f for f in names if re.fullmatch(r'ppt/slides/slide\d+\.xml', f)),
         key=lambda p: int(re.search(r'(\d+)\.xml$', p).group(1)),
