@@ -2238,27 +2238,92 @@ export function resolveQueuedHostLocalBoundary(queue: readonly unknown[]): Bound
 }
 
 /**
+ * The explicit boundary the presentation holds, as the commands this host has
+ * posted to it set it, or null when it holds none (follow mode).
+ *
+ * Owner: SyncDeck student host (`sendPayloadToIframe` feeds every posted
+ * payload through this reducer). It mirrors reveal-iframe-sync 2.2.0 for a
+ * student deck:
+ * - `setStudentBoundary`/`allowStudentForwardTo` set the boundary at the
+ *   requested position. On a top slide (`v: 0`) that position is an exact
+ *   fragment lock; a request on a vertical child sets no top-slide lock.
+ * - A position sync (`setState`, `slide`, `syncInstructorPosition`) on the
+ *   boundary's top slide moves the lock to that position. A sync on a
+ *   vertical child or another slide leaves it, so the lock keeps the
+ *   instructor's last top-slide fragment while the instructor is down the stack.
+ * - `clearBoundary` and `syncToInstructor` return the deck to follow mode.
+ * - Relative `next`/`prev` move the lock to a position the host cannot see.
+ *   They are left out; the instructor's next absolute sync corrects the model.
+ *
+ * It is deliberately not reset when the iframe reloads: it then records the
+ * boundary the deck held before the reload, which the replay restores
+ * (`resolveReplayBoundaryRestore`).
+ */
+export function reduceDeckExplicitBoundary(
+  previous: BoundaryIndices | null,
+  postedPayload: unknown,
+): BoundaryIndices | null {
+  if (!isRevealSyncMessage(postedPayload) || postedPayload.action !== 'command' || !isPlainObject(postedPayload.payload)) {
+    return previous
+  }
+  const command = postedPayload.payload as { name?: unknown; payload?: unknown }
+  const commandPayload = isPlainObject(command.payload) ? command.payload as Record<string, unknown> : null
+  switch (command.name) {
+    case 'setStudentBoundary':
+    case 'allowStudentForwardTo': {
+      const rawRequested = commandPayload?.indices ?? commandPayload
+      const requested = isPlainObject(rawRequested)
+        ? normalizeIndices({ h: rawRequested.h, v: rawRequested.v ?? 0, f: rawRequested.f })
+        : null
+      return requested ?? previous
+    }
+    case 'clearBoundary':
+    case 'syncToInstructor':
+      return null
+    case 'setState':
+    case 'syncInstructorPosition':
+    case 'slide': {
+      if (previous == null) {
+        return null
+      }
+      const state = command.name === 'slide'
+        ? commandPayload
+        : (isPlainObject(commandPayload?.state) ? commandPayload.state as Record<string, unknown> : null)
+      const synced = command.name === 'slide'
+        ? normalizeIndices({ h: state?.h, v: state?.v ?? 0, f: state?.f ?? 0 })
+        : normalizeIndices({ h: state?.indexh, v: state?.indexv ?? 0, f: state?.indexf ?? 0 })
+      if (synced == null || synced.h !== previous.h || synced.v !== 0) {
+        return previous
+      }
+      return synced
+    }
+    default:
+      return previous
+  }
+}
+
+/**
  * The explicit boundary to restore when the latest instructor sync is replayed
  * to a deck that has just signalled ready, and the boundary record afterwards.
  *
  * Owner: SyncDeck student host. Invariant: after the replay the deck holds the
- * instructor's release whenever one is in effect, without moving the student
- * back from a position the release allowed. A freshly loaded deck holds no
+ * instructor's release whenever one is in effect, with the same top-slide
+ * fragment lock it held before a reload. A freshly loaded deck holds no
  * boundary except a host boundary flushed from the pre-ready queue, and the
  * latest instructor payload is not a reliable source: a boundary-free relay
  * keeps the release (`resolveInboundInstructorGrant`) without carrying it. So
- * the release comes from `instructorGrant`, which is cleared once the
+ * whether to restore comes from `instructorGrant`, which is cleared once the
  * instructor passes it.
  *
- * The grant is stored in end-of-slide form (`f: -1`), but the runtime treats
- * a student boundary on a top slide as an exact fragment lock and snaps back a
- * student past it, which no later position sync undoes. Before the reload the
- * instructor's syncs had already moved that lock to the instructor's fragment.
- * So when the instructor is on the released slide's stack, the restored
- * boundary is the instructor's exact position. On the top slide it locks at
- * the instructor's fragment; on a vertical child it sets no top-slide lock,
- * as in follow mode. A release ahead of the instructor's slide is restored as
- * stated.
+ * What to restore comes from `deckBoundary` (`reduceDeckExplicitBoundary`)
+ * when it is on the released slide. The grant is stored in end-of-slide form
+ * (`f: -1`), but the runtime treats a student boundary on a top slide as an
+ * exact fragment lock and snaps back a student past it, which no later
+ * position sync undoes. Before the reload, the instructor's syncs had moved
+ * that lock to the instructor's last top-slide fragment, and an instructor
+ * down the stack had left it there. Restoring the deck's own boundary keeps
+ * both the student's position and the fragments still hidden. A release on
+ * another slide than the deck's boundary is restored as stated.
  *
  * Restoring it is an instructor-owned boundary change, as on live forwarding,
  * so the host stops tracking its own boundary. With no release nothing is
@@ -2267,7 +2332,7 @@ export function resolveQueuedHostLocalBoundary(queue: readonly unknown[]): Bound
  */
 export function resolveReplayBoundaryRestore(
   boundaryState: StudentBoundaryState,
-  instructorIndices: BoundaryIndices | null,
+  deckBoundary: BoundaryIndices | null,
 ): {
   restoreBoundary: BoundaryIndices | null
   nextBoundaryState: StudentBoundaryState
@@ -2276,11 +2341,8 @@ export function resolveReplayBoundaryRestore(
   if (grant == null) {
     return { restoreBoundary: null, nextBoundaryState: boundaryState }
   }
-  const instructorOnReleasedStack = instructorIndices != null
-    && grant.v === 0
-    && instructorIndices.h === grant.h
   return {
-    restoreBoundary: instructorOnReleasedStack ? { ...instructorIndices } : grant,
+    restoreBoundary: deckBoundary != null && deckBoundary.h === grant.h ? { ...deckBoundary } : grant,
     nextBoundaryState: { ...boundaryState, hostBoundary: null },
   }
 }
@@ -2352,6 +2414,8 @@ const SyncDeckStudent: FC = () => {
   const lastInstructorIndicesRef = useRef<{ h: number; v: number; f: number } | null>(null)
   // Instructor release plus the host's own issued boundary; see StudentBoundaryState.
   const studentBoundaryStateRef = useRef<StudentBoundaryState>(INITIAL_STUDENT_BOUNDARY_STATE)
+  // The deck's explicit boundary as posted commands set it (reduceDeckExplicitBoundary).
+  const deckExplicitBoundaryRef = useRef<BoundaryIndices | null>(null)
   const latestInstructorPayloadRef = useRef<unknown>(null)
   const activeDrawingToolModeRef = useRef<SyncDeckDrawingToolMode>('none')
   const pendingDrawingToolModeRef = useRef<SyncDeckDrawingToolMode | null>(null)
@@ -2607,6 +2671,7 @@ const SyncDeckStudent: FC = () => {
 
     try {
       target.postMessage(payload, targetOrigin)
+      deckExplicitBoundaryRef.current = reduceDeckExplicitBoundary(deckExplicitBoundaryRef.current, payload)
       traceSync('post_message_to_iframe', {
         targetOrigin,
       })
@@ -2983,7 +3048,7 @@ const SyncDeckStudent: FC = () => {
     // boundary-free relay can be the latest payload while a release still applies.
     const { restoreBoundary, nextBoundaryState } = resolveReplayBoundaryRestore(
       studentBoundaryStateRef.current,
-      lastInstructorIndicesRef.current,
+      deckExplicitBoundaryRef.current,
     )
     studentBoundaryStateRef.current = nextBoundaryState
     if (restoreBoundary != null) {

@@ -895,24 +895,29 @@ test.describe('SyncDeck student boundary navigation', () => {
     }
   })
 
-  test('a released slide reloaded on its top slide, with the instructor down its stack, keeps the student fragment', async ({ browser }) => {
+  test('a released slide reloaded on its top slide, with the instructor down its stack, keeps the fragment lock', async ({ browser }) => {
     const { instructorPage, sessionId, studentPage, close } = await setUp(browser, 3)
     try {
-      await sendInstructorState(instructorPage, FRAGMENT_SLIDE_H, null, 2)
+      await sendInstructorState(instructorPage, FRAGMENT_SLIDE_H, null, 1)
       let frame = await openStudent(studentPage, sessionId)
-      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 2 })
-      await sendInstructorSyncToInstructor(instructorPage, FRAGMENT_SLIDE_H, 2)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, f: 1 })
+      await sendInstructorSyncToInstructor(instructorPage, FRAGMENT_SLIDE_H, 1)
       await expect.poll(async () => (await deckState(frame)).log).toContain(`syncToInstructor:${FRAGMENT_SLIDE_H}`)
 
-      // The instructor releases through slide 9; the student steps back one fragment.
-      await sendInstructorStateAndAwaitHost(instructorPage, studentPage, frame, FRAGMENT_SLIDE_H, FRAGMENT_SLIDE_H, 2)
-      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, v: 0, f: 2, max: FRAGMENT_SLIDE_H })
+      // The instructor releases slide 9 at its first fragment; the student steps back one.
+      await sendInstructorStateAndAwaitHost(instructorPage, studentPage, frame, FRAGMENT_SLIDE_H, FRAGMENT_SLIDE_H, 1)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, v: 0, f: 1, max: FRAGMENT_SLIDE_H })
       await pressAndAwaitHost(studentPage, frame, 'ArrowLeft')
-      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, v: 0, f: 1 })
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, v: 0, f: 0 })
 
-      // The instructor moves down the stack with a boundary-free relay; the release stays.
+      // The instructor moves down the stack with a boundary-free relay. The release
+      // stays, and so does the lock at fragment 1.
       await sendInstructorSetStateRelayAndAwaitHost(instructorPage, studentPage, frame, FRAGMENT_SLIDE_H, 1, 0)
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, v: 0, f: 0 })
+      await pressRepeatedly(frame, 'ArrowRight', 2)
       await expectDeck(frame, { h: FRAGMENT_SLIDE_H, v: 0, f: 1 })
+      await pressAndAwaitHost(studentPage, frame, 'ArrowLeft')
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, v: 0, f: 0 })
 
       const reloadedFrameAttached = studentPage.waitForEvent('framenavigated', (navigated) => navigated.url().startsWith(DECK_URL))
       await frame.evaluate(() => {
@@ -923,10 +928,10 @@ test.describe('SyncDeck student boundary navigation', () => {
       await flushHostToDeck(studentPage, frame)
 
       // The restored release does not snap the student back before the first fragment,
-      // and the top slide's fragments stay open while the instructor is down the stack.
+      // and fragment 2 stays hidden as it was before the reload.
+      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, v: 0, f: 0, max: FRAGMENT_SLIDE_H })
+      await pressRepeatedly(frame, 'ArrowRight', 2)
       await expectDeck(frame, { h: FRAGMENT_SLIDE_H, v: 0, f: 1, max: FRAGMENT_SLIDE_H })
-      await pressInDeck(frame, 'ArrowRight')
-      await expectDeck(frame, { h: FRAGMENT_SLIDE_H, v: 0, f: 2 })
     } finally {
       await close()
     }

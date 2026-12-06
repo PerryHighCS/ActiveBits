@@ -55,6 +55,7 @@ import {
   resolveInboundInstructorIndices,
   resolveQueuedHostLocalBoundary,
   resolveReplayBoundaryRestore,
+  reduceDeckExplicitBoundary,
   resolveStudentEffectiveMaxPosition,
   type StudentBoundaryState,
 } from './SyncDeckStudent.js'
@@ -2666,6 +2667,48 @@ void test('resolveQueuedHostLocalBoundary decision table', () => {
   }
 })
 
+void test('reduceDeckExplicitBoundary decision table, mirroring the 2.2.0 runtime for a student deck', () => {
+  const at = (h: number, v = 0, f = 0) => ({ h, v, f })
+  const posted = (name: string, payload?: Record<string, unknown>) => ({
+    type: 'reveal-sync',
+    version: '2.2.0',
+    action: 'command',
+    role: 'student',
+    source: 'activebits-syncdeck-host',
+    payload: payload ? { name, payload } : { name },
+  })
+  const state = (h: number, v: number, f: number) => ({ state: { indexh: h, indexv: v, indexf: f } })
+
+  const cases: Array<{
+    name: string
+    previous: { h: number; v: number; f: number } | null
+    payload: unknown
+    expected: { h: number; v: number; f: number } | null
+  }> = [
+    { name: 'setStudentBoundary sets the requested position', previous: null, payload: posted('setStudentBoundary', { indices: at(9, 0, -1) }), expected: at(9, 0, -1) },
+    { name: 'allowStudentForwardTo sets the requested position', previous: at(4), payload: posted('allowStudentForwardTo', { indices: at(9, 0, 1) }), expected: at(9, 0, 1) },
+    { name: 'a request without v is on the top slide', previous: null, payload: posted('setStudentBoundary', { indices: { h: 9, f: 1 } }), expected: at(9, 0, 1) },
+    { name: 'a request on a vertical child is kept as requested', previous: null, payload: posted('setStudentBoundary', { indices: at(9, 1, 0) }), expected: at(9, 1, 0) },
+    { name: 'a request without indices keeps the boundary', previous: at(9, 0, 1), payload: posted('setStudentBoundary', {}), expected: at(9, 0, 1) },
+    { name: 'clearBoundary returns to follow mode', previous: at(9, 0, 1), payload: posted('clearBoundary'), expected: null },
+    { name: 'syncToInstructor returns to follow mode', previous: at(9, 0, 1), payload: posted('syncToInstructor', state(9, 0, 2)), expected: null },
+    { name: 'setState on the boundary top slide moves the lock', previous: at(9, 0, -1), payload: posted('setState', state(9, 0, 2)), expected: at(9, 0, 2) },
+    { name: 'syncInstructorPosition on the boundary top slide moves the lock', previous: at(9, 0, 1), payload: posted('syncInstructorPosition', state(9, 0, 2)), expected: at(9, 0, 2) },
+    { name: 'slide on the boundary top slide moves the lock', previous: at(9, 0, 1), payload: posted('slide', { h: 9, v: 0, f: 2 }), expected: at(9, 0, 2) },
+    { name: 'a top-slide sync sets a lock under a vertical-child request', previous: at(9, 1, 0), payload: posted('setState', state(9, 0, 1)), expected: at(9, 0, 1) },
+    { name: 'a sync down the stack keeps the last top-slide lock', previous: at(9, 0, 1), payload: posted('syncInstructorPosition', state(9, 1, 0)), expected: at(9, 0, 1) },
+    { name: 'a sync on another slide keeps the lock', previous: at(9, 0, 1), payload: posted('setState', state(4, 0, 0)), expected: at(9, 0, 1) },
+    { name: 'a sync in follow mode keeps follow mode', previous: null, payload: posted('setState', state(9, 0, 2)), expected: null },
+    { name: 'relative next is left out', previous: at(9, 0, 1), payload: posted('next'), expected: at(9, 0, 1) },
+    { name: 'unrelated command keeps the boundary', previous: at(9, 0, 1), payload: posted('setRole', { role: 'student' }), expected: at(9, 0, 1) },
+    { name: 'a non-command message keeps the boundary', previous: at(9, 0, 1), payload: { type: 'test-barrier', id: 1 }, expected: at(9, 0, 1) },
+  ]
+
+  for (const testCase of cases) {
+    assert.deepEqual(reduceDeckExplicitBoundary(testCase.previous, testCase.payload), testCase.expected, testCase.name)
+  }
+})
+
 void test('resolveReplayBoundaryRestore decision table', () => {
   const at = (h: number, v = 0, f = 0) => ({ h, v, f })
   const end = (h: number, v = 0) => ({ h, v, f: -1 })
@@ -2674,46 +2717,49 @@ void test('resolveReplayBoundaryRestore decision table', () => {
     name: string
     instructorGrant: { h: number; v: number; f: number } | null
     hostBoundary: { h: number; v: number; f: number } | null
-    instructorIndices: { h: number; v: number; f: number } | null
+    deckBoundary: { h: number; v: number; f: number } | null
     expectedRestore: { h: number; v: number; f: number } | null
     expectedHostBoundary: { h: number; v: number; f: number } | null
   }> = [
-    { name: 'no release and no host boundary: the replayed position sets the follow boundary', instructorGrant: null, hostBoundary: null, instructorIndices: at(4), expectedRestore: null, expectedHostBoundary: null },
-    { name: 'no release, flushed host boundary stays tracked', instructorGrant: null, hostBoundary: at(4, 0, 2), instructorIndices: at(4, 0, 2), expectedRestore: null, expectedHostBoundary: at(4, 0, 2) },
-    { name: 'release ahead of the instructor slide is restored as stated and owned by the instructor', instructorGrant: end(6), hostBoundary: null, instructorIndices: at(4), expectedRestore: end(6), expectedHostBoundary: null },
-    { name: 'release replaces a flushed host boundary, which stops being tracked', instructorGrant: end(6), hostBoundary: at(6, 0, 0), instructorIndices: at(4), expectedRestore: end(6), expectedHostBoundary: null },
-    { name: 'release with no known instructor position is restored as stated', instructorGrant: end(6), hostBoundary: null, instructorIndices: null, expectedRestore: end(6), expectedHostBoundary: null },
-    { name: 'instructor on the released top slide: lock at the instructor fragment, not before the first', instructorGrant: end(9), hostBoundary: null, instructorIndices: at(9, 0, 2), expectedRestore: at(9, 0, 2), expectedHostBoundary: null },
-    { name: 'instructor at the start of the released top slide: same as the stated release', instructorGrant: end(9), hostBoundary: null, instructorIndices: at(9, 0, -1), expectedRestore: at(9, 0, -1), expectedHostBoundary: null },
-    { name: 'instructor down the released stack: no top-slide lock to snap a student on the top slide', instructorGrant: end(9), hostBoundary: null, instructorIndices: at(9, 1, 0), expectedRestore: at(9, 1, 0), expectedHostBoundary: null },
-    { name: 'release on a vertical child with the instructor on its top slide is restored as stated', instructorGrant: end(6, 1), hostBoundary: null, instructorIndices: at(6, 0, 1), expectedRestore: end(6, 1), expectedHostBoundary: null },
+    { name: 'no release and no host boundary: the replayed position sets the follow boundary', instructorGrant: null, hostBoundary: null, deckBoundary: null, expectedRestore: null, expectedHostBoundary: null },
+    { name: 'no release, flushed host boundary stays tracked', instructorGrant: null, hostBoundary: at(4, 0, 2), deckBoundary: at(4, 0, 2), expectedRestore: null, expectedHostBoundary: at(4, 0, 2) },
+    { name: 'release ahead of the instructor slide is restored as the deck held it', instructorGrant: end(6), hostBoundary: null, deckBoundary: end(6), expectedRestore: end(6), expectedHostBoundary: null },
+    { name: 'release replaces a flushed host boundary, which stops being tracked', instructorGrant: end(6), hostBoundary: at(6, 0, 0), deckBoundary: at(6, 0, 0), expectedRestore: at(6, 0, 0), expectedHostBoundary: null },
+    { name: 'release with no deck boundary is restored as stated', instructorGrant: end(6), hostBoundary: null, deckBoundary: null, expectedRestore: end(6), expectedHostBoundary: null },
+    { name: 'deck boundary on another slide: the release is restored as stated', instructorGrant: end(6), hostBoundary: null, deckBoundary: at(4, 0, 1), expectedRestore: end(6), expectedHostBoundary: null },
+    { name: 'deck locked at the instructor fragment: lock there, not before the first fragment', instructorGrant: end(9), hostBoundary: null, deckBoundary: at(9, 0, 2), expectedRestore: at(9, 0, 2), expectedHostBoundary: null },
+    { name: 'instructor down the stack after fragment 1: the lock stays at fragment 1', instructorGrant: end(9), hostBoundary: null, deckBoundary: at(9, 0, 1), expectedRestore: at(9, 0, 1), expectedHostBoundary: null },
+    { name: 'deck boundary requested on a vertical child: no top-slide lock is added', instructorGrant: end(9), hostBoundary: null, deckBoundary: at(9, 1, 0), expectedRestore: at(9, 1, 0), expectedHostBoundary: null },
   ]
 
   for (const testCase of cases) {
-    const result = resolveReplayBoundaryRestore({ instructorGrant: testCase.instructorGrant, hostBoundary: testCase.hostBoundary }, testCase.instructorIndices)
+    const result = resolveReplayBoundaryRestore({ instructorGrant: testCase.instructorGrant, hostBoundary: testCase.hostBoundary }, testCase.deckBoundary)
     assert.deepEqual(result.restoreBoundary, testCase.expectedRestore, testCase.name)
     assert.deepEqual(result.nextBoundaryState, { instructorGrant: testCase.instructorGrant, hostBoundary: testCase.expectedHostBoundary }, testCase.name)
   }
 })
 
-void test('a release followed by a boundary-free relay is still restored on replay, and not once passed', () => {
+void test('a release followed by relays is restored with the lock the deck held, and not once passed', () => {
   const envelope = (action: string, payload: unknown) => ({ type: 'reveal-sync', version: '2.2.0', action, role: 'instructor', source: 'reveal-iframe-sync', payload })
-  const relay = (h: number) => envelope('command', { name: 'setState', payload: { state: { indexh: h, indexv: 0, indexf: 0 } } })
+  const relay = (h: number, v = 0, f = 0) => envelope('command', { name: 'setState', payload: { state: { indexh: h, indexv: v, indexf: f } } })
+  const releaseAt91 = envelope('state', { indices: { h: 9, v: 0, f: 1 }, studentBoundary: { h: 9, v: 0, f: 0 } })
 
-  const released = resolveInboundInstructorGrant({
-    rawPayload: envelope('state', { indices: { h: 3, v: 0, f: 0 }, studentBoundary: { h: 6, v: 0, f: 0 } }),
-    instructorIndices: { h: 3, v: 0, f: 0 },
-    previousGrant: null,
-  })
-  const afterRelay = resolveInboundInstructorGrant({ rawPayload: relay(4), instructorIndices: { h: 4, v: 0, f: 0 }, previousGrant: released })
+  // The host forwards the release (as the end-of-slide boundary), the instructor's
+  // fragment, then a relay down the stack.
+  const grant = resolveInboundInstructorGrant({ rawPayload: releaseAt91, instructorIndices: { h: 9, v: 0, f: 1 }, previousGrant: null })
+  let deckBoundary = reduceDeckExplicitBoundary(null, toRevealBoundaryCommandMessage(releaseAt91))
+  deckBoundary = reduceDeckExplicitBoundary(deckBoundary, toRevealCommandMessage(releaseAt91))
+  deckBoundary = reduceDeckExplicitBoundary(deckBoundary, relay(9, 1, 0))
+  const afterRelay = resolveInboundInstructorGrant({ rawPayload: relay(9, 1, 0), instructorIndices: { h: 9, v: 1, f: 0 }, previousGrant: grant })
+
   assert.deepEqual(
-    resolveReplayBoundaryRestore({ instructorGrant: afterRelay, hostBoundary: null }, { h: 4, v: 0, f: 0 }).restoreBoundary,
-    { h: 6, v: 0, f: -1 },
-    'the release outlives the relay that became the latest payload',
+    resolveReplayBoundaryRestore({ instructorGrant: afterRelay, hostBoundary: null }, deckBoundary).restoreBoundary,
+    { h: 9, v: 0, f: 1 },
+    'the release outlives the relay, and fragment 2 stays locked',
   )
 
-  const afterPassing = resolveInboundInstructorGrant({ rawPayload: relay(7), instructorIndices: { h: 7, v: 0, f: 0 }, previousGrant: afterRelay })
-  assert.equal(resolveReplayBoundaryRestore({ instructorGrant: afterPassing, hostBoundary: null }, { h: 7, v: 0, f: 0 }).restoreBoundary, null, 'a passed release is not restored')
+  const afterPassing = resolveInboundInstructorGrant({ rawPayload: relay(10), instructorIndices: { h: 10, v: 0, f: 0 }, previousGrant: afterRelay })
+  assert.equal(resolveReplayBoundaryRestore({ instructorGrant: afterPassing, hostBoundary: null }, deckBoundary).restoreBoundary, null, 'a passed release is not restored')
 })
 
 void test('resolveInboundInstructorGrant decision table', () => {
