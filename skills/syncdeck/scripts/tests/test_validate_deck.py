@@ -31,7 +31,32 @@ class SlideNumberingTest(unittest.TestCase):
                     '<!-- SLIDE 02 --><section>B</section>',
                     head='<!-- SLIDE 09 --><section>Intro outside the deck</section>')
         found, _ = numbering(html)
-        self.assertEqual(found, [(9, 1), (1, 1), (2, 2)])
+        self.assertEqual(found, [(9, None), (1, 1), (2, 2)])
+
+    def test_only_direct_child_sections_are_slides(self):
+        cases = [
+            ('section inside a wrapping div',
+             '<div><section>Wrapped</section></div><!-- SLIDE 01 --><section>A</section>',
+             [(1, 1)]),
+            ('unclosed paragraph before a section',
+             '<p>note<!-- SLIDE 01 --><section>A</section><!-- SLIDE 02 --><section>B</section>',
+             [(1, 1), (2, 2)]),
+            ('third-level section is part of its vertical slide',
+             '<section><!-- SLIDE 01 --><section>A<section>inner</section></section></section>'
+             '<!-- SLIDE 02 --><section>B</section>',
+             [(1, 1), (2, 2)]),
+        ]
+        for description, slides, expected in cases:
+            with self.subTest(description):
+                found, _ = numbering(deck(slides))
+                self.assertEqual(found, expected)
+
+    def test_renumber_leaves_outside_comments_alone(self):
+        html = deck('<!-- SLIDE 03 --><section>A</section>', head='<!-- SLIDE 09 · not a slide -->')
+        _, mismatches = validate_deck.check_slide_numbering(html)
+        fixed = validate_deck.renumber_slides(html, mismatches)
+        self.assertIn('<!-- SLIDE 09 · not a slide -->', fixed)
+        self.assertIn('<!-- SLIDE 01 -->', fixed)
 
     def test_comment_numbers_follow_leaf_sections(self):
         cases = [
@@ -127,7 +152,7 @@ class ValidateTest(unittest.TestCase):
         oks, warnings, errors = validate_deck.validate(html)
         self.assertEqual((warnings, errors), ([], []))
         self.assertIn('Activity option blocks: 2', oks)
-        self.assertIn('Slides: 2 (2 <section> tags)', oks)
+        self.assertIn('Slides: 2', oks)
 
     def test_activity_options_errors(self):
         cases = [
@@ -156,14 +181,13 @@ class ValidateTest(unittest.TestCase):
     def test_slides_container_is_required(self):
         print('[TEST] expecting missing .reveal .slides errors')
         for markup in ('<div class="slides"><section>A</section></div>',
-                       '<div class="reveal"></div><div class="slides"><section>A</section></div>'):
+                       '<div class="reveal"></div><div class="slides"><section>A</section></div>',
+                       '<div class="reveal slides"><section>A</section></div>'):
             with self.subTest(markup):
                 errors = validate_deck.validate(markup + REQUIRED)[2]
                 self.assertEqual(errors, ['Missing required element: a .slides element inside a .reveal element'])
         nested = '<div class="reveal"><div class="wrap"><div class="slides"><section>A</section></div></div></div>'
         self.assertEqual(validate_deck.validate(nested + REQUIRED)[2], [])
-        both = '<div class="reveal slides"><section>A</section></div>'
-        self.assertEqual(validate_deck.validate(both + REQUIRED)[2], [])
 
     def test_instance_keys(self):
         share = 'these activities would share one session'
@@ -204,6 +228,10 @@ class ValidateTest(unittest.TestCase):
              '<section data-activity-id="poll" data-activity-instance-key="quiz:0:0"></section>',
              [f"Duplicate activity instance key 'quiz:0:0' (lines 1, 1): {share}"],
              '<section>Intro</section><section data-activity-id="quiz"></section>'),
+            ('section in a wrapping div does not shift h',
+             '<div><section>Intro</section></div><section data-activity-id="quiz"></section>'
+             '<section data-activity-id="poll" data-activity-instance-key="quiz:0:0"></section>',
+             [f"Duplicate activity instance key 'quiz:0:0' (lines 1, 1): {share}"]),
             ('derived key uses the stack child index',
              '<section></section><section><section></section><section data-activity-id="quiz"></section></section>'
              '<section data-activity-id="poll" data-activity-instance-key="quiz:1:1"></section>',
@@ -219,14 +247,14 @@ class ValidateTest(unittest.TestCase):
         cases = [
             ('balanced stack', '<section><section>A</section><section>B</section></section>', []),
             ('never closed', '<section>A</section><section>B',
-             ['Unbalanced <section> tags: 1 section(s) never closed']),
+             ['Unbalanced <section> tags: 1 section(s) never closed (opened at line 1)']),
             ('self-closing section needs a closing tag', '<section/>',
-             ['Unbalanced <section> tags: 1 section(s) never closed']),
+             ['Unbalanced <section> tags: 1 section(s) never closed (opened at line 1)']),
             ('sections outside the deck still nest', '</div></div><section>',
-             ['Unbalanced <section> tags: 1 section(s) never closed']),
+             ['Unbalanced <section> tags: 1 section(s) never closed (opened at line 1)']),
             ('close before open, equal totals', '</section><section>A',
              ['Unbalanced <section> tags: </section> at line 1 closes no open section',
-              'Unbalanced <section> tags: 1 section(s) never closed']),
+              'Unbalanced <section> tags: 1 section(s) never closed (opened at line 1)']),
         ]
         for description, slides, expected in cases:
             with self.subTest(description):

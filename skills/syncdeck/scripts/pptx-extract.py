@@ -94,23 +94,31 @@ def slide_part_paths(z):
     """
     presentation = 'ppt/presentation.xml'
     names = set(z.namelist())
-    if presentation in names:
-        try:
-            rels = _read_rels(z, presentation)
-            root = ET.fromstring(z.read(presentation))
-        except ET.ParseError as e:
-            print(f'WARN {presentation} or its relationships are unreadable ({e}); listing slides by part name', file=sys.stderr)
-        else:
-            if any(True for _ in root.iter(NS_P + 'sldId')) and _rels_path(presentation) not in names:
-                print(f'WARN {presentation} lists slides but {_rels_path(presentation)} is missing; '
-                      'listing slides by part name', file=sys.stderr)
-                return _slide_parts_by_name(names)
-            ordered = []
-            for sld_id in root.iter(NS_P + 'sldId'):
-                rel = rels.get(sld_id.get(NS_R + 'id'))
-                if rel and rel[0].endswith(REL_TYPE_SLIDE) and rel[1] in names:
-                    ordered.append(rel[1])
-            return ordered
+    if presentation not in names:
+        return _slide_parts_by_name(names)
+    try:
+        root = ET.fromstring(z.read(presentation))
+    except ET.ParseError as e:
+        return _fallback(f'{presentation} is unreadable ({e})', names)
+    sld_ids = list(root.iter(NS_P + 'sldId'))
+    if not sld_ids:
+        return []
+    if _rels_path(presentation) not in names:
+        return _fallback(f'{presentation} lists slides but {_rels_path(presentation)} is missing', names)
+    try:
+        rels = _read_rels(z, presentation)
+    except ET.ParseError as e:
+        return _fallback(f'{_rels_path(presentation)} is unreadable ({e})', names)
+    ordered = []
+    for sld_id in sld_ids:
+        rel = rels.get(sld_id.get(NS_R + 'id'))
+        if rel and rel[0].endswith(REL_TYPE_SLIDE) and rel[1] in names:
+            ordered.append(rel[1])
+    return ordered
+
+
+def _fallback(reason, names):
+    print(f'WARN {reason}; listing slides by part name', file=sys.stderr)
     return _slide_parts_by_name(names)
 
 

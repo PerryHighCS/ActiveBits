@@ -109,6 +109,13 @@ class ReadSlidesTest(unittest.TestCase):
         with build_pptx(files) as z:
             self.assertEqual(pptx_extract.slide_part_paths(z), [])
 
+    def test_empty_presentation_ignores_malformed_rels(self):
+        files = reordered_deck()
+        files['ppt/presentation.xml'] = f'<p:presentation xmlns:p="{P_NS}"><p:sldIdLst/></p:presentation>'
+        files['ppt/_rels/presentation.xml.rels'] = '<Relationships'
+        with build_pptx(files) as z:
+            self.assertEqual(pptx_extract.slide_part_paths(z), [])
+
     def test_unparseable_presentation_part_falls_back_to_part_names(self):
         print('[TEST] expecting an unreadable presentation.xml warning')
         for broken in ('ppt/presentation.xml', 'ppt/_rels/presentation.xml.rels'):

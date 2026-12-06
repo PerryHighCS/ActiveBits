@@ -1951,3 +1951,11 @@ Use this log for durable findings that future contributors and agents should reu
 - Evidence: `activities/syncdeck/playwright/student-real-runtime.spec.ts` probes; host trace `StudentLocalIndicesUpdate {previousLocalIndices: 8/0/0, localIndices: 0/0/-1, shouldEnableLocalBacktrackOptOut: true}`.
 - Follow-up action: Tracked in issue #411.
 - Owner: Claude
+
+- Date: 2026-12-06
+- Area: skills (syncdeck `validate-deck.py`)
+- Discovery: Four #412 review rounds found validator defects with one root cause. Each fix approximated another piece of the runtime's slide model with regexes or counters: tag totals, then section depth, then a container flag, then descendant sections. Each approximation missed a case that the runtime's real selectors handle: `.reveal .slides > section` for horizontal slides, and `> section` children for vertical ones. The validator now builds an element tree (`DeckParser`), with browser-like end-tag handling, void elements, and `<p>` auto-close. It applies those selectors to the tree (`slides_container`, `deck_slides`), so slide numbering, derived activity keys, and the slide count share one model.
+- Why it matters: When a script checks what the runtime will do, model the runtime's own selection or parsing (for example the DOM selector, `JSON.parse`, trimming) rather than a textual approximation. Add new checks on top of `deck_slides`, and do not count tags again.
+- Evidence: `skills/syncdeck/scripts/validate-deck.py`; `skills/syncdeck/scripts/tests/test_validate_deck.py`; runtime `getActivityRequestForSlideIndices` in `activities/syncdeck/playwright/vendor/syncdeck-reveal-2.2.0/syncdeck-reveal.js`.
+- Follow-up action: Push the subtree to `syncdeck-agent-skills` after #412 merges.
+- Owner: Claude
