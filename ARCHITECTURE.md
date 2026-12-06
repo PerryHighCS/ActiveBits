@@ -423,8 +423,10 @@ through activity-specific props.
   later instructor `setState` syncs, and remote syncs skip boundary enforcement. The host therefore
   records the position of its own boundary and, on every inbound instructor payload, re-sends it
   before forwarding the instructor `setState` whenever the effective instructor max has moved,
-  including to another fragment or vertical slide on the same horizontal slide
-  (`resolveHostLocalBoundaryRefresh`). A host boundary carries the exact max position, not the
+  including to another fragment on the boundary's top slide (`resolveHostLocalBoundaryRefresh`).
+  A move down the boundary slide's own vertical stack is not refreshed: the runtime never limits
+  those children, and a boundary requested on a vertical child would clear the top-slide fragment
+  lock, which no later vertical sync restores. A host boundary carries the exact max position, not the
   end-of-slide form: the runtime keeps the requested top-level fragment as an exact lock on the
   boundary slide, so `f: -1` would hide the fragments the instructor has shown there. The deck must
   run reveal-iframe-sync 2.2.0 or later (`REVEAL_SYNC_PROTOCOL_MIN_VERSION`; older versions are

@@ -2503,9 +2503,29 @@ void test('resolveHostLocalBoundaryRefresh decision table', () => {
       expected: { nextHostLocalBoundary: at(12, 0, 2), refreshBoundary: at(12, 0, 2) },
     },
     {
-      name: 'instructor moved down the stack of the boundary slide: refresh',
-      input: { hostLocalBoundary: at(12), instructorBoundaryCommandForwarded: false, maxPosition: at(12, 2, 3) },
-      expected: { nextHostLocalBoundary: at(12, 2, 3), refreshBoundary: at(12, 2, 3) },
+      name: 'instructor moved down the stack of the boundary slide: keep the boundary and its top-slide fragment lock',
+      input: { hostLocalBoundary: at(12, 0, 1), instructorBoundaryCommandForwarded: false, maxPosition: at(12, 2, 3) },
+      expected: { nextHostLocalBoundary: at(12, 0, 1), refreshBoundary: null },
+    },
+    {
+      name: 'instructor moved to another child of the stack the boundary is on: keep it',
+      input: { hostLocalBoundary: at(12, 1, 0), instructorBoundaryCommandForwarded: false, maxPosition: at(12, 2, 0) },
+      expected: { nextHostLocalBoundary: at(12, 1, 0), refreshBoundary: null },
+    },
+    {
+      name: 'instructor returned up to the top slide with a new fragment: refresh the lock',
+      input: { hostLocalBoundary: at(12, 0, 1), instructorBoundaryCommandForwarded: false, maxPosition: at(12, 0, 2) },
+      expected: { nextHostLocalBoundary: at(12, 0, 2), refreshBoundary: at(12, 0, 2) },
+    },
+    {
+      name: 'boundary on a vertical child, instructor back on the top slide: refresh to the top-slide position',
+      input: { hostLocalBoundary: at(12, 1, 0), instructorBoundaryCommandForwarded: false, maxPosition: at(12, 0, 2) },
+      expected: { nextHostLocalBoundary: at(12, 0, 2), refreshBoundary: at(12, 0, 2) },
+    },
+    {
+      name: 'instructor moved down the stack of a later slide: refresh',
+      input: { hostLocalBoundary: at(12, 0, 1), instructorBoundaryCommandForwarded: false, maxPosition: at(13, 1, 0) },
+      expected: { nextHostLocalBoundary: at(13, 1, 0), refreshBoundary: at(13, 1, 0) },
     },
     {
       name: 'same position: no refresh',

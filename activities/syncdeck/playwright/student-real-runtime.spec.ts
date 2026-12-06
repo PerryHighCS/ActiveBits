@@ -119,7 +119,7 @@ async function serveRealDeck(context: BrowserContext, deferInit: boolean): Promi
   })
 }
 
-async function setUp(browser: Browser, options: { deferInit?: boolean } = {}) {
+async function setUp(browser: Browser, options: { deferInit?: boolean; activitySlideH?: number } = {}) {
   const baseURL = test.info().project.use.baseURL
   if (typeof baseURL !== 'string') {
     throw new Error('Playwright baseURL must be configured for SyncDeck real-runtime coverage.')
@@ -127,7 +127,7 @@ async function setUp(browser: Browser, options: { deferInit?: boolean } = {}) {
   const instructorContext = await browser.newContext({ baseURL })
   const instructorPage = await instructorContext.newPage()
   const session = await createConfiguredSession(instructorPage, DECK_URL)
-  await startEmbeddedActivityOnSlide(instructorPage, session, 3)
+  await startEmbeddedActivityOnSlide(instructorPage, session, options.activitySlideH ?? 3)
   await connectInstructorSocket(instructorPage, session)
   const studentContext = await browser.newContext({ baseURL })
   await serveRealDeck(studentContext, options.deferInit ?? false)
@@ -363,6 +363,42 @@ test.describe('SyncDeck student boundary navigation against the reveal-iframe-sy
 
       await pressRepeatedly(studentPage, frame, 'ArrowRight', 4)
       await expectIndices(frame, { h: FRAGMENT_SLIDE_H, v: 0, f: -1 })
+    } finally {
+      await close()
+    }
+  })
+
+  test('a host boundary keeps its fragment lock when the instructor moves down the stack', async ({ browser }) => {
+    const { instructorPage, sessionId, studentPage, close } = await setUp(browser, { activitySlideH: FRAGMENT_SLIDE_H })
+    try {
+      await sendInstructorState(instructorPage, FRAGMENT_SLIDE_H, null, 1)
+      const frame = await openFollowing(studentPage, instructorPage, sessionId, FRAGMENT_SLIDE_H, 1)
+
+      // Overlay Back: the host moves the student and issues its own boundary at the
+      // instructor's position, 9/0/1.
+      const beforeBack = (await deckLog(frame)).length
+      await studentPage.getByRole('button', { name: 'Previous slide' }).click()
+      await expectIndices(frame, { h: FRAGMENT_SLIDE_H - 1, v: 0, f: null })
+      await flushHostToDeck(studentPage, frame)
+      expect((await deckLog(frame)).slice(beforeBack).filter((entry) => !entry.startsWith('barrier:'))).toEqual([`setState:${FRAGMENT_SLIDE_H - 1}`, `setStudentBoundary:${FRAGMENT_SLIDE_H}`])
+
+      // The instructor moves down the stack with a boundary-free relay, and the
+      // student follows. The deck's boundary already allows that child, so the host
+      // sends no new boundary, and fragment 2, never shown, stays hidden on the way
+      // back up.
+      const beforeDown = (await deckLog(frame)).length
+      await sendAndAwaitHost(studentPage, frame, FRAGMENT_SLIDE_H, () => sendInstructorSetStateRelay(instructorPage, FRAGMENT_SLIDE_H, 1, 0))
+      expect((await deckLog(frame)).slice(beforeDown).filter((entry) => entry.startsWith('setStudentBoundary'))).toEqual([])
+      await expectIndices(frame, { h: FRAGMENT_SLIDE_H, v: 1, f: null })
+      await pressInDeck(studentPage, frame, 'ArrowUp')
+      await pressRepeatedly(studentPage, frame, 'ArrowRight', 3)
+      await expectIndices(frame, { h: FRAGMENT_SLIDE_H, v: 0, f: 1 })
+
+      // Back up on the top slide, the instructor shows fragment 2: the host refreshes
+      // its boundary and the fragment opens.
+      await sendAndAwaitHost(studentPage, frame, FRAGMENT_SLIDE_H, () => sendInstructorSetStateRelay(instructorPage, FRAGMENT_SLIDE_H, 0, 2))
+      await pressRepeatedly(studentPage, frame, 'ArrowRight', 2)
+      await expectIndices(frame, { h: FRAGMENT_SLIDE_H, v: 0, f: 2 })
     } finally {
       await close()
     }

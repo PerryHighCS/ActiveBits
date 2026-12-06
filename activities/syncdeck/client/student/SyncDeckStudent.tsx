@@ -2066,9 +2066,16 @@ export function buildStudentLocalNavigationPayloads(params: {
  * iframe keeps the old max while instructor syncs pull the student past it; the
  * student's next local move then trips the runtime's boundary enforcement,
  * which snaps them back to the stale boundary slide and hides the forward
- * control. The refresh also follows fragment and vertical moves on the same
- * slide: the runtime keeps the requested fragment as the exact lock on the
- * boundary slide.
+ * control. The refresh also follows fragment moves on the boundary's top
+ * slide: the runtime keeps the requested fragment as the exact lock there.
+ *
+ * It does not follow the instructor down the boundary slide's vertical stack.
+ * The 2.2.0 runtime never limits vertical children of the boundary slide, so
+ * the deck already allows that position. A boundary requested on a vertical
+ * child would also clear the top-slide fragment lock, and a later vertical
+ * position sync cannot restore it, so fragments the instructor has not shown
+ * would open. The host keeps tracking the boundary the deck still holds; the
+ * instructor's next top-slide or other-slide position refreshes it.
  *
  * Call it on every inbound instructor payload, before forwarding its position
  * sync.
@@ -2092,6 +2099,10 @@ export function resolveHostLocalBoundaryRefresh(params: {
   }
 
   if (!maxPosition || isSameBoundaryPosition(maxPosition, hostLocalBoundary)) {
+    return { nextHostLocalBoundary: hostLocalBoundary, refreshBoundary: null }
+  }
+
+  if (maxPosition.h === hostLocalBoundary.h && maxPosition.v > 0) {
     return { nextHostLocalBoundary: hostLocalBoundary, refreshBoundary: null }
   }
 
