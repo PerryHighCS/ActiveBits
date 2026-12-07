@@ -7,6 +7,7 @@ import {
   getMessageReviewees,
   getMessageFeedbackEntry,
   insertOrReplaceFeedbackEntry,
+  mergeReviewees,
   type GalleryWalkFeedbackEntry,
 } from './useGalleryWalkSession.js';
 
@@ -75,4 +76,14 @@ void test('insertOrReplaceFeedbackEntry prepends entries without non-empty ids w
   assert.equal(updatedWithBlankId.length, 3);
   assert.equal(updatedWithBlankId[0]?.message, 'blank id');
   assert.equal(updatedWithBlankId[1]?.message, 'older undefined id');
+});
+
+void test('mergeReviewees keeps stations a stale broadcast does not mention', () => {
+  const afterOwnRegistration = { A1: { name: 'Ada' }, B2: { name: 'Bo' } };
+  const staleBroadcast = { A1: { name: 'Ada' } };
+  const newerBroadcast = { A1: { name: 'Ada' }, B2: { name: 'Bo' }, C3: { name: 'Cy' } };
+
+  assert.deepEqual(mergeReviewees(afterOwnRegistration, staleBroadcast), afterOwnRegistration);
+  assert.deepEqual(mergeReviewees(afterOwnRegistration, newerBroadcast), newerBroadcast);
+  assert.deepEqual(mergeReviewees({}, {}), {});
 });

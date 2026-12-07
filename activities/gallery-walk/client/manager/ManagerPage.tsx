@@ -291,8 +291,8 @@ export default function ManagerPage() {
               </div>
               <div className="md:w-64">
                 <div className="h-full rounded border border-gray-200 bg-gray-50 px-4 py-4 text-right flex flex-col justify-center">
-                  <p className="text-xs text-gray-500 uppercase tracking-wide">Connected participants</p>
-                  <p className="text-2xl font-semibold text-gray-900">{Object.keys(reviewees).length}</p>
+                  <p className="text-xs text-gray-500 uppercase tracking-wide">Registered stations</p>
+                  <p className="text-2xl font-semibold text-gray-900" data-testid="gallery-walk-station-count">{Object.keys(reviewees).length}</p>
                 </div>
               </div>
             </div>

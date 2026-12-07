@@ -1,5 +1,5 @@
 import { useResilientWebSocket } from '@src/hooks/useResilientWebSocket';
-import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import type { SortableFeedbackEntry } from '../manager/feedbackUtils';
 
 const DEFAULT_STAGE = 'gallery';
@@ -149,6 +149,19 @@ export function insertOrReplaceFeedbackEntry(
   return next;
 }
 
+/**
+ * Applies a `reviewees-updated` broadcast. Stations are only ever added (there is no
+ * removal route), so a broadcast is merged rather than replacing the list: broadcasts
+ * can arrive out of order across server instances, and a stale one must not drop
+ * stations that a newer reply or broadcast already delivered.
+ */
+export function mergeReviewees(
+  previous: GalleryWalkReviewees,
+  incoming: GalleryWalkReviewees,
+): GalleryWalkReviewees {
+  return { ...previous, ...incoming };
+}
+
 export default function useGalleryWalkSession(
   sessionId: string | null | undefined,
   options: UseGalleryWalkSessionOptions = {},
@@ -180,6 +193,14 @@ export default function useGalleryWalkSession(
     setIsLoading(false);
   }, [initialData]);
 
+  const applySnapshot = useCallback((data: GalleryWalkSessionData) => {
+    setStage(resolveStage(data.stage));
+    setFeedback(normalizeFeedback(data.feedback));
+    setReviewees(normalizeReviewees(data.reviewees));
+    setReviewers(normalizeReviewers(data.reviewers));
+    setSessionTitle(resolveTitle(data.config));
+  }, []);
+
   const refresh = useCallback(async () => {
     if (!sessionId) {
       setStage(DEFAULT_STAGE);
@@ -200,17 +221,26 @@ export default function useGalleryWalkSession(
       }
 
       const data = (await res.json()) as GalleryWalkSessionData;
-      setStage(resolveStage(data.stage));
-      setFeedback(normalizeFeedback(data.feedback));
-      setReviewees(normalizeReviewees(data.reviewees));
-      setReviewers(normalizeReviewers(data.reviewers));
-      setSessionTitle(resolveTitle(data.config));
+      applySnapshot(data);
     } catch (err) {
       setError(resolveErrorMessage(err));
     } finally {
       setIsLoading(false);
     }
-  }, [sessionId]);
+  }, [sessionId, applySnapshot]);
+
+  // Broadcasts sent while the socket was down are not replayed, so after a
+  // reconnect re-read the session quietly (no loading/error flicker).
+  const resyncAfterReconnect = useCallback(async () => {
+    if (!sessionId) return;
+    try {
+      const res = await fetch(`/api/gallery-walk/${sessionId}/feedback`);
+      if (!res.ok) throw new Error(`status ${res.status}`);
+      applySnapshot((await res.json()) as GalleryWalkSessionData);
+    } catch (err) {
+      console.warn('Gallery walk resync after reconnect failed', err);
+    }
+  }, [sessionId, applySnapshot]);
 
   useEffect(() => {
     void refresh();
@@ -233,7 +263,7 @@ export default function useGalleryWalkSession(
     }
 
     if (message.type === 'reviewees-updated') {
-      setReviewees(getMessageReviewees(message));
+      setReviewees((prev) => mergeReviewees(prev, getMessageReviewees(message)));
       return;
     }
 
@@ -245,9 +275,21 @@ export default function useGalleryWalkSession(
     }
   }, []);
 
+  const hasOpenedRef = useRef(false);
+  useEffect(() => {
+    hasOpenedRef.current = false;
+  }, [sessionId]);
+  const handleWsOpen = useCallback(() => {
+    if (hasOpenedRef.current) {
+      void resyncAfterReconnect();
+    }
+    hasOpenedRef.current = true;
+  }, [resyncAfterReconnect]);
+
   const { connect: connectWs, disconnect: disconnectWs } = useResilientWebSocket({
     buildUrl: buildWsUrl,
     shouldReconnect: Boolean(sessionId),
+    onOpen: handleWsOpen,
     onMessage: handleWsMessage,
   });
 

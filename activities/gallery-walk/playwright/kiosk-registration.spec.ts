@@ -1,0 +1,94 @@
+import { expect, type APIRequestContext, test } from '@playwright/test'
+
+interface CreateResponse {
+  id: string
+}
+
+interface FeedbackSnapshot {
+  reviewees: Record<string, { name: string }>
+}
+
+async function createGalleryWalkSession(request: APIRequestContext): Promise<string> {
+  const response = await request.post('/api/gallery-walk/create')
+  expect(response.ok()).toBe(true)
+  return ((await response.json()) as CreateResponse).id
+}
+
+async function registerStation(request: APIRequestContext, sessionId: string, name: string): Promise<void> {
+  const response = await request.post(`/api/gallery-walk/${encodeURIComponent(sessionId)}/reviewee`, {
+    data: { name },
+  })
+  expect(response.ok()).toBe(true)
+}
+
+async function readStationNames(request: APIRequestContext, sessionId: string): Promise<string[]> {
+  const response = await request.get(`/api/gallery-walk/${encodeURIComponent(sessionId)}/feedback`)
+  expect(response.ok()).toBe(true)
+  const snapshot = (await response.json()) as FeedbackSnapshot
+  return Object.values(snapshot.reviewees).map((record) => record.name).sort()
+}
+
+test.describe('gallery walk kiosk registration', () => {
+  test('a registered kiosk stays registered when station broadcasts lag or are lost', async ({ page, request }) => {
+    const sessionId = await createGalleryWalkSession(request)
+    // Earlier registrations make the kiosk's cached station list non-empty, which is
+    // what used to send a freshly registered kiosk back to the registration form.
+    await registerStation(request, sessionId, 'Early Student 1')
+    await registerStation(request, sessionId, 'Early Student 2')
+
+    // Drop every station broadcast to this kiosk so its HTTP registration reply is
+    // the only news of its own station (the reply-before-broadcast race, made certain).
+    let droppedBroadcasts = 0
+    console.log('[TEST] Dropping gallery-walk reviewees-updated broadcasts to simulate a lagging websocket.')
+    await page.routeWebSocket(/\/ws\/gallery-walk/, (ws) => {
+      const server = ws.connectToServer()
+      server.onMessage((message) => {
+        if (typeof message === 'string' && message.includes('reviewees-updated')) {
+          droppedBroadcasts += 1
+          return
+        }
+        ws.send(message)
+      })
+    })
+
+    await page.goto(`/${encodeURIComponent(sessionId)}`)
+    await expect(page.getByRole('heading', { name: 'Prepare for review' })).toBeVisible()
+    await page.getByLabel('Your name(s)').fill('Kiosk Student')
+    await page.getByRole('button', { name: 'Save and continue' }).click()
+
+    const stationReady = page.getByText('Scan this QR code to leave feedback.')
+    const registrationHeading = page.getByRole('heading', { name: 'Prepare for review' })
+    await expect(stationReady).toBeVisible()
+    await expect.poll(() => droppedBroadcasts).toBeGreaterThan(0)
+
+    // Another student registering must not disturb this kiosk either.
+    await registerStation(request, sessionId, 'Late Student')
+    await expect.poll(() => droppedBroadcasts).toBeGreaterThan(1)
+    await expect(stationReady).toBeVisible()
+    await expect(registrationHeading).toHaveCount(0)
+
+    // A reload restores the saved station after the server confirms it exists.
+    await page.reload()
+    await expect(stationReady).toBeVisible()
+    await expect(registrationHeading).toHaveCount(0)
+
+    expect(await readStationNames(request, sessionId)).toEqual([
+      'Early Student 1',
+      'Early Student 2',
+      'Kiosk Student',
+      'Late Student',
+    ])
+  })
+
+  test('a kiosk whose saved station no longer exists returns to registration', async ({ page, request }) => {
+    const sessionId = await createGalleryWalkSession(request)
+    await page.addInitScript(({ key }) => {
+      window.localStorage.setItem(key, 'ZZZZZZ')
+    }, { key: `gallery-walk:${sessionId}:revieweeId` })
+
+    await page.goto(`/${encodeURIComponent(sessionId)}`)
+
+    await expect(page.getByRole('heading', { name: 'Prepare for review' })).toBeVisible()
+    expect(await readStationNames(request, sessionId)).toEqual([])
+  })
+})
