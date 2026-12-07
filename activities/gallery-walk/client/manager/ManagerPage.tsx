@@ -1,7 +1,7 @@
 import SessionHeader from '@src/components/common/SessionHeader';
 import Button from '@src/components/ui/Button';
 import type { ReactNode } from 'react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import FeedbackViewSwitcher from '../components/FeedbackViewSwitcher.js';
 import GalleryWalkFeedbackTable from '../components/GalleryWalkFeedbackTable.js';
@@ -12,6 +12,7 @@ import useGalleryWalkSession, {
     type GalleryWalkFeedbackEntry,
     type GalleryWalkReviewees,
     type GalleryWalkReviewers,
+    shouldAutosaveTitle,
 } from '../hooks/useGalleryWalkSession.js';
 import { sortFeedbackEntries, type SortDirection, type SortableFeedbackField } from './feedbackUtils.js';
 
@@ -33,8 +34,10 @@ export default function ManagerPage() {
     reviewers,
     sessionTitle,
     editSessionTitle,
+    localTitleEdit,
     isLoading,
     error,
+    syncWarning,
     setError,
   } = useGalleryWalkSession(sessionId);
 
@@ -45,18 +48,11 @@ export default function ManagerPage() {
   const [notesReviewee, setNotesReviewee] = useState('all');
   const [isSavingTitle, setIsSavingTitle] = useState(false);
   const [titleSaveError, setTitleSaveError] = useState<string | null>(null);
-  const titleInitializedRef = useRef(false);
 
+  // Autosave only a local edit made in the session now shown (shouldAutosaveTitle):
+  // titles from snapshots or a session-switch reset are never posted back.
   useEffect(() => {
-    titleInitializedRef.current = false;
-  }, [sessionId]);
-
-  useEffect(() => {
-    if (sessionId == null) return undefined;
-    if (titleInitializedRef.current !== true) {
-      titleInitializedRef.current = true;
-      return undefined;
-    }
+    if (sessionId == null || !shouldAutosaveTitle(sessionId, localTitleEdit)) return undefined;
 
     const controller = new AbortController();
     const timeout = setTimeout(async () => {
@@ -88,7 +84,7 @@ export default function ManagerPage() {
       controller.abort();
       clearTimeout(timeout);
     };
-  }, [sessionId, sessionTitle]);
+  }, [sessionId, sessionTitle, localTitleEdit]);
 
   const handleStageChange = async (nextStage: string) => {
     if (sessionId == null || stage === nextStage) return;
@@ -298,6 +294,11 @@ export default function ManagerPage() {
               </div>
             </div>
           </div>
+          {syncWarning && (
+            <p role="status" className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 print:hidden">
+              {syncWarning}
+            </p>
+          )}
           <FeedbackViewSwitcher
             showNotesView={showNotesView}
             onToggleView={() => setShowNotesView((prev) => !prev)}

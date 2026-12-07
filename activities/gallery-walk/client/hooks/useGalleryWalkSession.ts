@@ -36,6 +36,14 @@ export interface GalleryWalkSessionData {
 
 interface UseGalleryWalkSessionOptions {
   initialData?: GalleryWalkSessionData | null;
+  /** First backoff delay between reconnect-resync attempts (tests shorten it). */
+  resyncRetryBaseMs?: number;
+}
+
+/** A local title edit and the session it was made in; version increments per edit. */
+export interface GalleryWalkLocalTitleEdit {
+  sessionId: string;
+  version: number;
 }
 
 interface GalleryWalkSocketPayload {
@@ -66,8 +74,15 @@ export interface UseGalleryWalkSessionResult {
   applyServerTitle: (title: string, revision: unknown) => void;
   /** Sets the title from a local edit; server titles no longer replace it. */
   editSessionTitle: (title: string) => void;
+  /** The latest local title edit, or null when the title has not been edited here. */
+  localTitleEdit: GalleryWalkLocalTitleEdit | null;
   isLoading: boolean;
   error: string | null;
+  /**
+   * Set when a reconnect resync gave up (updates may be missing); cleared by the next
+   * successful snapshot load. Separate from `error`, which actions own.
+   */
+  syncWarning: string | null;
   setError: Dispatch<SetStateAction<string | null>>;
   refresh: () => Promise<void>;
   lastMessage: GalleryWalkSocketMessage | null;
@@ -224,7 +239,7 @@ export interface GalleryWalkSessionState {
   sessionTitle: string;
   titleRevision: number | null;
   /** A local edit wins over any server title (only the manager edits; no broadcast). */
-  titleEditedLocally: boolean;
+  localTitleEdit: GalleryWalkLocalTitleEdit | null;
 }
 
 export type GalleryWalkSessionAction =
@@ -233,7 +248,7 @@ export type GalleryWalkSessionAction =
   | { type: 'stage'; stage: unknown; revision: unknown }
   | { type: 'reviewees'; reviewees: GalleryWalkReviewees }
   | { type: 'server-title'; title: string; revision: unknown }
-  | { type: 'local-title'; title: string }
+  | { type: 'local-title'; title: string; sessionId: string }
   | { type: 'reset'; data: GalleryWalkSessionData | null };
 
 export function createGalleryWalkSessionState(data: GalleryWalkSessionData | null = null): GalleryWalkSessionState {
@@ -247,7 +262,7 @@ export function createGalleryWalkSessionState(data: GalleryWalkSessionData | nul
     reviewersRevision: revision,
     sessionTitle: resolveTitle(data?.config),
     titleRevision: revision,
-    titleEditedLocally: false,
+    localTitleEdit: null,
   };
 }
 
@@ -259,7 +274,7 @@ function applyStage(state: GalleryWalkSessionState, stage: unknown, rawRevision:
 
 function applyTitle(state: GalleryWalkSessionState, title: string, rawRevision: unknown): GalleryWalkSessionState {
   const revision = resolveCommitRevision(rawRevision);
-  if (state.titleEditedLocally || !isNewerCommit(state.titleRevision, revision)) return state;
+  if (state.localTitleEdit != null || !isNewerCommit(state.titleRevision, revision)) return state;
   return { ...state, sessionTitle: title, titleRevision: revision ?? state.titleRevision };
 }
 
@@ -307,7 +322,14 @@ export function galleryWalkSessionReducer(
     case 'server-title':
       return applyTitle(state, action.title, action.revision);
     case 'local-title':
-      return { ...state, sessionTitle: action.title, titleEditedLocally: true };
+      return {
+        ...state,
+        sessionTitle: action.title,
+        localTitleEdit: {
+          sessionId: action.sessionId,
+          version: state.localTitleEdit?.sessionId === action.sessionId ? state.localTitleEdit.version + 1 : 1,
+        },
+      };
     case 'reset':
       return createGalleryWalkSessionState(action.data);
     default:
@@ -317,16 +339,31 @@ export function galleryWalkSessionReducer(
 
 const RESYNC_ATTEMPTS = 4;
 const RESYNC_RETRY_BASE_MS = 1000;
+const SYNC_WARNING = 'Some updates may be missing after a connection drop. Reload the page to catch up.';
+
+/**
+ * Whether the manager should autosave the title: only for a local edit made in the
+ * session now shown. A title set by a snapshot or by a session reset is never saved
+ * (saving the reset's empty title could erase the next session's title). An
+ * intentional edit to an empty title is still a local edit and is saved.
+ */
+export function shouldAutosaveTitle(
+  sessionId: string | null | undefined,
+  localTitleEdit: GalleryWalkLocalTitleEdit | null,
+): boolean {
+  return sessionId != null && sessionId !== '' && localTitleEdit != null && localTitleEdit.sessionId === sessionId;
+}
 
 export default function useGalleryWalkSession(
   sessionId: string | null | undefined,
   options: UseGalleryWalkSessionOptions = {},
 ): UseGalleryWalkSessionResult {
-  const { initialData = null } = options;
+  const { initialData = null, resyncRetryBaseMs = RESYNC_RETRY_BASE_MS } = options;
 
   const [state, dispatch] = useReducer(galleryWalkSessionReducer, initialData, createGalleryWalkSessionState);
   const [isLoading, setIsLoading] = useState<boolean>(!initialData);
   const [error, setError] = useState<string | null>(null);
+  const [syncWarning, setSyncWarning] = useState<string | null>(null);
   const [lastMessage, setLastMessage] = useState<GalleryWalkSocketMessage | null>(null);
   const [reconnectResyncCount, setReconnectResyncCount] = useState(0);
 
@@ -337,6 +374,7 @@ export default function useGalleryWalkSession(
     if (sessionIdRef.current === sessionId) return;
     sessionIdRef.current = sessionId;
     dispatch({ type: 'reset', data: null });
+    setSyncWarning(null);
   }, [sessionId]);
 
   useEffect(() => {
@@ -346,8 +384,9 @@ export default function useGalleryWalkSession(
   }, [initialData]);
 
   const editSessionTitle = useCallback((title: string) => {
-    dispatch({ type: 'local-title', title });
-  }, []);
+    if (!sessionId) return;
+    dispatch({ type: 'local-title', title, sessionId });
+  }, [sessionId]);
   const applyStageReply = useCallback((stage: string, revision: unknown) => {
     dispatch({ type: 'stage', stage, revision });
   }, []);
@@ -365,6 +404,8 @@ export default function useGalleryWalkSession(
     const data = (await res.json()) as GalleryWalkSessionData;
     if (sessionIdRef.current !== id) return;
     dispatch({ type: 'snapshot', data });
+    // A successful load catches up on anything a failed resync missed.
+    setSyncWarning(null);
   }, []);
 
   const refresh = useCallback(async () => {
@@ -404,14 +445,14 @@ export default function useGalleryWalkSession(
         if (token !== resyncTokenRef.current) return;
         if (attempt === RESYNC_ATTEMPTS) {
           console.warn('Gallery walk resync after reconnect failed', err);
-          setError('Some updates may be missing after a connection drop. Reload the page to catch up.');
+          setSyncWarning(SYNC_WARNING);
           return;
         }
-        await new Promise((resolve) => setTimeout(resolve, RESYNC_RETRY_BASE_MS * 2 ** (attempt - 1)));
+        await new Promise((resolve) => setTimeout(resolve, resyncRetryBaseMs * 2 ** (attempt - 1)));
         if (token !== resyncTokenRef.current) return;
       }
     }
-  }, [sessionId, loadSnapshot]);
+  }, [sessionId, loadSnapshot, resyncRetryBaseMs]);
 
   useEffect(() => {
     void refresh();
@@ -460,8 +501,10 @@ export default function useGalleryWalkSession(
     addReviewees,
     applyServerTitle,
     editSessionTitle,
+    localTitleEdit: state.localTitleEdit,
     isLoading,
     error,
+    syncWarning,
     setError,
     refresh,
     lastMessage,

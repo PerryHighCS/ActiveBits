@@ -12,6 +12,7 @@ import {
   mergeFeedbackEntries,
   createGalleryWalkSessionState,
   galleryWalkSessionReducer,
+  shouldAutosaveTitle,
   type GalleryWalkSessionAction,
   type GalleryWalkSessionState,
   type GalleryWalkFeedbackEntry,
@@ -174,10 +175,10 @@ void test('galleryWalkSessionReducer applies every source with one ordering rule
     { label: 'server title older than shown is ignored', state: run({ type: 'server-title', title: 'Old', revision: 6 }), expect: { title: 'Server title' } },
     { label: 'server title newer than shown applies', state: run({ type: 'server-title', title: 'Renamed', revision: 8 }), expect: { title: 'Renamed' } },
     { label: 'local edit wins over a newer snapshot title',
-      state: run({ type: 'local-title', title: 'Typed' }, { type: 'snapshot', data: { revision: 20, config: { title: 'Server' } } }),
+      state: run({ type: 'local-title', title: 'Typed', sessionId: 'S1' }, { type: 'snapshot', data: { revision: 20, config: { title: 'Server' } } }),
       expect: { title: 'Typed' } },
     { label: 'local edit wins over a newer server title',
-      state: run({ type: 'local-title', title: '' }, { type: 'server-title', title: 'Server', revision: 20 }), expect: { title: '' } },
+      state: run({ type: 'local-title', title: '', sessionId: 'S1' }, { type: 'server-title', title: 'Server', revision: 20 }), expect: { title: '' } },
     // reset
     { label: 'reset starts an empty record', state: run({ type: 'reset', data: null }),
       expect: { stage: 'gallery', stations: [], feedbackIds: [], reviewers: [], title: '' } },
@@ -191,7 +192,35 @@ void test('galleryWalkSessionReducer applies every source with one ordering rule
     if (expect.title != null) assert.equal(state.sessionTitle, expect.title, label);
   }
 
-  const reset = galleryWalkSessionReducer(run({ type: 'local-title', title: 'Typed' }), { type: 'reset', data: null });
-  assert.equal(reset.titleEditedLocally, false, 'reset clears the local-edit mark');
+  const reset = galleryWalkSessionReducer(run({ type: 'local-title', title: 'Typed', sessionId: 'S1' }), { type: 'reset', data: null });
+  assert.equal(reset.localTitleEdit, null, 'reset clears the local edit');
   assert.equal(reset.stageRevision, null, 'reset clears revisions');
+});
+
+void test('local title edits record their session and count versions', () => {
+  const edit = (state: GalleryWalkSessionState, title: string, sessionId: string) =>
+    galleryWalkSessionReducer(state, { type: 'local-title', title, sessionId });
+  const first = edit(createGalleryWalkSessionState(), 'One', 'S1');
+  assert.deepEqual(first.localTitleEdit, { sessionId: 'S1', version: 1 });
+  const second = edit(first, 'Two', 'S1');
+  assert.deepEqual(second.localTitleEdit, { sessionId: 'S1', version: 2 });
+  const empty = edit(second, '', 'S1');
+  assert.equal(empty.sessionTitle, '', 'an intentional empty title is a real edit');
+  assert.deepEqual(empty.localTitleEdit, { sessionId: 'S1', version: 3 });
+  assert.deepEqual(edit(empty, 'Other', 'S2').localTitleEdit, { sessionId: 'S2', version: 1 }, 'another session restarts');
+});
+
+void test('shouldAutosaveTitle saves only a local edit made in the shown session', () => {
+  const cases: Array<[string | null | undefined, { sessionId: string; version: number } | null, boolean, string]> = [
+    ['S1', { sessionId: 'S1', version: 1 }, true, 'local edit in this session'],
+    ['S1', { sessionId: 'S1', version: 7 }, true, 'later edit in this session'],
+    ['S1', null, false, 'title from a snapshot or reset (no local edit)'],
+    ['S2', { sessionId: 'S1', version: 2 }, false, 'edit from the previous session during a switch'],
+    [null, { sessionId: 'S1', version: 1 }, false, 'no session'],
+    [undefined, null, false, 'no session and no edit'],
+    ['', { sessionId: '', version: 1 }, false, 'empty session id'],
+  ];
+  for (const [sessionId, edit, expected, label] of cases) {
+    assert.equal(shouldAutosaveTitle(sessionId, edit), expected, label);
+  }
 });

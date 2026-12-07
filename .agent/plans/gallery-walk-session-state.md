@@ -21,11 +21,11 @@ Each fix was a local patch: buffering, fetch sequencing, a ref holding the stage
 - **Replaceable values:** `stage`, `reviewers` (names can be re-saved) and `sessionTitle` carry the session commit revision (`mutationRevision`, advanced by every atomic Gallery Walk write).
   - An update applies only if its revision is newer than the revision of the value already shown (`isNewerCommit`).
   - An update without a revision cannot be ordered, so it applies.
-  - A title edited locally on the manager page always wins over a server title.
+  - A title edited locally on the manager page always wins over a server title. The edit records its session, and the manager autosaves only an edit made in the session now shown (`shouldAutosaveTitle`).
 - **Kiosk per-station notes:** `StudentPage` keeps its notes from `GET /feedback/:revieweeId`. It merges them by id with the same helper, and ignores a response for a station it no longer shows.
 - **Failure behaviour:**
   - If the initial load fails, the hook sets `error`.
-  - A reconnect resync retries with backoff and sets `error` only after the last attempt fails.
+  - A reconnect resync retries with backoff. After the last failed attempt it sets `syncWarning` (separate from action `error`), which the next successful load clears.
   - A failed fetch never clears state.
 - **Assumption:** a Gallery Walk session id is never reused with its revision reset to 0. There is no persistent permalink and no reset route. If one is ever added, snapshots must also carry `created`, and a change of incarnation must reset the record.
 
@@ -39,3 +39,4 @@ Each fix was a local patch: buffering, fetch sequencing, a ref holding the stage
 - [x] Reconnect resync retries with backoff and exposes a final failure.
 - [x] Decision-table tests for the reducer, covering ordinary, boundary, missing and conflicting inputs.
 - [x] Promote the final contract to `.agent/knowledge/data-contracts.md`.
+- [x] Session-scoped title edits and autosave (`shouldAutosaveTitle`); a separate `syncWarning` that clears on recovery (review round 5).
