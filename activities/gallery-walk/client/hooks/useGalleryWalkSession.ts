@@ -26,6 +26,8 @@ export type GalleryWalkReviewers = Record<string, GalleryWalkReviewerRecord>;
 
 interface GalleryWalkSessionData {
   stage?: unknown;
+  /** Session commit revision the snapshot was read at. */
+  revision?: unknown;
   feedback?: unknown;
   reviewees?: unknown;
   reviewers?: unknown;
@@ -38,6 +40,8 @@ interface UseGalleryWalkSessionOptions {
 
 interface GalleryWalkSocketPayload {
   stage?: unknown;
+  /** Commit revision of a `stage-changed` broadcast. */
+  revision?: unknown;
   reviewees?: unknown;
   feedback?: unknown;
 }
@@ -171,9 +175,28 @@ export function mergeReviewees(
   return { ...previous, ...incoming };
 }
 
+/** A commit revision from a snapshot or broadcast, or null when absent/invalid. */
+export function resolveCommitRevision(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+/**
+ * Whether a stage update with `incoming` revision may replace a stage shown at
+ * `current`. Revisions are session commit revisions (every Gallery Walk write advances
+ * them), so an update at or below the shown revision is already reflected or older: a
+ * delayed broadcast must not undo a newer snapshot. Without a revision on either side
+ * there is nothing to order by, so the update applies.
+ */
+export function shouldApplyStageUpdate(current: number | null, incoming: number | null): boolean {
+  if (current == null || incoming == null) return true;
+  return incoming > current;
+}
+
 /** The parts of hook state that socket messages update. */
 export interface GalleryWalkLiveState {
   stage: GalleryWalkStage;
+  /** Commit revision of the shown stage, or null when unknown. */
+  stageRevision: number | null;
   feedback: GalleryWalkFeedbackEntry[];
   reviewees: GalleryWalkReviewees;
 }
@@ -190,7 +213,9 @@ export function applyGalleryWalkSocketMessage(
   message: GalleryWalkSocketMessage,
 ): GalleryWalkLiveState {
   if (message.type === 'stage-changed') {
-    return { ...state, stage: getMessageStage(message) };
+    const incoming = resolveCommitRevision(message.payload?.revision);
+    if (!shouldApplyStageUpdate(state.stageRevision, incoming)) return state;
+    return { ...state, stage: getMessageStage(message), stageRevision: incoming ?? state.stageRevision };
   }
   if (message.type === 'reviewees-updated') {
     return { ...state, reviewees: mergeReviewees(state.reviewees, getMessageReviewees(message)) };
@@ -204,8 +229,9 @@ export function applyGalleryWalkSocketMessage(
 
 /**
  * Resolves a session snapshot against the socket messages received while it was being
- * fetched: the snapshot may predate them, so they are replayed on top of it in arrival
- * order. A title edited locally on this page wins over the snapshot's title (only the
+ * fetched: they are replayed on top of it in arrival order. A buffered stage change
+ * applies only if its revision is newer than the snapshot's, since a delayed broadcast
+ * can predate the snapshot. A title edited locally on this page wins over the snapshot's title (only the
  * manager changes the title and the server never broadcasts it, so the local value is
  * the newer one; replacing it would make the manager's autosave post the old title).
  */
@@ -216,6 +242,7 @@ export function resolveGalleryWalkSnapshot(
 ): GalleryWalkLiveState & { reviewers: GalleryWalkReviewers; sessionTitle: string } {
   let live: GalleryWalkLiveState = {
     stage: resolveStage(snapshot.stage),
+    stageRevision: resolveCommitRevision(snapshot.revision),
     feedback: normalizeFeedback(snapshot.feedback),
     reviewees: normalizeReviewees(snapshot.reviewees),
   };
@@ -267,9 +294,11 @@ export default function useGalleryWalkSession(
   // Messages received while a snapshot GET is in flight; null when none is.
   const snapshotBufferRef = useRef<GalleryWalkSocketMessage[] | null>(null);
   const snapshotSeqRef = useRef(0);
+  const stageRevisionRef = useRef<number | null>(null);
 
   useEffect(() => {
     titleEditedLocallyRef.current = false;
+    stageRevisionRef.current = null;
   }, [sessionId]);
 
   const editSessionTitle = useCallback((title: string) => {
@@ -295,6 +324,7 @@ export default function useGalleryWalkSession(
         current: titleRef.current,
         editedLocally: titleEditedLocallyRef.current,
       });
+      stageRevisionRef.current = resolved.stageRevision;
       setStage(resolved.stage);
       setFeedback(resolved.feedback);
       setReviewees(resolved.reviewees);
@@ -353,7 +383,11 @@ export default function useGalleryWalkSession(
     snapshotBufferRef.current?.push(message);
     // Same per-field rules as applyGalleryWalkSocketMessage, applied to split state.
     if (message.type === 'stage-changed') {
-      setStage(getMessageStage(message));
+      const incoming = resolveCommitRevision(message.payload?.revision);
+      if (shouldApplyStageUpdate(stageRevisionRef.current, incoming)) {
+        stageRevisionRef.current = incoming ?? stageRevisionRef.current;
+        setStage(getMessageStage(message));
+      }
     } else if (message.type === 'reviewees-updated') {
       setReviewees((prev) => mergeReviewees(prev, getMessageReviewees(message)));
     } else if (message.type === 'feedback-added') {

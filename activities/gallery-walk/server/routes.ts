@@ -308,6 +308,38 @@ async function readFreshGalleryWalkSession(sessions: SessionStore, sessionId: st
   return asGalleryWalkSession(session)
 }
 
+/**
+ * Picks an id that `isTaken` does not report: `preferred` when it is free, otherwise
+ * up to `maxAttempts` fresh ids from `generate`. Returns null when every candidate is
+ * taken. Shared by station and feedback ids so neither can silently reuse an existing
+ * record's id.
+ */
+export function allocateUniqueId(
+  preferred: string,
+  isTaken: (id: string) => boolean,
+  generate: () => string = generateShortId,
+  maxAttempts = MAX_ID_ATTEMPTS,
+): string | null {
+  let candidate = preferred || generate()
+  let attempts = 0
+  while (isTaken(candidate) && attempts < maxAttempts) {
+    candidate = generate()
+    attempts += 1
+  }
+  return isTaken(candidate) ? null : candidate
+}
+
+/**
+ * The session's commit revision, sent with snapshots and stage broadcasts so clients can
+ * order them. `updateAtomic` advances `mutationRevision` on every Gallery Walk write, so a
+ * higher value is a later commit.
+ */
+function readCommitRevision(session: SessionRecord): number {
+  return typeof session.mutationRevision === 'number' && Number.isFinite(session.mutationRevision)
+    ? session.mutationRevision
+    : 0
+}
+
 function handleReadError(res: JsonResponse, route: string, sessionId: string, err: unknown): void {
   console.error('[gallery-walk] Session read failed', {
     route,
@@ -415,8 +447,9 @@ export default function setupGalleryWalkRoutes(app: GalleryWalkRouteApp, session
         res.status(404).json({ error: 'invalid session' })
         return
       }
-      await broadcast('stage-changed', { stage: requestedStage }, session.id)
-      res.json({ ok: true, stage: requestedStage })
+      const revision = readCommitRevision(session)
+      await broadcast('stage-changed', { stage: session.data.stage, revision }, session.id)
+      res.json({ ok: true, stage: session.data.stage, revision })
     } catch (err) {
       handleWriteError(res, 'stage', sessionId, err)
     }
@@ -446,15 +479,11 @@ export default function setupGalleryWalkRoutes(app: GalleryWalkRouteApp, session
     let revieweeId = ''
     try {
       const session = await updateGalleryWalkSession(sessions, sessionId, (draft) => {
-        revieweeId = providedId || generateShortId()
-        let attempts = 0
-        while (draft.data.reviewees[revieweeId] && attempts < MAX_ID_ATTEMPTS) {
-          revieweeId = generateShortId()
-          attempts += 1
-        }
-        if (draft.data.reviewees[revieweeId]) {
+        const allocated = allocateUniqueId(providedId, (id) => Object.hasOwn(draft.data.reviewees, id))
+        if (!allocated) {
           throw new GalleryWalkRefusal(409, 'revieweeId already exists')
         }
+        revieweeId = allocated
         draft.data.reviewees[revieweeId] = projectTitle ? { name, projectTitle } : { name }
       })
       if (!session) {
@@ -519,12 +548,20 @@ export default function setupGalleryWalkRoutes(app: GalleryWalkRouteApp, session
       return
     }
 
-    // Stable across CAS retries of the mutation below.
-    const feedbackId = generateShortId()
+    // Stable across CAS retries of the mutation below (the id changes only if a retry
+    // finds it taken).
+    const preferredFeedbackId = generateShortId()
     const createdAt = Date.now()
     const styleId = normalizeNoteStyleId(body.styleId)
+    // Set by the mutation; its last run is the one that committed.
+    const committed: { entry?: FeedbackEntry } = {}
     try {
       const session = await updateGalleryWalkSession(sessions, sessionId, (draft) => {
+        const takenIds = new Set(draft.data.feedback.map((existing) => existing.id))
+        const feedbackId = allocateUniqueId(preferredFeedbackId, (id) => takenIds.has(id))
+        if (!feedbackId) {
+          throw new GalleryWalkRefusal(409, 'Unable to allocate a feedback id. Please try again.')
+        }
         const reviewer = draft.data.reviewers[reviewerId]
         const entry: FeedbackEntry = {
           id: feedbackId,
@@ -536,14 +573,15 @@ export default function setupGalleryWalkRoutes(app: GalleryWalkRouteApp, session
           styleId,
         }
         draft.data.feedback.push(entry)
+        committed.entry = entry
         draft.data.stats.reviewees[revieweeId] = (draft.data.stats.reviewees[revieweeId] ?? 0) + 1
         draft.data.stats.reviewers[reviewerId] = (draft.data.stats.reviewers[reviewerId] ?? 0) + 1
       })
-      if (!session) {
+      const feedbackEntry = committed.entry
+      if (!session || !feedbackEntry) {
         res.status(404).json({ error: 'invalid session' })
         return
       }
-      const feedbackEntry = session.data.feedback.find((entry) => entry.id === feedbackId)
       await broadcast('feedback-added', { feedback: feedbackEntry }, session.id)
       res.json({ ok: true, feedback: feedbackEntry, stats: session.data.stats })
     } catch (err) {
@@ -577,6 +615,7 @@ export default function setupGalleryWalkRoutes(app: GalleryWalkRouteApp, session
       stats: session.data.stats,
       stage: session.data.stage,
       config: session.data.config,
+      revision: readCommitRevision(session),
     })
   })
 

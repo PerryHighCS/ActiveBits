@@ -9,6 +9,7 @@ import {
   insertOrReplaceFeedbackEntry,
   mergeReviewees,
   resolveGalleryWalkSnapshot,
+  shouldApplyStageUpdate,
   type GalleryWalkSocketMessage,
   type GalleryWalkFeedbackEntry,
 } from './useGalleryWalkSession.js';
@@ -143,4 +144,35 @@ void test('resolveGalleryWalkSnapshot replays messages received during the fetch
   assert.equal(malformed.stage, 'gallery', 'missing snapshot fields default');
   assert.deepEqual(malformed.feedback, []);
   assert.deepEqual(malformed.reviewees, {});
+});
+
+void test('shouldApplyStageUpdate orders stage updates by commit revision', () => {
+  const cases: Array<[number | null, number | null, boolean, string]> = [
+    [5, 6, true, 'newer commit applies'],
+    [5, 5, false, 'same commit is already shown'],
+    [5, 4, false, 'older (delayed) broadcast is ignored'],
+    [0, 1, true, 'first write after creation applies'],
+    [0, 0, false, 'revision zero is a real revision'],
+    [null, 3, true, 'nothing shown with a revision yet'],
+    [3, null, true, 'update without a revision cannot be ordered, so it applies'],
+    [null, null, true, 'neither side has a revision'],
+  ];
+  for (const [current, incoming, expected, label] of cases) {
+    assert.equal(shouldApplyStageUpdate(current, incoming), expected, label);
+  }
+});
+
+void test('resolveGalleryWalkSnapshot ignores a buffered stage change older than the snapshot', () => {
+  const snapshot = { stage: 'review', revision: 7, feedback: [], reviewees: {}, reviewers: {}, config: {} };
+  const title = { current: '', editedLocally: false };
+  const delayed: GalleryWalkSocketMessage = { type: 'stage-changed', payload: { stage: 'gallery', revision: 6 } };
+  const same: GalleryWalkSocketMessage = { type: 'stage-changed', payload: { stage: 'review', revision: 7 } };
+  const newer: GalleryWalkSocketMessage = { type: 'stage-changed', payload: { stage: 'gallery', revision: 9 } };
+
+  assert.equal(resolveGalleryWalkSnapshot(snapshot, [delayed], title).stage, 'review', 'older broadcast ignored');
+  assert.equal(resolveGalleryWalkSnapshot(snapshot, [same], title).stageRevision, 7, 'same commit keeps revision');
+  const afterNewer = resolveGalleryWalkSnapshot(snapshot, [delayed, newer], title);
+  assert.equal(afterNewer.stage, 'gallery', 'newer broadcast applies');
+  assert.equal(afterNewer.stageRevision, 9);
+  assert.equal(resolveGalleryWalkSnapshot(snapshot, [newer, delayed], title).stage, 'gallery', 'older after newer stays ignored');
 });

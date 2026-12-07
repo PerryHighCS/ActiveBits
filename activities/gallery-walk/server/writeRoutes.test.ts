@@ -11,7 +11,7 @@ import {
 } from 'activebits-server/core/sessionEntryParticipants.js'
 import { withSessionWriteLock } from 'activebits-server/core/sessionWriteLock.js'
 import type { ActiveBitsWebSocket, WsConnectionHandler, WsRouter } from '../../../types/websocket.js'
-import setupGalleryWalkRoutes from './routes.js'
+import setupGalleryWalkRoutes, { allocateUniqueId } from './routes.js'
 
 interface RouteRequest {
   params: Record<string, string | undefined>
@@ -324,4 +324,70 @@ void test('registrations interleaved with shared entry-participant handoffs keep
   for (const token of tokens) {
     assert.ok(consumeSessionEntryParticipant(structuredClone(final), token), `handoff token ${token} survived`)
   }
+})
+
+void test('allocateUniqueId never returns a taken id', () => {
+  const taken = new Set(['AAAAAA', 'BBBBBB', 'CCCCCC'])
+  const isTaken = (id: string) => taken.has(id)
+  const sequence = (...ids: string[]) => {
+    let index = 0
+    return () => ids[Math.min(index++, ids.length - 1)] ?? ''
+  }
+
+  assert.equal(allocateUniqueId('DDDDDD', isTaken, sequence('EEEEEE')), 'DDDDDD', 'free preferred id is kept')
+  assert.equal(allocateUniqueId('AAAAAA', isTaken, sequence('EEEEEE')), 'EEEEEE', 'taken preferred id is replaced')
+  assert.equal(allocateUniqueId('', isTaken, sequence('FFFFFF')), 'FFFFFF', 'no preferred id generates one')
+  assert.equal(
+    allocateUniqueId('AAAAAA', isTaken, sequence('BBBBBB', 'CCCCCC', 'GGGGGG')),
+    'GGGGGG',
+    'collisions are retried',
+  )
+  assert.equal(allocateUniqueId('AAAAAA', isTaken, sequence('BBBBBB'), 3), null, 'gives up when every candidate is taken')
+  assert.equal(allocateUniqueId('AAAAAA', isTaken, sequence('BBBBBB'), 0), null, 'zero attempts checks only the preferred id')
+})
+
+void test('feedback responses return the entry this request committed', async () => {
+  const { sessions } = createCasStore({ gw1: createEmptyGalleryWalkSession('gw1') })
+  const app = createMockApp()
+  setupGalleryWalkRoutes(app, sessions, createMockWs())
+
+  const messages = ['first', 'second', 'third']
+  const results = await Promise.all(messages.map((message, index) =>
+    post(app, '/api/gallery-walk/:sessionId/feedback', 'gw1', { revieweeId: 'ST1', reviewerId: `R${index}`, message })))
+
+  results.forEach((res, index) => {
+    const entry = (res.body as { feedback: { message: string; from: string } }).feedback
+    assert.equal(entry.message, messages[index])
+    assert.equal(entry.from, `R${index}`)
+  })
+  const ids = results.map((res) => (res.body as { feedback: { id: string } }).feedback.id)
+  assert.equal(new Set(ids).size, ids.length)
+})
+
+void test('stage broadcasts and snapshots carry increasing commit revisions', async () => {
+  const { sessions } = createCasStore({ gw1: createEmptyGalleryWalkSession('gw1') })
+  const app = createMockApp()
+  const ws = createMockWs()
+  const sent: Array<{ type: string; payload: { stage: string; revision: number } }> = []
+  ws.wss.clients?.add({
+    readyState: 1,
+    sessionId: 'gw1',
+    send(serialized: string) {
+      sent.push(JSON.parse(serialized) as (typeof sent)[number])
+    },
+  } as unknown as ActiveBitsWebSocket)
+  setupGalleryWalkRoutes(app, sessions, ws)
+
+  await post(app, '/api/gallery-walk/:sessionId/stage', 'gw1', { stage: 'review' })
+  await post(app, '/api/gallery-walk/:sessionId/reviewee', 'gw1', { name: 'Ada' })
+  await post(app, '/api/gallery-walk/:sessionId/stage', 'gw1', { stage: 'gallery' })
+
+  const stageMessages = sent.filter((message) => message.type === 'stage-changed')
+  assert.deepEqual(stageMessages.map((message) => message.payload.stage), ['review', 'gallery'])
+  const [first, second] = stageMessages.map((message) => message.payload.revision)
+  assert.ok(typeof first === 'number' && typeof second === 'number' && second > first, 'later commit has a higher revision')
+
+  const snapshot = createMockResponse()
+  await app.handlers.get['/api/gallery-walk/:sessionId/feedback']?.({ params: { sessionId: 'gw1' } }, snapshot)
+  assert.equal((snapshot.body as { revision: number }).revision, second)
 })
