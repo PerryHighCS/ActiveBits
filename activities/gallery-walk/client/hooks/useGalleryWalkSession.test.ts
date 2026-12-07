@@ -8,6 +8,8 @@ import {
   getMessageFeedbackEntry,
   insertOrReplaceFeedbackEntry,
   mergeReviewees,
+  resolveGalleryWalkSnapshot,
+  type GalleryWalkSocketMessage,
   type GalleryWalkFeedbackEntry,
 } from './useGalleryWalkSession.js';
 
@@ -86,4 +88,59 @@ void test('mergeReviewees keeps stations a stale broadcast does not mention', ()
   assert.deepEqual(mergeReviewees(afterOwnRegistration, staleBroadcast), afterOwnRegistration);
   assert.deepEqual(mergeReviewees(afterOwnRegistration, newerBroadcast), newerBroadcast);
   assert.deepEqual(mergeReviewees({}, {}), {});
+});
+
+void test('resolveGalleryWalkSnapshot replays messages received during the fetch and keeps local title edits', () => {
+  const snapshot = {
+    stage: 'gallery',
+    feedback: [{ id: 'f1', message: 'one' }],
+    reviewees: { A1: { name: 'Ada' } },
+    reviewers: { R1: { name: 'Rae' } },
+    config: { title: 'Server title' },
+  };
+  const stageReview: GalleryWalkSocketMessage = { type: 'stage-changed', payload: { stage: 'review' } };
+  const stageGallery: GalleryWalkSocketMessage = { type: 'stage-changed', payload: { stage: 'gallery' } };
+  const newStation: GalleryWalkSocketMessage = { type: 'reviewees-updated', payload: { reviewees: { B2: { name: 'Bo' } } } };
+  const knownFeedback: GalleryWalkSocketMessage = { type: 'feedback-added', payload: { feedback: { id: 'f1', message: 'one' } } };
+  const newFeedback: GalleryWalkSocketMessage = { type: 'feedback-added', payload: { feedback: { id: 'f2', message: 'two' } } };
+  const unknown: GalleryWalkSocketMessage = { type: 'session-ended' };
+  const cleanTitle = { current: 'Old local', editedLocally: false };
+
+  const cases: Array<{
+    label: string;
+    messages: GalleryWalkSocketMessage[];
+    title?: { current: string; editedLocally: boolean };
+    expected: { stage: string; feedbackIds: string[]; stations: string[]; sessionTitle: string };
+  }> = [
+    { label: 'no messages: snapshot as-is', messages: [],
+      expected: { stage: 'gallery', feedbackIds: ['f1'], stations: ['A1'], sessionTitle: 'Server title' } },
+    { label: 'stage change during fetch wins over snapshot stage', messages: [stageReview],
+      expected: { stage: 'review', feedbackIds: ['f1'], stations: ['A1'], sessionTitle: 'Server title' } },
+    { label: 'messages replay in arrival order', messages: [stageReview, stageGallery],
+      expected: { stage: 'gallery', feedbackIds: ['f1'], stations: ['A1'], sessionTitle: 'Server title' } },
+    { label: 'new station and feedback are added', messages: [newStation, newFeedback],
+      expected: { stage: 'gallery', feedbackIds: ['f2', 'f1'], stations: ['A1', 'B2'], sessionTitle: 'Server title' } },
+    { label: 'feedback already in the snapshot is not duplicated', messages: [knownFeedback],
+      expected: { stage: 'gallery', feedbackIds: ['f1'], stations: ['A1'], sessionTitle: 'Server title' } },
+    { label: 'unrelated messages are ignored', messages: [unknown],
+      expected: { stage: 'gallery', feedbackIds: ['f1'], stations: ['A1'], sessionTitle: 'Server title' } },
+    { label: 'locally edited title is kept', messages: [], title: { current: 'Typed by manager', editedLocally: true },
+      expected: { stage: 'gallery', feedbackIds: ['f1'], stations: ['A1'], sessionTitle: 'Typed by manager' } },
+    { label: 'locally edited empty title is kept', messages: [], title: { current: '', editedLocally: true },
+      expected: { stage: 'gallery', feedbackIds: ['f1'], stations: ['A1'], sessionTitle: '' } },
+  ];
+
+  for (const { label, messages, title, expected } of cases) {
+    const resolved = resolveGalleryWalkSnapshot(snapshot, messages, title ?? cleanTitle);
+    assert.equal(resolved.stage, expected.stage, label);
+    assert.deepEqual(resolved.feedback.map((entry) => entry.id), expected.feedbackIds, label);
+    assert.deepEqual(Object.keys(resolved.reviewees).sort(), expected.stations, label);
+    assert.equal(resolved.sessionTitle, expected.sessionTitle, label);
+    assert.deepEqual(resolved.reviewers, { R1: { name: 'Rae' } }, label);
+  }
+
+  const malformed = resolveGalleryWalkSnapshot({}, [], cleanTitle);
+  assert.equal(malformed.stage, 'gallery', 'missing snapshot fields default');
+  assert.deepEqual(malformed.feedback, []);
+  assert.deepEqual(malformed.reviewees, {});
 });

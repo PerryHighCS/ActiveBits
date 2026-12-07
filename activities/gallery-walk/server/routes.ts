@@ -286,6 +286,29 @@ export async function updateGalleryWalkSession(
   }
 }
 
+/**
+ * Reads a session for a snapshot that clients act on (initial/reconnect loads, and a
+ * kiosk deciding whether its saved station still exists). `getStrict` bypasses the
+ * node-local session cache, which can be up to 30 s behind a write made on another
+ * instance; a stale "station missing" answer would make a kiosk register a duplicate.
+ * A failed read throws rather than looking like a missing session.
+ */
+async function readFreshGalleryWalkSession(sessions: SessionStore, sessionId: string): Promise<GalleryWalkSession | null> {
+  const session = typeof sessions.getStrict === 'function'
+    ? await sessions.getStrict(sessionId)
+    : await sessions.get(sessionId)
+  return asGalleryWalkSession(session)
+}
+
+function handleReadError(res: JsonResponse, route: string, sessionId: string, err: unknown): void {
+  console.error('[gallery-walk] Session read failed', {
+    route,
+    sessionId,
+    error: err instanceof Error ? err.message : String(err),
+  })
+  res.status(503).json({ error: 'Session temporarily unavailable. Please try again.' })
+}
+
 function handleWriteError(res: JsonResponse, route: string, sessionId: string, err: unknown): void {
   if (err instanceof GalleryWalkRefusal) {
     res.status(err.status).json({ error: err.message })
@@ -527,7 +550,13 @@ export default function setupGalleryWalkRoutes(app: GalleryWalkRouteApp, session
       return
     }
 
-    const session = asGalleryWalkSession(await sessions.get(sessionId))
+    let session: GalleryWalkSession | null
+    try {
+      session = await readFreshGalleryWalkSession(sessions, sessionId)
+    } catch (err) {
+      handleReadError(res, 'feedback', sessionId, err)
+      return
+    }
     if (!session) {
       res.status(404).json({ error: 'invalid session' })
       return
@@ -550,7 +579,13 @@ export default function setupGalleryWalkRoutes(app: GalleryWalkRouteApp, session
       return
     }
 
-    const session = asGalleryWalkSession(await sessions.get(sessionId))
+    let session: GalleryWalkSession | null
+    try {
+      session = await readFreshGalleryWalkSession(sessions, sessionId)
+    } catch (err) {
+      handleReadError(res, 'feedback-reviewee', sessionId, err)
+      return
+    }
     if (!session) {
       res.status(404).json({ error: 'invalid session' })
       return

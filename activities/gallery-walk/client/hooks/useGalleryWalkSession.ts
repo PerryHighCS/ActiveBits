@@ -58,7 +58,10 @@ export interface UseGalleryWalkSessionResult {
   reviewers: GalleryWalkReviewers;
   setReviewers: Dispatch<SetStateAction<GalleryWalkReviewers>>;
   sessionTitle: string;
+  /** Sets the title from server data (for example a per-reviewee fetch). */
   setSessionTitle: Dispatch<SetStateAction<string>>;
+  /** Sets the title from a local edit; snapshots will no longer overwrite it. */
+  editSessionTitle: (title: string) => void;
   isLoading: boolean;
   error: string | null;
   setError: Dispatch<SetStateAction<string | null>>;
@@ -162,6 +165,64 @@ export function mergeReviewees(
   return { ...previous, ...incoming };
 }
 
+/** The parts of hook state that socket messages update. */
+export interface GalleryWalkLiveState {
+  stage: GalleryWalkStage;
+  feedback: GalleryWalkFeedbackEntry[];
+  reviewees: GalleryWalkReviewees;
+}
+
+/**
+ * Applies one socket message to live state: used to replay messages that arrived
+ * while a snapshot GET was in flight. The live socket handler applies the same
+ * per-field rules (getMessageStage, mergeReviewees, insertOrReplaceFeedbackEntry). Every update is idempotent (stage is
+ * set, stations merge, feedback is replaced by id), so replaying a message the
+ * snapshot already contains is harmless.
+ */
+export function applyGalleryWalkSocketMessage(
+  state: GalleryWalkLiveState,
+  message: GalleryWalkSocketMessage,
+): GalleryWalkLiveState {
+  if (message.type === 'stage-changed') {
+    return { ...state, stage: getMessageStage(message) };
+  }
+  if (message.type === 'reviewees-updated') {
+    return { ...state, reviewees: mergeReviewees(state.reviewees, getMessageReviewees(message)) };
+  }
+  if (message.type === 'feedback-added') {
+    const entry = getMessageFeedbackEntry(message);
+    return entry ? { ...state, feedback: insertOrReplaceFeedbackEntry(state.feedback, entry) } : state;
+  }
+  return state;
+}
+
+/**
+ * Resolves a session snapshot against the socket messages received while it was being
+ * fetched: the snapshot may predate them, so they are replayed on top of it in arrival
+ * order. A title edited locally on this page wins over the snapshot's title (only the
+ * manager changes the title and the server never broadcasts it, so the local value is
+ * the newer one; replacing it would make the manager's autosave post the old title).
+ */
+export function resolveGalleryWalkSnapshot(
+  snapshot: GalleryWalkSessionData,
+  messagesDuringFetch: readonly GalleryWalkSocketMessage[],
+  title: { current: string; editedLocally: boolean },
+): GalleryWalkLiveState & { reviewers: GalleryWalkReviewers; sessionTitle: string } {
+  let live: GalleryWalkLiveState = {
+    stage: resolveStage(snapshot.stage),
+    feedback: normalizeFeedback(snapshot.feedback),
+    reviewees: normalizeReviewees(snapshot.reviewees),
+  };
+  for (const message of messagesDuringFetch) {
+    live = applyGalleryWalkSocketMessage(live, message);
+  }
+  return {
+    ...live,
+    reviewers: normalizeReviewers(snapshot.reviewers),
+    sessionTitle: title.editedLocally ? title.current : resolveTitle(snapshot.config),
+  };
+}
+
 export default function useGalleryWalkSession(
   sessionId: string | null | undefined,
   options: UseGalleryWalkSessionOptions = {},
@@ -193,12 +254,48 @@ export default function useGalleryWalkSession(
     setIsLoading(false);
   }, [initialData]);
 
-  const applySnapshot = useCallback((data: GalleryWalkSessionData) => {
-    setStage(resolveStage(data.stage));
-    setFeedback(normalizeFeedback(data.feedback));
-    setReviewees(normalizeReviewees(data.reviewees));
-    setReviewers(normalizeReviewers(data.reviewers));
-    setSessionTitle(resolveTitle(data.config));
+  const titleRef = useRef(sessionTitle);
+  titleRef.current = sessionTitle;
+  const titleEditedLocallyRef = useRef(false);
+  // Messages received while a snapshot GET is in flight; null when none is.
+  const snapshotBufferRef = useRef<GalleryWalkSocketMessage[] | null>(null);
+  const snapshotSeqRef = useRef(0);
+
+  useEffect(() => {
+    titleEditedLocallyRef.current = false;
+  }, [sessionId]);
+
+  const editSessionTitle = useCallback((title: string) => {
+    titleEditedLocallyRef.current = true;
+    setSessionTitle(title);
+  }, []);
+
+  /**
+   * Fetches the session snapshot and applies it with the socket messages that arrived
+   * meanwhile replayed on top. Only the newest of overlapping fetches is applied.
+   * Throws on failure.
+   */
+  const loadSnapshot = useCallback(async (id: string) => {
+    snapshotSeqRef.current += 1;
+    const seq = snapshotSeqRef.current;
+    snapshotBufferRef.current = [];
+    try {
+      const res = await fetch(`/api/gallery-walk/${id}/feedback`);
+      if (!res.ok) throw new Error(`Failed to load session data (status ${res.status})`);
+      const data = (await res.json()) as GalleryWalkSessionData;
+      if (seq !== snapshotSeqRef.current) return;
+      const resolved = resolveGalleryWalkSnapshot(data, snapshotBufferRef.current ?? [], {
+        current: titleRef.current,
+        editedLocally: titleEditedLocallyRef.current,
+      });
+      setStage(resolved.stage);
+      setFeedback(resolved.feedback);
+      setReviewees(resolved.reviewees);
+      setReviewers(resolved.reviewers);
+      setSessionTitle(resolved.sessionTitle);
+    } finally {
+      if (seq === snapshotSeqRef.current) snapshotBufferRef.current = null;
+    }
   }, []);
 
   const refresh = useCallback(async () => {
@@ -215,32 +312,24 @@ export default function useGalleryWalkSession(
     setIsLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/gallery-walk/${sessionId}/feedback`);
-      if (!res.ok) {
-        throw new Error('Failed to load session data');
-      }
-
-      const data = (await res.json()) as GalleryWalkSessionData;
-      applySnapshot(data);
+      await loadSnapshot(sessionId);
     } catch (err) {
       setError(resolveErrorMessage(err));
     } finally {
       setIsLoading(false);
     }
-  }, [sessionId, applySnapshot]);
+  }, [sessionId, loadSnapshot]);
 
   // Broadcasts sent while the socket was down are not replayed, so after a
   // reconnect re-read the session quietly (no loading/error flicker).
   const resyncAfterReconnect = useCallback(async () => {
     if (!sessionId) return;
     try {
-      const res = await fetch(`/api/gallery-walk/${sessionId}/feedback`);
-      if (!res.ok) throw new Error(`status ${res.status}`);
-      applySnapshot((await res.json()) as GalleryWalkSessionData);
+      await loadSnapshot(sessionId);
     } catch (err) {
       console.warn('Gallery walk resync after reconnect failed', err);
     }
-  }, [sessionId, applySnapshot]);
+  }, [sessionId, loadSnapshot]);
 
   useEffect(() => {
     void refresh();
@@ -253,25 +342,15 @@ export default function useGalleryWalkSession(
     if (!message) return;
 
     setLastMessage(message);
+    snapshotBufferRef.current?.push(message);
+    // Same per-field rules as applyGalleryWalkSocketMessage, applied to split state.
     if (message.type === 'stage-changed') {
       setStage(getMessageStage(message));
-      return;
-    }
-
-    if (message.type === 'session-ended') {
-      return;
-    }
-
-    if (message.type === 'reviewees-updated') {
+    } else if (message.type === 'reviewees-updated') {
       setReviewees((prev) => mergeReviewees(prev, getMessageReviewees(message)));
-      return;
-    }
-
-    if (message.type === 'feedback-added') {
+    } else if (message.type === 'feedback-added') {
       const entry = getMessageFeedbackEntry(message);
-      if (entry) {
-        setFeedback((prev) => insertOrReplaceFeedbackEntry(prev, entry));
-      }
+      if (entry) setFeedback((prev) => insertOrReplaceFeedbackEntry(prev, entry));
     }
   }, []);
 
@@ -310,6 +389,7 @@ export default function useGalleryWalkSession(
     setReviewers,
     sessionTitle,
     setSessionTitle,
+    editSessionTitle,
     isLoading,
     error,
     setError,

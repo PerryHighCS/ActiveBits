@@ -32,7 +32,7 @@ export default function ManagerPage() {
     reviewees,
     reviewers,
     sessionTitle,
-    setSessionTitle,
+    editSessionTitle,
     isLoading,
     error,
     setError,
@@ -283,7 +283,7 @@ export default function ManagerPage() {
               <div className="flex-1 space-y-4">
                 <TitleEditor
                   value={sessionTitle}
-                  onChange={setSessionTitle}
+                  onChange={editSessionTitle}
                   isSaving={isSavingTitle}
                   error={titleSaveError}
                 />

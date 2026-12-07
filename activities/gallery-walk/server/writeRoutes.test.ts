@@ -242,3 +242,51 @@ void test('write routes answer 500 and log when the store fails', async () => {
   assert.equal(res.statusCode, 500)
   assert.deepEqual(res.body, { error: 'Unable to save changes. Please try again.' })
 })
+
+async function getReviewee(app: ReturnType<typeof createMockApp>, sessionId: string, revieweeId: string) {
+  const res = createMockResponse()
+  await app.handlers.get['/api/gallery-walk/:sessionId/feedback/:revieweeId']?.({ params: { sessionId, revieweeId } }, res)
+  return res
+}
+
+void test('station lookups bypass a stale cached session read', async () => {
+  const fresh = createEmptyGalleryWalkSession('gw1')
+  ;(fresh.data as unknown as StoredData).reviewees = { ABC123: { name: 'Ada' } }
+  const { sessions } = createCasStore({ gw1: fresh })
+  // A cached copy on this instance predates the registration made on another one.
+  const stale = createEmptyGalleryWalkSession('gw1')
+  sessions.get = async () => structuredClone(stale)
+  sessions.getStrict = async () => structuredClone(fresh)
+  const app = createMockApp()
+  setupGalleryWalkRoutes(app, sessions, createMockWs())
+
+  const station = await getReviewee(app, 'gw1', 'ABC123')
+  assert.equal(station.statusCode, 200)
+  assert.deepEqual((station.body as { reviewee: unknown }).reviewee, { name: 'Ada' })
+
+  const snapshot = createMockResponse()
+  await app.handlers.get['/api/gallery-walk/:sessionId/feedback']?.({ params: { sessionId: 'gw1' } }, snapshot)
+  assert.deepEqual(Object.keys((snapshot.body as StoredData).reviewees), ['ABC123'])
+
+  const missing = await getReviewee(app, 'gw1', 'ZZZZZZ')
+  assert.equal(missing.statusCode, 200)
+  assert.equal((missing.body as { reviewee: unknown }).reviewee, null)
+})
+
+void test('station lookups answer 503, not a missing station, when the fresh read fails', async () => {
+  console.log('[TEST] Expecting "[gallery-walk] Session read failed" error logs below')
+  const { sessions } = createCasStore({ gw1: createEmptyGalleryWalkSession('gw1') })
+  sessions.getStrict = async () => {
+    throw new Error('[TEST] simulated store outage')
+  }
+  const app = createMockApp()
+  setupGalleryWalkRoutes(app, sessions, createMockWs())
+
+  const station = await getReviewee(app, 'gw1', 'ABC123')
+  assert.equal(station.statusCode, 503)
+  assert.equal((station.body as { reviewee?: unknown }).reviewee, undefined)
+
+  const snapshot = createMockResponse()
+  await app.handlers.get['/api/gallery-walk/:sessionId/feedback']?.({ params: { sessionId: 'gw1' } }, snapshot)
+  assert.equal(snapshot.statusCode, 503)
+})
