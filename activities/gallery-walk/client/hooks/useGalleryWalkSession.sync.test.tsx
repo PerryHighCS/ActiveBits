@@ -172,3 +172,65 @@ void test('when the first socket attempt fails, the first successful open catche
     restore()
   }
 })
+
+void test('a snapshot requested before a reconnect cannot clear the warning that reconnect set', async () => {
+  const restore = installEnvironment()
+  const server = installSnapshotServer()
+  const answer = globalThis.fetch
+  // While `hold` is set, the next request waits until the test releases it.
+  const held: { hold: boolean; release: (() => void) | null } = { hold: false, release: null }
+  globalThis.fetch = (async (...args: Parameters<typeof fetch>) => {
+    if (held.hold) {
+      held.hold = false
+      await new Promise<void>((resolve) => {
+        held.release = resolve
+      })
+      return new Response(snapshotBody('gallery', 1), { status: 200 })
+    }
+    return answer(...args)
+  }) as typeof fetch
+
+  try {
+    console.log('[TEST] Expecting "Gallery walk resync after reconnect failed" warnings below')
+    const testingLibrary = await import('@testing-library/react')
+    const { default: useGalleryWalkSession } = await import('./useGalleryWalkSession.js')
+    const { act, renderHook, waitFor } = testingLibrary
+
+    const { result, unmount } = renderHook(() => useGalleryWalkSession('S1', { resyncRetryBaseMs: 1 }))
+    try {
+      await waitFor(() => assert.equal(result.current.isLoading, false))
+      const socket = TestWebSocket.instances.at(-1)
+      assert.ok(socket)
+
+      // A refresh starts and stalls; then the socket reconnects and its resync fails.
+      held.hold = true
+      let stalled: Promise<void> = Promise.resolve()
+      act(() => {
+        stalled = result.current.refresh()
+      })
+      await waitFor(() => assert.ok(held.release, 'the refresh request is in flight'))
+      server.fail = true
+      act(() => socket.emitOpen())
+      await waitFor(() => assert.ok(result.current.syncWarning))
+
+      // The stalled refresh now succeeds, but it was read before the gap: the warning stays.
+      await act(async () => {
+        held.release?.()
+        await stalled
+      })
+      assert.ok(result.current.syncWarning, 'an older snapshot does not hide the warning')
+
+      // A refresh started after the latest open does cover the gap and clears it.
+      server.fail = false
+      await act(async () => {
+        await result.current.refresh()
+      })
+      assert.equal(result.current.syncWarning, null)
+    } finally {
+      unmount()
+      testingLibrary.cleanup()
+    }
+  } finally {
+    restore()
+  }
+})

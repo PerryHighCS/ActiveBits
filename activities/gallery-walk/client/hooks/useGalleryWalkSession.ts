@@ -361,6 +361,17 @@ const RESYNC_RETRY_BASE_MS = 1000;
 const SYNC_WARNING = 'Some updates may be missing after a connection drop. Reload the page to catch up.';
 
 /**
+ * Whether a successful snapshot may clear the sync warning. The warning means a
+ * connection gap may have missed updates; only a snapshot requested at or after the
+ * latest socket open (`requestGeneration === latestGeneration`) was read after that gap.
+ * An older request can finish late, after a failed resync set the warning, and must
+ * not hide it.
+ */
+export function shouldClearSyncWarning(requestGeneration: number, latestGeneration: number): boolean {
+  return requestGeneration === latestGeneration;
+}
+
+/**
  * Whether the manager should autosave the title: only for a local edit made in the
  * session now shown. A title set by a snapshot or by a session reset is never saved
  * (saving the reset's empty title could erase the next session's title). An
@@ -423,14 +434,23 @@ export default function useGalleryWalkSession(
   }, [sessionId]);
 
   /** Fetches a session snapshot and applies it through the reducer. Throws on failure. */
+  // Counts successful socket opens. A snapshot request remembers the count when it
+  // starts: only one started at or after the latest open can vouch that nothing from
+  // the last connection gap is missing.
+  const socketOpenGenerationRef = useRef(0);
+
   const loadSnapshot = useCallback(async (id: string) => {
+    const openGeneration = socketOpenGenerationRef.current;
     const res = await fetch(`/api/gallery-walk/${id}/feedback`);
     if (!res.ok) throw new Error(`Failed to load session data (status ${res.status})`);
     const data = (await res.json()) as GalleryWalkSessionData;
     if (sessionIdRef.current !== id) return;
+    // Any snapshot is applied (the reducer orders it), but only one that started after
+    // the latest open covers the gap a failed resync warned about.
     dispatch({ type: 'snapshot', data, sessionId: id });
-    // A successful load catches up on anything a failed resync missed.
-    setSyncWarning(null);
+    if (shouldClearSyncWarning(openGeneration, socketOpenGenerationRef.current)) {
+      setSyncWarning(null);
+    }
   }, []);
 
   const refresh = useCallback(async () => {
@@ -497,6 +517,7 @@ export default function useGalleryWalkSession(
   // (an initial attempt that failed before opening, or the gap before the first open)
   // would otherwise be missed until the next reconnect.
   const handleWsOpen = useCallback(() => {
+    socketOpenGenerationRef.current += 1;
     void resyncOnSocketOpen();
   }, [resyncOnSocketOpen]);
 

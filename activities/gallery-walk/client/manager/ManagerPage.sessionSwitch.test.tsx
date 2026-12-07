@@ -181,3 +181,65 @@ void test('a stage reply from the previous session is ignored after switching se
     restore()
   }
 })
+
+void test('a title save aborted by a session switch does not leave the next session "Saving…"', async () => {
+  const restore = installEnvironment()
+  let titlePostStarted = false
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url === '/api/gallery-walk/S1/title' && init?.method === 'POST') {
+      titlePostStarted = true
+      // The save hangs until the page aborts it.
+      return await new Promise<Response>((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+      })
+    }
+    if (url === '/api/gallery-walk/S1/feedback') {
+      return new Response(JSON.stringify({ stage: 'gallery', revision: 3, config: { title: 'Alpha' } }), { status: 200 })
+    }
+    if (url === '/api/gallery-walk/S2/feedback') {
+      return new Response(JSON.stringify({ stage: 'gallery', revision: 2, config: { title: 'Beta' } }), { status: 200 })
+    }
+    return new Response(JSON.stringify({}), { status: 200 })
+  }) as typeof fetch
+
+  try {
+    const testingLibrary = await import('@testing-library/react')
+    const router = await import('react-router')
+    const { default: ManagerPage } = await import('./ManagerPage.js')
+    const memoryRouter = router.createMemoryRouter(
+      [{ path: '/manage/gallery-walk/:sessionId', element: <ManagerPage /> }],
+      { initialEntries: ['/manage/gallery-walk/S1'] },
+    )
+    const rendered = testingLibrary.render(<router.RouterProvider router={memoryRouter} />)
+    try {
+      const titleInput = () => rendered.getByLabelText('Session title') as HTMLInputElement
+      await testingLibrary.waitFor(() => assert.equal(titleInput().value, 'Alpha'))
+
+      // Edit S1's title and let its save start (and hang).
+      testingLibrary.fireEvent.change(titleInput(), { target: { value: 'Alpha 2' } })
+      await testingLibrary.act(async () => {
+        await sleep(AUTOSAVE_WINDOW_MS)
+      })
+      assert.ok(titlePostStarted, 'the S1 title save is in flight')
+      assert.equal(rendered.queryAllByText('Saving…').length, 1)
+
+      // Switch to S2: the S1 save is aborted, and S2 has no save of its own.
+      await testingLibrary.act(async () => {
+        await memoryRouter.navigate('/manage/gallery-walk/S2')
+      })
+      await testingLibrary.waitFor(() => assert.equal(titleInput().value, 'Beta'))
+      await testingLibrary.act(async () => {
+        await sleep(20)
+      })
+      assert.equal(rendered.queryAllByText('Saving…').length, 0, 'S2 does not show the aborted S1 save')
+      assert.equal(rendered.queryAllByText('Saved').length, 1)
+    } finally {
+      rendered.unmount()
+      testingLibrary.cleanup()
+    }
+  } finally {
+    restore()
+  }
+})

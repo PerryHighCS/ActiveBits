@@ -26,7 +26,7 @@ Each fix was a local patch: buffering, fetch sequencing, a ref holding the stage
 - **Session scope:** every action carries the session it came from, and the reducer drops actions from any other session. A late reply after a session switch can't show the old session's data or raise the new session's revision floor.
 - **Failure behaviour:**
   - If the initial load fails, the hook sets `error`.
-  - A resync on every socket open (the first included) retries with backoff. After the last failed attempt it sets `syncWarning` (separate from action `error`), which the next successful load clears.
+  - A resync on every socket open (the first included) retries with backoff. After the last failed attempt it sets `syncWarning` (separate from action `error`), which the next successful load requested since the latest open clears (`shouldClearSyncWarning`).
   - A failed fetch never clears state.
 - **Assumption:** a Gallery Walk session id is never reused with its revision reset to 0. There is no persistent permalink and no reset route. If one is ever added, snapshots must also carry `created`, and a change of incarnation must reset the record.
 
@@ -42,3 +42,4 @@ Each fix was a local patch: buffering, fetch sequencing, a ref holding the stage
 - [x] Promote the final contract to `.agent/knowledge/data-contracts.md`.
 - [x] Session-scoped title edits and autosave (`shouldAutosaveTitle`); a separate `syncWarning` that clears on recovery (review round 5).
 - [x] Session-scoped actions; resync on every socket open (review round 6).
+- [x] Only a snapshot requested since the latest socket open clears `syncWarning`; the manager resets title save status when no save runs (review round 7).

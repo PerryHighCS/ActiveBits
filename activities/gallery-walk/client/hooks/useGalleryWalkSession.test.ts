@@ -13,6 +13,7 @@ import {
   createGalleryWalkSessionState,
   galleryWalkSessionReducer,
   shouldAutosaveTitle,
+  shouldClearSyncWarning,
   type GalleryWalkSessionAction,
   type GalleryWalkSessionState,
   type GalleryWalkFeedbackEntry,
@@ -224,6 +225,18 @@ void test('shouldAutosaveTitle saves only a local edit made in the shown session
   ];
   for (const [sessionId, edit, expected, label] of cases) {
     assert.equal(shouldAutosaveTitle(sessionId, edit), expected, label);
+  }
+});
+
+void test('shouldClearSyncWarning trusts only a snapshot requested since the latest socket open', () => {
+  const cases: Array<[number, number, boolean, string]> = [
+    [0, 0, true, 'initial load, socket never opened'],
+    [3, 3, true, 'requested after the latest open'],
+    [2, 3, false, 'requested before a reconnect whose resync may have failed'],
+    [0, 5, false, 'requested long before several reconnects'],
+  ];
+  for (const [requested, latest, expected, label] of cases) {
+    assert.equal(shouldClearSyncWarning(requested, latest), expected, label);
   }
 });
 

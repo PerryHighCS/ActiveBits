@@ -52,7 +52,13 @@ export default function ManagerPage() {
   // Autosave only a local edit made in the session now shown (shouldAutosaveTitle):
   // titles from snapshots or a session-switch reset are never posted back.
   useEffect(() => {
-    if (sessionId == null || !shouldAutosaveTitle(sessionId, localTitleEdit)) return undefined;
+    if (sessionId == null || !shouldAutosaveTitle(sessionId, localTitleEdit)) {
+      // No save runs for this session (no local edit here). A save aborted by a session
+      // switch never reaches its own reset, so clear its status and error here.
+      setIsSavingTitle(false);
+      setTitleSaveError(null);
+      return undefined;
+    }
 
     const controller = new AbortController();
     const timeout = setTimeout(async () => {
