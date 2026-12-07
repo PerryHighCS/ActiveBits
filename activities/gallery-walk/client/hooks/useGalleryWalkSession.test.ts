@@ -8,9 +8,12 @@ import {
   getMessageFeedbackEntry,
   insertOrReplaceFeedbackEntry,
   mergeReviewees,
-  resolveGalleryWalkSnapshot,
-  shouldApplyStageUpdate,
-  type GalleryWalkSocketMessage,
+  isNewerCommit,
+  mergeFeedbackEntries,
+  createGalleryWalkSessionState,
+  galleryWalkSessionReducer,
+  type GalleryWalkSessionAction,
+  type GalleryWalkSessionState,
   type GalleryWalkFeedbackEntry,
 } from './useGalleryWalkSession.js';
 
@@ -91,66 +94,11 @@ void test('mergeReviewees keeps stations a stale broadcast does not mention', ()
   assert.deepEqual(mergeReviewees({}, {}), {});
 });
 
-void test('resolveGalleryWalkSnapshot replays messages received during the fetch and keeps local title edits', () => {
-  const snapshot = {
-    stage: 'gallery',
-    feedback: [{ id: 'f1', message: 'one' }],
-    reviewees: { A1: { name: 'Ada' } },
-    reviewers: { R1: { name: 'Rae' } },
-    config: { title: 'Server title' },
-  };
-  const stageReview: GalleryWalkSocketMessage = { type: 'stage-changed', payload: { stage: 'review' } };
-  const stageGallery: GalleryWalkSocketMessage = { type: 'stage-changed', payload: { stage: 'gallery' } };
-  const newStation: GalleryWalkSocketMessage = { type: 'reviewees-updated', payload: { reviewees: { B2: { name: 'Bo' } } } };
-  const knownFeedback: GalleryWalkSocketMessage = { type: 'feedback-added', payload: { feedback: { id: 'f1', message: 'one' } } };
-  const newFeedback: GalleryWalkSocketMessage = { type: 'feedback-added', payload: { feedback: { id: 'f2', message: 'two' } } };
-  const unknown: GalleryWalkSocketMessage = { type: 'session-ended' };
-  const cleanTitle = { current: 'Old local', editedLocally: false };
-
-  const cases: Array<{
-    label: string;
-    messages: GalleryWalkSocketMessage[];
-    title?: { current: string; editedLocally: boolean };
-    expected: { stage: string; feedbackIds: string[]; stations: string[]; sessionTitle: string };
-  }> = [
-    { label: 'no messages: snapshot as-is', messages: [],
-      expected: { stage: 'gallery', feedbackIds: ['f1'], stations: ['A1'], sessionTitle: 'Server title' } },
-    { label: 'stage change during fetch wins over snapshot stage', messages: [stageReview],
-      expected: { stage: 'review', feedbackIds: ['f1'], stations: ['A1'], sessionTitle: 'Server title' } },
-    { label: 'messages replay in arrival order', messages: [stageReview, stageGallery],
-      expected: { stage: 'gallery', feedbackIds: ['f1'], stations: ['A1'], sessionTitle: 'Server title' } },
-    { label: 'new station and feedback are added', messages: [newStation, newFeedback],
-      expected: { stage: 'gallery', feedbackIds: ['f2', 'f1'], stations: ['A1', 'B2'], sessionTitle: 'Server title' } },
-    { label: 'feedback already in the snapshot is not duplicated', messages: [knownFeedback],
-      expected: { stage: 'gallery', feedbackIds: ['f1'], stations: ['A1'], sessionTitle: 'Server title' } },
-    { label: 'unrelated messages are ignored', messages: [unknown],
-      expected: { stage: 'gallery', feedbackIds: ['f1'], stations: ['A1'], sessionTitle: 'Server title' } },
-    { label: 'locally edited title is kept', messages: [], title: { current: 'Typed by manager', editedLocally: true },
-      expected: { stage: 'gallery', feedbackIds: ['f1'], stations: ['A1'], sessionTitle: 'Typed by manager' } },
-    { label: 'locally edited empty title is kept', messages: [], title: { current: '', editedLocally: true },
-      expected: { stage: 'gallery', feedbackIds: ['f1'], stations: ['A1'], sessionTitle: '' } },
-  ];
-
-  for (const { label, messages, title, expected } of cases) {
-    const resolved = resolveGalleryWalkSnapshot(snapshot, messages, title ?? cleanTitle);
-    assert.equal(resolved.stage, expected.stage, label);
-    assert.deepEqual(resolved.feedback.map((entry) => entry.id), expected.feedbackIds, label);
-    assert.deepEqual(Object.keys(resolved.reviewees).sort(), expected.stations, label);
-    assert.equal(resolved.sessionTitle, expected.sessionTitle, label);
-    assert.deepEqual(resolved.reviewers, { R1: { name: 'Rae' } }, label);
-  }
-
-  const malformed = resolveGalleryWalkSnapshot({}, [], cleanTitle);
-  assert.equal(malformed.stage, 'gallery', 'missing snapshot fields default');
-  assert.deepEqual(malformed.feedback, []);
-  assert.deepEqual(malformed.reviewees, {});
-});
-
-void test('shouldApplyStageUpdate orders stage updates by commit revision', () => {
+void test('isNewerCommit orders updates by commit revision', () => {
   const cases: Array<[number | null, number | null, boolean, string]> = [
     [5, 6, true, 'newer commit applies'],
     [5, 5, false, 'same commit is already shown'],
-    [5, 4, false, 'older (delayed) broadcast is ignored'],
+    [5, 4, false, 'older (delayed) update is ignored'],
     [0, 1, true, 'first write after creation applies'],
     [0, 0, false, 'revision zero is a real revision'],
     [null, 3, true, 'nothing shown with a revision yet'],
@@ -158,21 +106,92 @@ void test('shouldApplyStageUpdate orders stage updates by commit revision', () =
     [null, null, true, 'neither side has a revision'],
   ];
   for (const [current, incoming, expected, label] of cases) {
-    assert.equal(shouldApplyStageUpdate(current, incoming), expected, label);
+    assert.equal(isNewerCommit(current, incoming), expected, label);
   }
 });
 
-void test('resolveGalleryWalkSnapshot ignores a buffered stage change older than the snapshot', () => {
-  const snapshot = { stage: 'review', revision: 7, feedback: [], reviewees: {}, reviewers: {}, config: {} };
-  const title = { current: '', editedLocally: false };
-  const delayed: GalleryWalkSocketMessage = { type: 'stage-changed', payload: { stage: 'gallery', revision: 6 } };
-  const same: GalleryWalkSocketMessage = { type: 'stage-changed', payload: { stage: 'review', revision: 7 } };
-  const newer: GalleryWalkSocketMessage = { type: 'stage-changed', payload: { stage: 'gallery', revision: 9 } };
+void test('mergeFeedbackEntries never drops an entry already shown', () => {
+  const f1 = { id: 'f1', message: 'one' };
+  const f2 = { id: 'f2', message: 'two' };
+  const f2Edited = { id: 'f2', message: 'two (server copy)' };
+  const f3 = { id: 'f3', message: 'three' };
 
-  assert.equal(resolveGalleryWalkSnapshot(snapshot, [delayed], title).stage, 'review', 'older broadcast ignored');
-  assert.equal(resolveGalleryWalkSnapshot(snapshot, [same], title).stageRevision, 7, 'same commit keeps revision');
-  const afterNewer = resolveGalleryWalkSnapshot(snapshot, [delayed, newer], title);
-  assert.equal(afterNewer.stage, 'gallery', 'newer broadcast applies');
-  assert.equal(afterNewer.stageRevision, 9);
-  assert.equal(resolveGalleryWalkSnapshot(snapshot, [newer, delayed], title).stage, 'gallery', 'older after newer stays ignored');
+  assert.deepEqual(mergeFeedbackEntries([f2, f1], [f1, f2, f3]).map((e) => e.id), ['f1', 'f2', 'f3'], 'superset replaces');
+  assert.deepEqual(mergeFeedbackEntries([f3, f1], []).map((e) => e.id), ['f3', 'f1'], 'empty (older) response keeps all');
+  assert.deepEqual(mergeFeedbackEntries([f3], [f1]).map((e) => e.id), ['f3', 'f1'], 'newer live entry stays in front');
+  assert.equal(mergeFeedbackEntries([f2], [f2Edited])[0]?.message, 'two (server copy)', 'same id takes the server copy');
+  assert.deepEqual(mergeFeedbackEntries([], []), []);
+});
+
+void test('galleryWalkSessionReducer applies every source with one ordering rule', () => {
+  const base = (): GalleryWalkSessionState => galleryWalkSessionReducer(createGalleryWalkSessionState(), {
+    type: 'snapshot',
+    data: {
+      stage: 'review',
+      revision: 7,
+      feedback: [{ id: 'f1', message: 'one' }],
+      reviewees: { A1: { name: 'Ada' } },
+      reviewers: { R1: { name: 'Rae' } },
+      config: { title: 'Server title' },
+    },
+  });
+  const run = (...actions: GalleryWalkSessionAction[]) => actions.reduce(galleryWalkSessionReducer, base());
+  const stageMessage = (stage: string, revision?: number): GalleryWalkSessionAction => ({
+    type: 'message',
+    message: { type: 'stage-changed', payload: revision == null ? { stage } : { stage, revision } },
+  });
+
+  const cases: Array<{ label: string; state: GalleryWalkSessionState; expect: Partial<{
+    stage: string; feedbackIds: string[]; stations: string[]; reviewers: string[]; title: string;
+  }> }> = [
+    // ordinary
+    { label: 'newer stage broadcast applies', state: run(stageMessage('gallery', 9)), expect: { stage: 'gallery' } },
+    { label: 'newer stage reply applies', state: run({ type: 'stage', stage: 'gallery', revision: 8 }), expect: { stage: 'gallery' } },
+    { label: 'new station merges', state: run({ type: 'message', message: { type: 'reviewees-updated', payload: { reviewees: { B2: { name: 'Bo' } } } } }),
+      expect: { stations: ['A1', 'B2'] } },
+    { label: 'new feedback is added in front', state: run({ type: 'message', message: { type: 'feedback-added', payload: { feedback: { id: 'f2', message: 'two' } } } }),
+      expect: { feedbackIds: ['f2', 'f1'] } },
+    { label: 'registration reply adds its station', state: run({ type: 'reviewees', reviewees: { C3: { name: 'Cy' } } }),
+      expect: { stations: ['A1', 'C3'] } },
+    // boundary: same and older revisions
+    { label: 'same-revision stage broadcast keeps state', state: run(stageMessage('gallery', 7)), expect: { stage: 'review' } },
+    { label: 'delayed older stage broadcast is ignored', state: run(stageMessage('gallery', 6)), expect: { stage: 'review' } },
+    { label: 'late older stage reply cannot undo a newer broadcast',
+      state: run(stageMessage('gallery', 9), { type: 'stage', stage: 'review', revision: 8 }), expect: { stage: 'gallery' } },
+    { label: 'older snapshot after a newer one keeps newer values but merges collections',
+      state: run({ type: 'snapshot', data: { stage: 'gallery', revision: 5, feedback: [{ id: 'f0', message: 'zero' }],
+        reviewees: { Z9: { name: 'Zed' } }, reviewers: {}, config: { title: 'Old title' } } }),
+      expect: { stage: 'review', title: 'Server title', reviewers: ['R1'], stations: ['A1', 'Z9'], feedbackIds: ['f1', 'f0'] } },
+    { label: 'older empty snapshot cannot remove stations or notes',
+      state: run({ type: 'snapshot', data: { stage: 'review', revision: 3, feedback: [], reviewees: {} } }),
+      expect: { stations: ['A1'], feedbackIds: ['f1'] } },
+    { label: 'newer snapshot replaces reviewers and title',
+      state: run({ type: 'snapshot', data: { stage: 'review', revision: 10, reviewers: { R2: { name: 'Ro' } }, config: { title: 'New title' } } }),
+      expect: { reviewers: ['R2'], title: 'New title' } },
+    // missing revision
+    { label: 'stage broadcast without a revision applies', state: run(stageMessage('gallery')), expect: { stage: 'gallery' } },
+    // title conflicts
+    { label: 'server title older than shown is ignored', state: run({ type: 'server-title', title: 'Old', revision: 6 }), expect: { title: 'Server title' } },
+    { label: 'server title newer than shown applies', state: run({ type: 'server-title', title: 'Renamed', revision: 8 }), expect: { title: 'Renamed' } },
+    { label: 'local edit wins over a newer snapshot title',
+      state: run({ type: 'local-title', title: 'Typed' }, { type: 'snapshot', data: { revision: 20, config: { title: 'Server' } } }),
+      expect: { title: 'Typed' } },
+    { label: 'local edit wins over a newer server title',
+      state: run({ type: 'local-title', title: '' }, { type: 'server-title', title: 'Server', revision: 20 }), expect: { title: '' } },
+    // reset
+    { label: 'reset starts an empty record', state: run({ type: 'reset', data: null }),
+      expect: { stage: 'gallery', stations: [], feedbackIds: [], reviewers: [], title: '' } },
+  ];
+
+  for (const { label, state, expect } of cases) {
+    if (expect.stage != null) assert.equal(state.stage, expect.stage, label);
+    if (expect.feedbackIds) assert.deepEqual(state.feedback.map((entry) => entry.id), expect.feedbackIds, label);
+    if (expect.stations) assert.deepEqual(Object.keys(state.reviewees).sort(), expect.stations, label);
+    if (expect.reviewers) assert.deepEqual(Object.keys(state.reviewers).sort(), expect.reviewers, label);
+    if (expect.title != null) assert.equal(state.sessionTitle, expect.title, label);
+  }
+
+  const reset = galleryWalkSessionReducer(run({ type: 'local-title', title: 'Typed' }), { type: 'reset', data: null });
+  assert.equal(reset.titleEditedLocally, false, 'reset clears the local-edit mark');
+  assert.equal(reset.stageRevision, null, 'reset clears revisions');
 });

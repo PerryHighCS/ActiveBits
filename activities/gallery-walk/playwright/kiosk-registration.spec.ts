@@ -137,4 +137,65 @@ test.describe('gallery walk kiosk registration', () => {
 
     await expect(page.getByText('Missed while offline')).toBeVisible({ timeout: 15_000 })
   })
+
+  test('an older station response arriving after a reconnect does not erase recovered notes', async ({ page, request }) => {
+    const sessionId = await createGalleryWalkSession(request)
+    const base = `/api/gallery-walk/${encodeURIComponent(sessionId)}`
+
+    let dropFeedback = false
+    let connections = 0
+    const pageSockets: Array<{ close: () => Promise<void> }> = []
+    console.log('[TEST] Holding the first station request and dropping feedback-added to reorder responses.')
+    await page.routeWebSocket(/\/ws\/gallery-walk/, (ws) => {
+      connections += 1
+      pageSockets.push(ws)
+      const server = ws.connectToServer()
+      server.onMessage((message) => {
+        if (dropFeedback && typeof message === 'string' && message.includes('feedback-added')) return
+        ws.send(message)
+      })
+    })
+
+    // Hold the first per-station request; later ones go through.
+    const held: { release?: (body: string) => void } = {}
+    let stationRequests = 0
+    await page.route(/\/api\/gallery-walk\/[^/]+\/feedback\/[^/]+$/, async (route) => {
+      stationRequests += 1
+      if (stationRequests > 1) {
+        await route.continue()
+        return
+      }
+      const body = await new Promise<string>((resolve) => {
+        held.release = resolve
+      })
+      await route.fulfill({ status: 200, contentType: 'application/json', body })
+    })
+
+    await page.goto(`/${encodeURIComponent(sessionId)}`)
+    await page.getByLabel('Your name(s)').fill('Kiosk Student')
+    await page.getByRole('button', { name: 'Save and continue' }).click()
+    await expect(page.getByText('Scan this QR code to leave feedback.')).toBeVisible()
+    const snapshot = await (await request.get(`${base}/feedback`)).json() as FeedbackSnapshot
+    const revieweeId = Object.keys(snapshot.reviewees)[0] ?? ''
+
+    expect((await request.post(`${base}/stage`, { data: { stage: 'review' } })).ok()).toBe(true)
+    await expect.poll(() => stationRequests).toBe(1)
+
+    dropFeedback = true
+    expect((await request.post(`${base}/feedback`, {
+      data: { revieweeId, reviewerId: 'REVIEWER1', message: 'Recovered after reconnect' },
+    })).ok()).toBe(true)
+    const connectionsBefore = connections
+    dropFeedback = false
+    await pageSockets[pageSockets.length - 1]?.close()
+    await expect.poll(() => connections, { timeout: 15_000 }).toBeGreaterThan(connectionsBefore)
+    await expect(page.getByText('Recovered after reconnect')).toBeVisible({ timeout: 15_000 })
+
+    // The held request now answers with the older, empty list; let React commit it.
+    const heldResponse = page.waitForResponse((response) => /\/feedback\/[^/]+$/.test(new URL(response.url()).pathname))
+    held.release?.(JSON.stringify({ feedback: [], reviewee: { name: 'Kiosk Student' }, reviewers: {}, stage: 'review', config: {}, revision: 0 }))
+    await heldResponse
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await expect(page.getByText('Recovered after reconnect')).toBeVisible()
+  })
 })

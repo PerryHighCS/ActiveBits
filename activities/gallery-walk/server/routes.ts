@@ -651,6 +651,7 @@ export default function setupGalleryWalkRoutes(app: GalleryWalkRouteApp, session
       reviewers: session.data.reviewers,
       stage: session.data.stage,
       config: session.data.config,
+      revision: readCommitRevision(session),
     })
   })
 

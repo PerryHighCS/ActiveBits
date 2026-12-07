@@ -14,6 +14,7 @@ import useGalleryWalkSession, {
     type GalleryWalkRevieweeRecord,
     getMessageFeedbackEntry,
     getMessageReviewees,
+    mergeFeedbackEntries,
 } from '../hooks/useGalleryWalkSession.js';
 import { resolveStoredRevieweeDecision } from './kioskRegistration.js';
 
@@ -43,6 +44,7 @@ interface ReviewerSaveResponse {
 
 interface RevieweeFeedbackResponse {
   feedback?: GalleryWalkFeedbackEntry[];
+  revision?: unknown;
   reviewee?: GalleryWalkRevieweeRecord;
   config?: { title?: string };
 }
@@ -85,16 +87,23 @@ function GalleryWalkLiveStudentPage({ sessionData }: StudentPageProps) {
   const [localFormNotice, setLocalFormNotice] = useState<string | null>(null);
   const [stageChangePending, setStageChangePending] = useState(false);
   const [showFeedbackView, setShowFeedbackView] = useState(() => (sessionData?.data?.stage || 'gallery') === 'review');
-  const [revieweeFeedback, setRevieweeFeedback] = useState<GalleryWalkFeedbackEntry[]>([]);
+  // This station's notes, keyed by the station they belong to so a response for a
+  // station no longer shown cannot leak in. Merged by id (feedback is add-only), so an
+  // older response arriving after a newer one cannot remove a note.
+  const [stationFeedback, setStationFeedback] = useState<{
+    revieweeId: string | null;
+    entries: GalleryWalkFeedbackEntry[];
+  }>({ revieweeId: null, entries: [] });
   const [isLoadingFeedback, setIsLoadingFeedback] = useState(false);
+  const pendingFeedbackRequestsRef = useRef(0);
   const [localStyleId, setLocalStyleId] = useState(DEFAULT_NOTE_STYLE_ID);
 
   const {
     stage,
     reviewees,
-    setReviewees,
+    addReviewees,
     sessionTitle,
-    setSessionTitle,
+    applyServerTitle,
     lastMessage,
     reconnectResyncCount,
   } = useGalleryWalkSession(sessionId, { initialData: sessionData?.data });
@@ -108,6 +117,11 @@ function GalleryWalkLiveStudentPage({ sessionData }: StudentPageProps) {
     const record = reviewees[revieweeId];
     if (record) setRevieweeRecord(record);
   }, [revieweeId, reviewees]);
+
+  const revieweeFeedback = useMemo(
+    () => (stationFeedback.revieweeId === revieweeId ? stationFeedback.entries : []),
+    [stationFeedback, revieweeId],
+  );
 
   const studentReviewees = useMemo<Record<string, GalleryWalkRevieweeRecord>>(() => {
     if (revieweeId == null) return {};
@@ -242,22 +256,33 @@ function GalleryWalkLiveStudentPage({ sessionData }: StudentPageProps) {
     }
   }, [isReviewerMode, reviewerStoragePrefix]);
 
+  const revieweeIdRef = useRef(revieweeId);
+  revieweeIdRef.current = revieweeId;
+
   const fetchRevieweeFeedback = useCallback(async () => {
     if (sessionId == null || revieweeId == null) return;
+    const requestedId = revieweeId;
+    pendingFeedbackRequestsRef.current += 1;
+    setIsLoadingFeedback(true);
     try {
-      setIsLoadingFeedback(true);
-      const res = await fetch(`/api/gallery-walk/${sessionId}/feedback/${revieweeId}`);
+      const res = await fetch(`/api/gallery-walk/${sessionId}/feedback/${encodeURIComponent(requestedId)}`);
       if (res.ok !== true) throw new Error('Failed to fetch feedback');
       const data = (await res.json()) as RevieweeFeedbackResponse;
-      setRevieweeFeedback(Array.isArray(data.feedback) ? data.feedback : []);
+      if (revieweeIdRef.current !== requestedId) return;
+      const incoming = Array.isArray(data.feedback) ? data.feedback : [];
+      setStationFeedback((prev) => ({
+        revieweeId: requestedId,
+        entries: prev.revieweeId === requestedId ? mergeFeedbackEntries(prev.entries, incoming) : incoming,
+      }));
       if (data.reviewee) setRevieweeRecord(data.reviewee);
-      if (data.config?.title) setSessionTitle(data.config.title);
+      if (data.config?.title) applyServerTitle(data.config.title, data.revision);
     } catch (err) {
       console.error('Failed to fetch reviewee feedback', err);
     } finally {
-      setIsLoadingFeedback(false);
+      pendingFeedbackRequestsRef.current -= 1;
+      if (pendingFeedbackRequestsRef.current === 0) setIsLoadingFeedback(false);
     }
-  }, [sessionId, revieweeId, setSessionTitle]);
+  }, [sessionId, revieweeId, applyServerTitle]);
 
   useEffect(() => {
     if (showFeedbackView) {
@@ -315,7 +340,7 @@ function GalleryWalkLiveStudentPage({ sessionData }: StudentPageProps) {
       setRevieweeRecord(latestRecord);
       // Stations are never removed, so merging keeps whichever of the reply or a
       // websocket broadcast arrived first.
-      setReviewees((prev) => ({ ...prev, ...(data.reviewees ?? {}), [assignedId]: latestRecord }));
+      addReviewees({ ...(data.reviewees ?? {}), [assignedId]: latestRecord });
     } catch (err) {
       setRegistrationError(getErrorMessage(err, 'Unable to register'));
     } finally {

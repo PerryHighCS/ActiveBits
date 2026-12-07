@@ -1,0 +1,41 @@
+# Gallery Walk client session state: one owner, one ordering rule
+
+Status: active (PR #413)
+
+## Why
+
+Four review rounds on PR #413 found ordering defects in the Gallery Walk client:
+- a kiosk reset by a stale reviewee list;
+- a reconnect snapshot reverting newer socket updates;
+- a delayed stage broadcast undoing a newer snapshot;
+- a superseded fetch leaving the manager empty;
+- a stage HTTP reply bypassing the revision check;
+- an older per-station response erasing recovered notes.
+
+Each fix was a local patch: buffering, fetch sequencing, a ref holding the stage revision. Meanwhile several writers kept changing the same state through raw setters. The root cause is that no single owner orders updates from four sources: snapshots, socket messages, HTTP replies and the kiosk's per-station fetch. This plan replaces the patches with one contract.
+
+## Contract
+
+- **Owner:** `activities/gallery-walk/client/hooks/useGalleryWalkSession.ts`, through `galleryWalkSessionReducer` (exported and tested with a decision table). All server-sourced state is one record managed by `useReducer`. Pages change it only through the hook's named actions, never through raw setters.
+- **Add-only collections:** stations (`reviewees`) and `feedback` have no removal route. Every source merges them (stations by id, feedback by id), so a response cannot remove anything, whatever order it arrives in. Fetches need no sequencing or buffering.
+- **Replaceable values:** `stage`, `reviewers` (names can be re-saved) and `sessionTitle` carry the session commit revision (`mutationRevision`, advanced by every atomic Gallery Walk write).
+  - An update applies only if its revision is newer than the revision of the value already shown (`isNewerCommit`).
+  - An update without a revision cannot be ordered, so it applies.
+  - A title edited locally on the manager page always wins over a server title.
+- **Kiosk per-station notes:** `StudentPage` keeps its notes from `GET /feedback/:revieweeId`. It merges them by id with the same helper, and ignores a response for a station it no longer shows.
+- **Failure behaviour:**
+  - If the initial load fails, the hook sets `error`.
+  - A reconnect resync retries with backoff and sets `error` only after the last attempt fails.
+  - A failed fetch never clears state.
+- **Assumption:** a Gallery Walk session id is never reused with its revision reset to 0. There is no persistent permalink and no reset route. If one is ever added, snapshots must also carry `created`, and a change of incarnation must reset the record.
+
+## Checklist
+
+- [x] Server: `GET /feedback`, `GET /feedback/:revieweeId`, the stage reply and `stage-changed` carry `revision`.
+- [x] Hook: single reducer record; actions for snapshot, socket message, stage reply, added stations, server title, local title.
+- [x] Remove the buffering, fetch sequencing and stage-revision ref patches.
+- [x] ManagerPage: the stage reply goes through `applyStageReply`.
+- [x] StudentPage: per-station notes are merged by id, a stale station is ignored, and the title goes through `applyServerTitle`.
+- [x] Reconnect resync retries with backoff and exposes a final failure.
+- [x] Decision-table tests for the reducer, covering ordinary, boundary, missing and conflicting inputs.
+- [x] Promote the final contract to `.agent/knowledge/data-contracts.md`.

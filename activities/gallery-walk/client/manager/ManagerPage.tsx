@@ -27,7 +27,7 @@ export default function ManagerPage() {
 
   const {
     stage,
-    setStage,
+    applyStageReply,
     feedback,
     reviewees,
     reviewers,
@@ -101,8 +101,9 @@ export default function ManagerPage() {
       if (res.ok !== true) {
         throw new Error('Failed to update stage');
       }
-      const data = (await res.json()) as { stage?: string };
-      setStage(data.stage || nextStage);
+      const data = (await res.json()) as { stage?: string; revision?: unknown };
+      // Ordered by commit revision with stage broadcasts: a late reply cannot undo a newer stage.
+      applyStageReply(data.stage || nextStage, data.revision);
     } catch (err) {
       setError(getErrorMessage(err, 'Failed to update stage'));
     }
