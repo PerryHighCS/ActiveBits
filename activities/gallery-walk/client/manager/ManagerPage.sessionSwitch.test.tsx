@@ -122,3 +122,62 @@ void test('switching sessions never autosaves a title; a local edit (even empty)
     restore()
   }
 })
+
+void test('a stage reply from the previous session is ignored after switching sessions', async () => {
+  const restore = installEnvironment()
+  let releaseStageReply: (() => void) | null = null
+  const stageReplyReady = new Promise<void>((resolve) => {
+    releaseStageReply = resolve
+  })
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url === '/api/gallery-walk/S1/stage' && init?.method === 'POST') {
+      await stageReplyReady // S1's reply is delayed past the session switch
+      return new Response(JSON.stringify({ ok: true, stage: 'review', revision: 100 }), { status: 200 })
+    }
+    if (url === '/api/gallery-walk/S1/feedback') {
+      return new Response(JSON.stringify({ stage: 'gallery', revision: 3, config: { title: 'Alpha' } }), { status: 200 })
+    }
+    if (url === '/api/gallery-walk/S2/feedback') {
+      return new Response(JSON.stringify({ stage: 'gallery', revision: 2, config: { title: 'Beta' } }), { status: 200 })
+    }
+    return new Response(JSON.stringify({}), { status: 200 })
+  }) as typeof fetch
+
+  try {
+    const testingLibrary = await import('@testing-library/react')
+    const router = await import('react-router')
+    const { default: ManagerPage } = await import('./ManagerPage.js')
+    const memoryRouter = router.createMemoryRouter(
+      [{ path: '/manage/gallery-walk/:sessionId', element: <ManagerPage /> }],
+      { initialEntries: ['/manage/gallery-walk/S1'] },
+    )
+    const rendered = testingLibrary.render(<router.RouterProvider router={memoryRouter} />)
+    try {
+      const titleInput = () => rendered.getByLabelText('Session title') as HTMLInputElement
+      await testingLibrary.waitFor(() => assert.equal(titleInput().value, 'Alpha'))
+
+      // Ask S1 to switch to review; its reply is held.
+      testingLibrary.fireEvent.click(rendered.getByRole('button', { name: 'Switch to Feedback review mode' }))
+
+      await testingLibrary.act(async () => {
+        await memoryRouter.navigate('/manage/gallery-walk/S2')
+      })
+      await testingLibrary.waitFor(() => assert.equal(titleInput().value, 'Beta'))
+
+      // S1's reply (revision 100) arrives after S2's snapshot (revision 2): it must not
+      // change S2's stage or block S2's later updates.
+      await testingLibrary.act(async () => {
+        releaseStageReply?.()
+        await sleep(20)
+      })
+      assert.equal(rendered.queryAllByRole('button', { name: 'Switch to Feedback review mode' }).length, 1, 'S2 still shows gallery mode')
+    } finally {
+      rendered.unmount()
+      testingLibrary.cleanup()
+    }
+  } finally {
+    restore()
+  }
+})

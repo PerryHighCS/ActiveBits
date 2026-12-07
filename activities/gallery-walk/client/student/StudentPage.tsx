@@ -105,7 +105,7 @@ function GalleryWalkLiveStudentPage({ sessionData }: StudentPageProps) {
     sessionTitle,
     applyServerTitle,
     lastMessage,
-    reconnectResyncCount,
+    socketResyncCount,
   } = useGalleryWalkSession(sessionId, { initialData: sessionData?.data });
   const registrationInFlightRef = useRef(false);
 
@@ -290,15 +290,15 @@ function GalleryWalkLiveStudentPage({ sessionData }: StudentPageProps) {
     }
   }, [showFeedbackView, fetchRevieweeFeedback]);
 
-  // Feedback added while the socket was down is not replayed, so after a reconnect
+  // Feedback added while the socket was down is not replayed, so after each socket-open
   // resync reload this station's notes if they are showing.
   const showFeedbackViewRef = useRef(showFeedbackView);
   showFeedbackViewRef.current = showFeedbackView;
   useEffect(() => {
-    if (reconnectResyncCount > 0 && showFeedbackViewRef.current) {
+    if (socketResyncCount > 0 && showFeedbackViewRef.current) {
       void fetchRevieweeFeedback();
     }
-  }, [reconnectResyncCount, fetchRevieweeFeedback]);
+  }, [socketResyncCount, fetchRevieweeFeedback]);
 
   const handleRevieweeRegistration = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();

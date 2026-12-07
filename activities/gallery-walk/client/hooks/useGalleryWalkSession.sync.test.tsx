@@ -66,17 +66,21 @@ const snapshotBody = (stage: string, revision: number) => JSON.stringify({
   config: { title: 'Critique' },
 })
 
-void test('a failed reconnect resync shows a sync warning that the next successful resync clears', async () => {
-  const restore = installEnvironment()
-  let failSnapshots = false
-  let snapshotCalls = 0
+function installSnapshotServer() {
+  const server = { stage: 'gallery', revision: 1, fail: false, calls: 0 }
   globalThis.fetch = (async () => {
-    snapshotCalls += 1
-    if (failSnapshots) {
+    server.calls += 1
+    if (server.fail) {
       return new Response(JSON.stringify({ error: '[TEST] unavailable' }), { status: 503 })
     }
-    return new Response(snapshotBody(snapshotCalls > 1 ? 'review' : 'gallery', snapshotCalls), { status: 200 })
+    return new Response(snapshotBody(server.stage, server.revision), { status: 200 })
   }) as typeof fetch
+  return server
+}
+
+void test('a failed socket resync shows a sync warning that the next successful resync clears', async () => {
+  const restore = installEnvironment()
+  const server = installSnapshotServer()
 
   try {
     console.log('[TEST] Expecting "Gallery walk resync after reconnect failed" warnings below')
@@ -92,26 +96,74 @@ void test('a failed reconnect resync shows a sync warning that the next successf
 
       const socket = TestWebSocket.instances.at(-1)
       assert.ok(socket, 'the hook opened a socket')
-      act(() => socket.emitOpen()) // first open: no resync
+      // The first open also resyncs: changes made before the subscription are caught up.
+      server.stage = 'review'
+      server.revision = 2
+      act(() => socket.emitOpen())
+      await waitFor(() => assert.equal(result.current.socketResyncCount, 1))
+      assert.equal(result.current.stage, 'review')
 
       // A reconnect whose resync fails every attempt sets the warning, not `error`.
-      failSnapshots = true
-      const callsBefore = snapshotCalls
+      server.fail = true
+      const callsBefore = server.calls
       act(() => socket.emitOpen())
       await waitFor(() => assert.ok(result.current.syncWarning))
-      assert.equal(snapshotCalls - callsBefore, 4, 'retried 4 times before giving up')
+      assert.equal(server.calls - callsBefore, 4, 'retried 4 times before giving up')
       assert.equal(result.current.error, null, 'action errors are separate')
 
       // An action error set meanwhile must survive the warning being cleared.
       act(() => result.current.setError('Failed to update stage'))
 
       // The next reconnect succeeds: updates are caught up and the warning clears.
-      failSnapshots = false
+      server.fail = false
+      server.stage = 'gallery'
+      server.revision = 3
       act(() => socket.emitOpen())
       await waitFor(() => assert.equal(result.current.syncWarning, null))
-      assert.equal(result.current.stage, 'review')
-      assert.equal(result.current.reconnectResyncCount, 1)
+      assert.equal(result.current.stage, 'gallery')
+      assert.equal(result.current.socketResyncCount, 2)
       assert.equal(result.current.error, 'Failed to update stage')
+    } finally {
+      unmount()
+      testingLibrary.cleanup()
+    }
+  } finally {
+    restore()
+  }
+})
+
+void test('when the first socket attempt fails, the first successful open catches up', async () => {
+  const restore = installEnvironment()
+  const server = installSnapshotServer()
+
+  try {
+    const testingLibrary = await import('@testing-library/react')
+    const { default: useGalleryWalkSession } = await import('./useGalleryWalkSession.js')
+    const { act, renderHook, waitFor } = testingLibrary
+
+    const { result, unmount } = renderHook(() => useGalleryWalkSession('S1', { resyncRetryBaseMs: 1 }))
+    try {
+      await waitFor(() => assert.equal(result.current.isLoading, false))
+      assert.equal(result.current.stage, 'gallery')
+
+      // The first attempt closes without ever opening; meanwhile the stage changes
+      // (its broadcast is lost because nothing was subscribed).
+      const first = TestWebSocket.instances.at(-1)
+      assert.ok(first)
+      server.stage = 'review'
+      server.revision = 2
+      act(() => {
+        first.readyState = 3
+        first.onclose?.({ code: 1006, reason: '' })
+      })
+
+      // The hook reconnects (after its reconnect delay); the first successful open resyncs.
+      await waitFor(() => assert.ok(TestWebSocket.instances.length > 1), { timeout: 5000 })
+      const second = TestWebSocket.instances.at(-1)
+      assert.ok(second && second !== first)
+      act(() => second.emitOpen())
+      await waitFor(() => assert.equal(result.current.stage, 'review'))
+      assert.equal(result.current.socketResyncCount, 1)
     } finally {
       unmount()
       testingLibrary.cleanup()

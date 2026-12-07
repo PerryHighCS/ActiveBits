@@ -87,11 +87,11 @@ export interface UseGalleryWalkSessionResult {
   refresh: () => Promise<void>;
   lastMessage: GalleryWalkSocketMessage | null;
   /**
-   * Increments after each successful resync following a websocket reconnect. Views
-   * holding data the hook does not own (the kiosk's per-station feedback) refetch on
-   * change, since messages sent while the socket was down are not replayed.
+   * Increments after each successful resync on a websocket open (first open and every
+   * reconnect). Views holding data the hook does not own (the kiosk's per-station
+   * feedback) refetch on change, since broadcasts missed before the open are not replayed.
    */
-  reconnectResyncCount: number;
+  socketResyncCount: number;
 }
 
 interface BrowserLocationLike {
@@ -230,6 +230,8 @@ export function isNewerCommit(current: number | null, incoming: number | null): 
  * source; replaceable values carry the commit revision they were read at.
  */
 export interface GalleryWalkSessionState {
+  /** The session this record belongs to; actions from any other session are ignored. */
+  sessionId: string | null;
   stage: GalleryWalkStage;
   stageRevision: number | null;
   feedback: GalleryWalkFeedbackEntry[];
@@ -242,18 +244,30 @@ export interface GalleryWalkSessionState {
   localTitleEdit: GalleryWalkLocalTitleEdit | null;
 }
 
-export type GalleryWalkSessionAction =
+/**
+ * Every action names the session it came from (the session the request or socket was
+ * for). An async result that arrives after the page switched sessions is dropped, so
+ * it can neither show another session's data nor raise the revision floor that the
+ * new session's own updates are ordered against.
+ */
+export type GalleryWalkSessionAction = { sessionId: string | null } & (
   | { type: 'snapshot'; data: GalleryWalkSessionData }
   | { type: 'message'; message: GalleryWalkSocketMessage }
   | { type: 'stage'; stage: unknown; revision: unknown }
   | { type: 'reviewees'; reviewees: GalleryWalkReviewees }
   | { type: 'server-title'; title: string; revision: unknown }
-  | { type: 'local-title'; title: string; sessionId: string }
-  | { type: 'reset'; data: GalleryWalkSessionData | null };
+  | { type: 'local-title'; title: string }
+  /** Starts a new record for `sessionId` (on mount and on every session change). */
+  | { type: 'reset'; data: GalleryWalkSessionData | null }
+);
 
-export function createGalleryWalkSessionState(data: GalleryWalkSessionData | null = null): GalleryWalkSessionState {
+export function createGalleryWalkSessionState(
+  data: GalleryWalkSessionData | null = null,
+  sessionId: string | null = null,
+): GalleryWalkSessionState {
   const revision = resolveCommitRevision(data?.revision);
   return {
+    sessionId,
     stage: resolveStage(data?.stage),
     stageRevision: revision,
     feedback: normalizeFeedback(data?.feedback),
@@ -287,6 +301,12 @@ export function galleryWalkSessionReducer(
   state: GalleryWalkSessionState,
   action: GalleryWalkSessionAction,
 ): GalleryWalkSessionState {
+  if (action.type === 'reset') {
+    return createGalleryWalkSessionState(action.data, action.sessionId);
+  }
+  if (action.sessionId !== state.sessionId) {
+    return state;
+  }
   switch (action.type) {
     case 'snapshot': {
       const { data } = action;
@@ -322,6 +342,7 @@ export function galleryWalkSessionReducer(
     case 'server-title':
       return applyTitle(state, action.title, action.revision);
     case 'local-title':
+      if (action.sessionId == null) return state;
       return {
         ...state,
         sessionTitle: action.title,
@@ -330,8 +351,6 @@ export function galleryWalkSessionReducer(
           version: state.localTitleEdit?.sessionId === action.sessionId ? state.localTitleEdit.version + 1 : 1,
         },
       };
-    case 'reset':
-      return createGalleryWalkSessionState(action.data);
     default:
       return state;
   }
@@ -360,12 +379,16 @@ export default function useGalleryWalkSession(
 ): UseGalleryWalkSessionResult {
   const { initialData = null, resyncRetryBaseMs = RESYNC_RETRY_BASE_MS } = options;
 
-  const [state, dispatch] = useReducer(galleryWalkSessionReducer, initialData, createGalleryWalkSessionState);
+  const [state, dispatch] = useReducer(
+    galleryWalkSessionReducer,
+    null,
+    () => createGalleryWalkSessionState(initialData, sessionId ?? null),
+  );
   const [isLoading, setIsLoading] = useState<boolean>(!initialData);
   const [error, setError] = useState<string | null>(null);
   const [syncWarning, setSyncWarning] = useState<string | null>(null);
   const [lastMessage, setLastMessage] = useState<GalleryWalkSocketMessage | null>(null);
-  const [reconnectResyncCount, setReconnectResyncCount] = useState(0);
+  const [socketResyncCount, setSocketResyncCount] = useState(0);
 
   // State belongs to one session: a different session starts from an empty record
   // (merging add-only collections across sessions would mix their stations).
@@ -373,13 +396,13 @@ export default function useGalleryWalkSession(
   useEffect(() => {
     if (sessionIdRef.current === sessionId) return;
     sessionIdRef.current = sessionId;
-    dispatch({ type: 'reset', data: null });
+    dispatch({ type: 'reset', data: null, sessionId: sessionId ?? null });
     setSyncWarning(null);
   }, [sessionId]);
 
   useEffect(() => {
     if (!initialData) return;
-    dispatch({ type: 'snapshot', data: initialData });
+    dispatch({ type: 'snapshot', data: initialData, sessionId: sessionIdRef.current ?? null });
     setIsLoading(false);
   }, [initialData]);
 
@@ -387,15 +410,17 @@ export default function useGalleryWalkSession(
     if (!sessionId) return;
     dispatch({ type: 'local-title', title, sessionId });
   }, [sessionId]);
+  // These are called after an awaited request; each captures the session it was
+  // created for, so a reply that outlives a session switch is dropped by the reducer.
   const applyStageReply = useCallback((stage: string, revision: unknown) => {
-    dispatch({ type: 'stage', stage, revision });
-  }, []);
+    dispatch({ type: 'stage', stage, revision, sessionId: sessionId ?? null });
+  }, [sessionId]);
   const addReviewees = useCallback((reviewees: GalleryWalkReviewees) => {
-    dispatch({ type: 'reviewees', reviewees });
-  }, []);
+    dispatch({ type: 'reviewees', reviewees, sessionId: sessionId ?? null });
+  }, [sessionId]);
   const applyServerTitle = useCallback((title: string, revision: unknown) => {
-    dispatch({ type: 'server-title', title, revision });
-  }, []);
+    dispatch({ type: 'server-title', title, revision, sessionId: sessionId ?? null });
+  }, [sessionId]);
 
   /** Fetches a session snapshot and applies it through the reducer. Throws on failure. */
   const loadSnapshot = useCallback(async (id: string) => {
@@ -403,14 +428,14 @@ export default function useGalleryWalkSession(
     if (!res.ok) throw new Error(`Failed to load session data (status ${res.status})`);
     const data = (await res.json()) as GalleryWalkSessionData;
     if (sessionIdRef.current !== id) return;
-    dispatch({ type: 'snapshot', data });
+    dispatch({ type: 'snapshot', data, sessionId: id });
     // A successful load catches up on anything a failed resync missed.
     setSyncWarning(null);
   }, []);
 
   const refresh = useCallback(async () => {
     if (!sessionId) {
-      dispatch({ type: 'reset', data: null });
+      dispatch({ type: 'reset', data: null, sessionId: null });
       setIsLoading(false);
       return;
     }
@@ -426,20 +451,20 @@ export default function useGalleryWalkSession(
     }
   }, [sessionId, loadSnapshot]);
 
-  // Broadcasts sent while the socket was down are not replayed, so after a reconnect
-  // re-read the session quietly, retrying with backoff; only a final failure is shown.
+  // Broadcasts sent while the socket was not subscribed are not replayed, so on every
+  // open re-read the session quietly, retrying with backoff; only a final failure is shown.
   const resyncTokenRef = useRef(0);
   useEffect(() => () => {
     resyncTokenRef.current += 1;
   }, [sessionId]);
-  const resyncAfterReconnect = useCallback(async () => {
+  const resyncOnSocketOpen = useCallback(async () => {
     if (!sessionId) return;
     resyncTokenRef.current += 1;
     const token = resyncTokenRef.current;
     for (let attempt = 1; attempt <= RESYNC_ATTEMPTS; attempt += 1) {
       try {
         await loadSnapshot(sessionId);
-        setReconnectResyncCount((count) => count + 1);
+        setSocketResyncCount((count) => count + 1);
         return;
       } catch (err) {
         if (token !== resyncTokenRef.current) return;
@@ -464,19 +489,16 @@ export default function useGalleryWalkSession(
     const message = parseGalleryWalkSocketMessage(event.data);
     if (!message) return;
     setLastMessage(message);
-    dispatch({ type: 'message', message });
+    dispatch({ type: 'message', message, sessionId: sessionIdRef.current ?? null });
   }, []);
 
-  const hasOpenedRef = useRef(false);
-  useEffect(() => {
-    hasOpenedRef.current = false;
-  }, [sessionId]);
+  // Resync on every successful open, the first included: the server does not replay
+  // broadcasts, so anything committed between the last snapshot and this subscription
+  // (an initial attempt that failed before opening, or the gap before the first open)
+  // would otherwise be missed until the next reconnect.
   const handleWsOpen = useCallback(() => {
-    if (hasOpenedRef.current) {
-      void resyncAfterReconnect();
-    }
-    hasOpenedRef.current = true;
-  }, [resyncAfterReconnect]);
+    void resyncOnSocketOpen();
+  }, [resyncOnSocketOpen]);
 
   const { connect: connectWs, disconnect: disconnectWs } = useResilientWebSocket({
     buildUrl: buildWsUrl,
@@ -508,6 +530,6 @@ export default function useGalleryWalkSession(
     setError,
     refresh,
     lastMessage,
-    reconnectResyncCount,
+    socketResyncCount,
   };
 }

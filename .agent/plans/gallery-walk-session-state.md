@@ -23,9 +23,10 @@ Each fix was a local patch: buffering, fetch sequencing, a ref holding the stage
   - An update without a revision cannot be ordered, so it applies.
   - A title edited locally on the manager page always wins over a server title. The edit records its session, and the manager autosaves only an edit made in the session now shown (`shouldAutosaveTitle`).
 - **Kiosk per-station notes:** `StudentPage` keeps its notes from `GET /feedback/:revieweeId`. It merges them by id with the same helper, and ignores a response for a station it no longer shows.
+- **Session scope:** every action carries the session it came from, and the reducer drops actions from any other session. A late reply after a session switch can't show the old session's data or raise the new session's revision floor.
 - **Failure behaviour:**
   - If the initial load fails, the hook sets `error`.
-  - A reconnect resync retries with backoff. After the last failed attempt it sets `syncWarning` (separate from action `error`), which the next successful load clears.
+  - A resync on every socket open (the first included) retries with backoff. After the last failed attempt it sets `syncWarning` (separate from action `error`), which the next successful load clears.
   - A failed fetch never clears state.
 - **Assumption:** a Gallery Walk session id is never reused with its revision reset to 0. There is no persistent permalink and no reset route. If one is ever added, snapshots must also carry `created`, and a change of incarnation must reset the record.
 
@@ -40,3 +41,4 @@ Each fix was a local patch: buffering, fetch sequencing, a ref holding the stage
 - [x] Decision-table tests for the reducer, covering ordinary, boundary, missing and conflicting inputs.
 - [x] Promote the final contract to `.agent/knowledge/data-contracts.md`.
 - [x] Session-scoped title edits and autosave (`shouldAutosaveTitle`); a separate `syncWarning` that clears on recovery (review round 5).
+- [x] Session-scoped actions; resync on every socket open (review round 6).

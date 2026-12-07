@@ -125,7 +125,8 @@ void test('mergeFeedbackEntries never drops an entry already shown', () => {
 });
 
 void test('galleryWalkSessionReducer applies every source with one ordering rule', () => {
-  const base = (): GalleryWalkSessionState => galleryWalkSessionReducer(createGalleryWalkSessionState(), {
+  const base = (): GalleryWalkSessionState => galleryWalkSessionReducer(createGalleryWalkSessionState(null, 'S1'), {
+    sessionId: 'S1',
     type: 'snapshot',
     data: {
       stage: 'review',
@@ -138,6 +139,7 @@ void test('galleryWalkSessionReducer applies every source with one ordering rule
   });
   const run = (...actions: GalleryWalkSessionAction[]) => actions.reduce(galleryWalkSessionReducer, base());
   const stageMessage = (stage: string, revision?: number): GalleryWalkSessionAction => ({
+    sessionId: 'S1',
     type: 'message',
     message: { type: 'stage-changed', payload: revision == null ? { stage } : { stage, revision } },
   });
@@ -147,40 +149,40 @@ void test('galleryWalkSessionReducer applies every source with one ordering rule
   }> }> = [
     // ordinary
     { label: 'newer stage broadcast applies', state: run(stageMessage('gallery', 9)), expect: { stage: 'gallery' } },
-    { label: 'newer stage reply applies', state: run({ type: 'stage', stage: 'gallery', revision: 8 }), expect: { stage: 'gallery' } },
-    { label: 'new station merges', state: run({ type: 'message', message: { type: 'reviewees-updated', payload: { reviewees: { B2: { name: 'Bo' } } } } }),
+    { label: 'newer stage reply applies', state: run({ sessionId: 'S1', type: 'stage', stage: 'gallery', revision: 8 }), expect: { stage: 'gallery' } },
+    { label: 'new station merges', state: run({ sessionId: 'S1', type: 'message', message: { type: 'reviewees-updated', payload: { reviewees: { B2: { name: 'Bo' } } } } }),
       expect: { stations: ['A1', 'B2'] } },
-    { label: 'new feedback is added in front', state: run({ type: 'message', message: { type: 'feedback-added', payload: { feedback: { id: 'f2', message: 'two' } } } }),
+    { label: 'new feedback is added in front', state: run({ sessionId: 'S1', type: 'message', message: { type: 'feedback-added', payload: { feedback: { id: 'f2', message: 'two' } } } }),
       expect: { feedbackIds: ['f2', 'f1'] } },
-    { label: 'registration reply adds its station', state: run({ type: 'reviewees', reviewees: { C3: { name: 'Cy' } } }),
+    { label: 'registration reply adds its station', state: run({ sessionId: 'S1', type: 'reviewees', reviewees: { C3: { name: 'Cy' } } }),
       expect: { stations: ['A1', 'C3'] } },
     // boundary: same and older revisions
     { label: 'same-revision stage broadcast keeps state', state: run(stageMessage('gallery', 7)), expect: { stage: 'review' } },
     { label: 'delayed older stage broadcast is ignored', state: run(stageMessage('gallery', 6)), expect: { stage: 'review' } },
     { label: 'late older stage reply cannot undo a newer broadcast',
-      state: run(stageMessage('gallery', 9), { type: 'stage', stage: 'review', revision: 8 }), expect: { stage: 'gallery' } },
+      state: run(stageMessage('gallery', 9), { sessionId: 'S1', type: 'stage', stage: 'review', revision: 8 }), expect: { stage: 'gallery' } },
     { label: 'older snapshot after a newer one keeps newer values but merges collections',
-      state: run({ type: 'snapshot', data: { stage: 'gallery', revision: 5, feedback: [{ id: 'f0', message: 'zero' }],
+      state: run({ sessionId: 'S1', type: 'snapshot', data: { stage: 'gallery', revision: 5, feedback: [{ id: 'f0', message: 'zero' }],
         reviewees: { Z9: { name: 'Zed' } }, reviewers: {}, config: { title: 'Old title' } } }),
       expect: { stage: 'review', title: 'Server title', reviewers: ['R1'], stations: ['A1', 'Z9'], feedbackIds: ['f1', 'f0'] } },
     { label: 'older empty snapshot cannot remove stations or notes',
-      state: run({ type: 'snapshot', data: { stage: 'review', revision: 3, feedback: [], reviewees: {} } }),
+      state: run({ sessionId: 'S1', type: 'snapshot', data: { stage: 'review', revision: 3, feedback: [], reviewees: {} } }),
       expect: { stations: ['A1'], feedbackIds: ['f1'] } },
     { label: 'newer snapshot replaces reviewers and title',
-      state: run({ type: 'snapshot', data: { stage: 'review', revision: 10, reviewers: { R2: { name: 'Ro' } }, config: { title: 'New title' } } }),
+      state: run({ sessionId: 'S1', type: 'snapshot', data: { stage: 'review', revision: 10, reviewers: { R2: { name: 'Ro' } }, config: { title: 'New title' } } }),
       expect: { reviewers: ['R2'], title: 'New title' } },
     // missing revision
     { label: 'stage broadcast without a revision applies', state: run(stageMessage('gallery')), expect: { stage: 'gallery' } },
     // title conflicts
-    { label: 'server title older than shown is ignored', state: run({ type: 'server-title', title: 'Old', revision: 6 }), expect: { title: 'Server title' } },
-    { label: 'server title newer than shown applies', state: run({ type: 'server-title', title: 'Renamed', revision: 8 }), expect: { title: 'Renamed' } },
+    { label: 'server title older than shown is ignored', state: run({ sessionId: 'S1', type: 'server-title', title: 'Old', revision: 6 }), expect: { title: 'Server title' } },
+    { label: 'server title newer than shown applies', state: run({ sessionId: 'S1', type: 'server-title', title: 'Renamed', revision: 8 }), expect: { title: 'Renamed' } },
     { label: 'local edit wins over a newer snapshot title',
-      state: run({ type: 'local-title', title: 'Typed', sessionId: 'S1' }, { type: 'snapshot', data: { revision: 20, config: { title: 'Server' } } }),
+      state: run({ sessionId: 'S1', type: 'local-title', title: 'Typed' }, { sessionId: 'S1', type: 'snapshot', data: { revision: 20, config: { title: 'Server' } } }),
       expect: { title: 'Typed' } },
     { label: 'local edit wins over a newer server title',
-      state: run({ type: 'local-title', title: '', sessionId: 'S1' }, { type: 'server-title', title: 'Server', revision: 20 }), expect: { title: '' } },
+      state: run({ sessionId: 'S1', type: 'local-title', title: '' }, { sessionId: 'S1', type: 'server-title', title: 'Server', revision: 20 }), expect: { title: '' } },
     // reset
-    { label: 'reset starts an empty record', state: run({ type: 'reset', data: null }),
+    { label: 'reset starts an empty record', state: run({ sessionId: 'S1', type: 'reset', data: null }),
       expect: { stage: 'gallery', stations: [], feedbackIds: [], reviewers: [], title: '' } },
   ];
 
@@ -192,7 +194,7 @@ void test('galleryWalkSessionReducer applies every source with one ordering rule
     if (expect.title != null) assert.equal(state.sessionTitle, expect.title, label);
   }
 
-  const reset = galleryWalkSessionReducer(run({ type: 'local-title', title: 'Typed', sessionId: 'S1' }), { type: 'reset', data: null });
+  const reset = galleryWalkSessionReducer(run({ sessionId: 'S1', type: 'local-title', title: 'Typed' }), { sessionId: 'S1', type: 'reset', data: null });
   assert.equal(reset.localTitleEdit, null, 'reset clears the local edit');
   assert.equal(reset.stageRevision, null, 'reset clears revisions');
 });
@@ -200,14 +202,14 @@ void test('galleryWalkSessionReducer applies every source with one ordering rule
 void test('local title edits record their session and count versions', () => {
   const edit = (state: GalleryWalkSessionState, title: string, sessionId: string) =>
     galleryWalkSessionReducer(state, { type: 'local-title', title, sessionId });
-  const first = edit(createGalleryWalkSessionState(), 'One', 'S1');
+  const first = edit(createGalleryWalkSessionState(null, 'S1'), 'One', 'S1');
   assert.deepEqual(first.localTitleEdit, { sessionId: 'S1', version: 1 });
   const second = edit(first, 'Two', 'S1');
   assert.deepEqual(second.localTitleEdit, { sessionId: 'S1', version: 2 });
   const empty = edit(second, '', 'S1');
   assert.equal(empty.sessionTitle, '', 'an intentional empty title is a real edit');
   assert.deepEqual(empty.localTitleEdit, { sessionId: 'S1', version: 3 });
-  assert.deepEqual(edit(empty, 'Other', 'S2').localTitleEdit, { sessionId: 'S2', version: 1 }, 'another session restarts');
+  assert.equal(edit(empty, 'Other', 'S2'), empty, 'an edit dispatched for another session is ignored');
 });
 
 void test('shouldAutosaveTitle saves only a local edit made in the shown session', () => {
@@ -222,5 +224,37 @@ void test('shouldAutosaveTitle saves only a local edit made in the shown session
   ];
   for (const [sessionId, edit, expected, label] of cases) {
     assert.equal(shouldAutosaveTitle(sessionId, edit), expected, label);
+  }
+});
+
+void test('galleryWalkSessionReducer drops actions from a session other than the shown one', () => {
+  const s1 = galleryWalkSessionReducer(createGalleryWalkSessionState(null, 'S1'), {
+    sessionId: 'S1', type: 'snapshot', data: { stage: 'gallery', revision: 3, config: { title: 'Alpha' } },
+  });
+
+  // The page switches to S2; a late S1 stage reply at a high revision arrives first.
+  const s2 = galleryWalkSessionReducer(s1, { sessionId: 'S2', type: 'reset', data: null });
+  assert.equal(s2.sessionId, 'S2');
+  const afterLateReply = galleryWalkSessionReducer(s2, { sessionId: 'S1', type: 'stage', stage: 'review', revision: 100 });
+  assert.equal(afterLateReply, s2, 'S1 reply is ignored');
+
+  // S2's own snapshot at a low revision still applies, and later S2 updates order against it.
+  const loaded = galleryWalkSessionReducer(afterLateReply, {
+    sessionId: 'S2', type: 'snapshot', data: { stage: 'gallery', revision: 2, config: { title: 'Beta' } },
+  });
+  assert.equal(loaded.stage, 'gallery');
+  assert.equal(loaded.stageRevision, 2);
+  assert.equal(loaded.sessionTitle, 'Beta');
+  const reviewed = galleryWalkSessionReducer(loaded, { sessionId: 'S2', type: 'stage', stage: 'review', revision: 4 });
+  assert.equal(reviewed.stage, 'review');
+
+  for (const action of [
+    { sessionId: 'S1', type: 'message', message: { type: 'reviewees-updated', payload: { reviewees: { X: { name: 'X' } } } } },
+    { sessionId: 'S1', type: 'reviewees', reviewees: { X: { name: 'X' } } },
+    { sessionId: 'S1', type: 'server-title', title: 'Alpha', revision: 50 },
+    { sessionId: 'S1', type: 'snapshot', data: { stage: 'review', revision: 60, feedback: [{ id: 'f9' }] } },
+    { sessionId: null, type: 'stage', stage: 'review', revision: 70 },
+  ] as GalleryWalkSessionAction[]) {
+    assert.equal(galleryWalkSessionReducer(loaded, action), loaded, `${action.type} from ${String(action.sessionId)} is ignored`);
   }
 });
