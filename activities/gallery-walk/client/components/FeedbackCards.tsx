@@ -40,7 +40,14 @@ export function buildFeedbackCardKeys(entries: FeedbackCardEntry[]): string[] {
   });
 }
 
-export default function FeedbackCards({ entries = [], isLoading = false }: FeedbackCardsProps): React.JSX.Element {
+const NO_ENTRIES: FeedbackCardEntry[] = [];
+
+export default function FeedbackCards({ entries = NO_ENTRIES, isLoading = false }: FeedbackCardsProps): React.JSX.Element {
+  // Hooks run on every render, before the early returns (rules of hooks). With a
+  // single hook React happened not to notice the conditional call, but any second
+  // hook would have made loading -> loaded renders throw.
+  const cardKeys = useMemo(() => buildFeedbackCardKeys(entries), [entries]);
+
   if (isLoading) {
     return <p className="text-center text-gray-600">Loading feedback…</p>;
   }
@@ -48,8 +55,6 @@ export default function FeedbackCards({ entries = [], isLoading = false }: Feedb
   if (entries.length === 0) {
     return <p className="text-center text-gray-600">No feedback yet.</p>;
   }
-
-  const cardKeys = useMemo(() => buildFeedbackCardKeys(entries), [entries]);
 
   return (
     <div className="feedback-cards flex flex-wrap gap-4 justify-start">

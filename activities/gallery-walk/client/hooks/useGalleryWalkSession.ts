@@ -67,6 +67,12 @@ export interface UseGalleryWalkSessionResult {
   setError: Dispatch<SetStateAction<string | null>>;
   refresh: () => Promise<void>;
   lastMessage: GalleryWalkSocketMessage | null;
+  /**
+   * Increments after each successful resync following a websocket reconnect. Views
+   * holding data the hook does not own (the kiosk's per-station feedback) refetch on
+   * change, since messages sent while the socket was down are not replayed.
+   */
+  reconnectResyncCount: number;
 }
 
 interface BrowserLocationLike {
@@ -243,6 +249,7 @@ export default function useGalleryWalkSession(
   const [isLoading, setIsLoading] = useState<boolean>(!initialData);
   const [error, setError] = useState<string | null>(null);
   const [lastMessage, setLastMessage] = useState<GalleryWalkSocketMessage | null>(null);
+  const [reconnectResyncCount, setReconnectResyncCount] = useState(0);
 
   useEffect(() => {
     if (!initialData) return;
@@ -326,6 +333,7 @@ export default function useGalleryWalkSession(
     if (!sessionId) return;
     try {
       await loadSnapshot(sessionId);
+      setReconnectResyncCount((count) => count + 1);
     } catch (err) {
       console.warn('Gallery walk resync after reconnect failed', err);
     }
@@ -395,5 +403,6 @@ export default function useGalleryWalkSession(
     setError,
     refresh,
     lastMessage,
+    reconnectResyncCount,
   };
 }

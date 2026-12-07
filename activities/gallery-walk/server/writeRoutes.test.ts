@@ -5,6 +5,11 @@ import {
   type SessionRecord,
   type SessionStore,
 } from 'activebits-server/core/sessions.js'
+import {
+  consumeSessionEntryParticipant,
+  storeSessionEntryParticipant,
+} from 'activebits-server/core/sessionEntryParticipants.js'
+import { withSessionWriteLock } from 'activebits-server/core/sessionWriteLock.js'
 import type { ActiveBitsWebSocket, WsConnectionHandler, WsRouter } from '../../../types/websocket.js'
 import setupGalleryWalkRoutes from './routes.js'
 
@@ -289,4 +294,34 @@ void test('station lookups answer 503, not a missing station, when the fresh rea
   const snapshot = createMockResponse()
   await app.handlers.get['/api/gallery-walk/:sessionId/feedback']?.({ params: { sessionId: 'gw1' } }, snapshot)
   assert.equal(snapshot.statusCode, 503)
+})
+
+void test('registrations interleaved with shared entry-participant handoffs keep both', async () => {
+  const { sessions, store } = createCasStore({ gw1: createEmptyGalleryWalkSession('gw1') })
+  const app = createMockApp()
+  setupGalleryWalkRoutes(app, sessions, createMockWs())
+
+  // The same get()/set() span the shared entry-participant route and SyncDeck child
+  // handoffs run under the session write lock.
+  const handoff = (participantId: string) => withSessionWriteLock('gw1', async () => {
+    const session = await sessions.get('gw1')
+    assert.ok(session)
+    await tick()
+    const { token } = storeSessionEntryParticipant(session, { participantId, displayName: participantId })
+    await sessions.set('gw1', session)
+    return token
+  })
+
+  const registrations = Array.from({ length: 8 }, (_, index) =>
+    post(app, '/api/gallery-walk/:sessionId/reviewee', 'gw1', { name: `Student ${index}` }))
+  const handoffs = Array.from({ length: 6 }, (_, index) => handoff(`P${index}`))
+  const [registered, tokens] = await Promise.all([Promise.all(registrations), Promise.all(handoffs)])
+
+  for (const res of registered) assert.equal(res.statusCode, 200)
+  const final = store.get('gw1')
+  assert.ok(final)
+  assert.equal(Object.keys(readData(store, 'gw1').reviewees).length, 8)
+  for (const token of tokens) {
+    assert.ok(consumeSessionEntryParticipant(structuredClone(final), token), `handoff token ${token} survived`)
+  }
 })

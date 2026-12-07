@@ -91,4 +91,50 @@ test.describe('gallery walk kiosk registration', () => {
     await expect(page.getByRole('heading', { name: 'Prepare for review' })).toBeVisible()
     expect(await readStationNames(request, sessionId)).toEqual([])
   })
+
+  test('a kiosk showing feedback picks up notes it missed while disconnected', async ({ page, request }) => {
+    const sessionId = await createGalleryWalkSession(request)
+    const base = `/api/gallery-walk/${encodeURIComponent(sessionId)}`
+
+    // While `dropFeedback` is set, this kiosk never hears about new notes; closing the
+    // socket then forces a reconnect, which is the only way it can learn of them.
+    let dropFeedback = false
+    let connections = 0
+    const pageSockets: Array<{ close: () => Promise<void> }> = []
+    console.log('[TEST] Dropping gallery-walk feedback-added and closing the kiosk socket to simulate a disconnect.')
+    await page.routeWebSocket(/\/ws\/gallery-walk/, (ws) => {
+      connections += 1
+      pageSockets.push(ws)
+      const server = ws.connectToServer()
+      server.onMessage((message) => {
+        if (dropFeedback && typeof message === 'string' && message.includes('feedback-added')) return
+        ws.send(message)
+      })
+    })
+
+    await page.goto(`/${encodeURIComponent(sessionId)}`)
+    await page.getByLabel('Your name(s)').fill('Kiosk Student')
+    await page.getByRole('button', { name: 'Save and continue' }).click()
+    await expect(page.getByText('Scan this QR code to leave feedback.')).toBeVisible()
+
+    const snapshot = await (await request.get(`${base}/feedback`)).json() as FeedbackSnapshot
+    const revieweeId = Object.keys(snapshot.reviewees)[0]
+    expect(revieweeId).toBeTruthy()
+
+    expect((await request.post(`${base}/stage`, { data: { stage: 'review' } })).ok()).toBe(true)
+    await expect(page.getByText('No feedback yet.')).toBeVisible()
+
+    dropFeedback = true
+    expect((await request.post(`${base}/feedback`, {
+      data: { revieweeId, reviewerId: 'REVIEWER1', message: 'Missed while offline' },
+    })).ok()).toBe(true)
+    await expect(page.getByText('No feedback yet.')).toBeVisible()
+
+    const connectionsBefore = connections
+    dropFeedback = false
+    await pageSockets[pageSockets.length - 1]?.close()
+    await expect.poll(() => connections, { timeout: 15_000 }).toBeGreaterThan(connectionsBefore)
+
+    await expect(page.getByText('Missed while offline')).toBeVisible({ timeout: 15_000 })
+  })
 })

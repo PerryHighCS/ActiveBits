@@ -5,6 +5,7 @@ import {
   type SessionStore,
 } from 'activebits-server/core/sessions.js'
 import { createBroadcastSubscriptionHelper } from 'activebits-server/core/broadcastUtils.js'
+import { withSessionWriteLock } from 'activebits-server/core/sessionWriteLock.js'
 import { registerSessionNormalizer } from 'activebits-server/core/sessionNormalization.js'
 import { registerActivityReportBuilder } from '../../../server/activities/activityReportRegistry.js'
 import type { ActiveBitsWebSocket, WsRouter } from '../../../types/websocket.js'
@@ -240,6 +241,12 @@ class NotGalleryWalkSession extends Error {}
  * registrations and feedback posts used to read-modify-write the whole session and
  * drop each other's changes.
  *
+ * Shared platform writers (entry-participant routes, SyncDeck child handoffs) still
+ * write these sessions with get()/set() under `withSessionWriteLock`, and a plain
+ * set() does not advance the revision the compare-and-set checks. So the update also
+ * runs inside that lock, which serializes it with those writers in this process.
+ * Cross-instance safety for the shared writers is tracked in #313.
+ *
  * `mutate` receives a fresh normalized copy and may run more than once on a revision
  * conflict, so it must not have external side effects; generate ids/timestamps that
  * must be stable across retries before calling. A `GalleryWalkRefusal` thrown by
@@ -263,15 +270,16 @@ export async function updateGalleryWalkSession(
 
   for (let round = 1; ; round += 1) {
     try {
-      let committed: SessionRecord | null
-      if (typeof sessions.updateAtomic === 'function') {
-        committed = await sessions.updateAtomic(sessionId, apply)
-      } else {
+      const committed = await withSessionWriteLock(sessionId, async (): Promise<SessionRecord | null> => {
+        if (typeof sessions.updateAtomic === 'function') {
+          return await sessions.updateAtomic(sessionId, apply)
+        }
         // Only minimal test doubles lack updateAtomic; both production stores have it.
         const current = await sessions.get(sessionId)
-        committed = current ? apply(current) : null
-        if (committed) await sessions.set(sessionId, committed)
-      }
+        const next = current ? apply(current) : null
+        if (next) await sessions.set(sessionId, next)
+        return next
+      })
       return asGalleryWalkSession(committed)
     } catch (err) {
       if (err instanceof NotGalleryWalkSession) return null
