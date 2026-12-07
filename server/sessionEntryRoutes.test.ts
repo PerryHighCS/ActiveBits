@@ -1,8 +1,19 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { initializeActivityRegistry } from './activities/activityRegistry.js'
-import { EMBEDDED_CHILD_SESSION_PREFIX, setupSessionRoutes, type SessionRecord } from './core/sessions.js'
-import { resolveAcceptedEntryParticipantToken } from './core/acceptedEntryParticipants.js'
+import {
+  EMBEDDED_CHILD_SESSION_PREFIX,
+  isReturningSessionEntryParticipant,
+  setupSessionRoutes,
+  type SessionRecord,
+} from './core/sessions.js'
+import {
+  acceptEntryParticipant,
+  getSessionParticipantCookieName,
+  issueAcceptedEntryParticipantToken,
+  resolveAcceptedEntryParticipantToken,
+} from './core/acceptedEntryParticipants.js'
+import { getActivityCapabilityCookieName, issueActivityCapability } from './core/activityCapabilities.js'
 
 interface MockResponse {
   statusCode: number
@@ -528,4 +539,134 @@ void test('session entry participant consume route returns 404 for missing sessi
 
   assert.equal(res.statusCode, 404)
   assert.deepEqual(res.jsonBody, { error: 'invalid session' })
+})
+
+void test('isReturningSessionEntryParticipant decision table', () => {
+  const sessionId = 'session-returning'
+  const now = Date.now()
+  const participantCookie = getSessionParticipantCookieName(sessionId)
+  const capabilityCookie = getActivityCapabilityCookieName('participant', sessionId)
+
+  const buildSession = () => ({ data: {} as Record<string, unknown> })
+
+  const accepted = buildSession()
+  acceptEntryParticipant(accepted, { participantId: 'p1', displayName: 'Ada' })
+  const acceptedToken = issueAcceptedEntryParticipantToken(accepted, 'p1')
+
+  const registered = buildSession()
+  const participantCapability = issueActivityCapability(registered, 'participant', 'p1')
+  const subjectlessCapability = issueActivityCapability(registered, 'participant')
+  const managerCapability = issueActivityCapability(registered, 'manager')
+  const expiredCapability = issueActivityCapability(registered, 'participant', 'p2', now - 10_000, 1_000)
+
+  const cases: Array<{ name: string; session: { data: unknown }; cookies: Record<string, unknown> | undefined; expected: boolean }> = [
+    { name: 'no cookies', session: registered, cookies: undefined, expected: false },
+    { name: 'empty cookies', session: registered, cookies: {}, expected: false },
+    { name: 'accepted handoff cookie', session: accepted, cookies: { [participantCookie]: acceptedToken }, expected: true },
+    { name: 'unknown handoff cookie', session: accepted, cookies: { [participantCookie]: 'bogus' }, expected: false },
+    { name: 'participant capability (returning registered student)', session: registered, cookies: { [capabilityCookie]: participantCapability.token }, expected: true },
+    { name: 'participant capability without subject', session: registered, cookies: { [capabilityCookie]: subjectlessCapability.token }, expected: false },
+    { name: 'manager capability in participant cookie slot', session: registered, cookies: { [capabilityCookie]: managerCapability.token }, expected: false },
+    { name: 'expired participant capability', session: registered, cookies: { [capabilityCookie]: expiredCapability.token }, expected: false },
+    { name: 'capability from another session', session: buildSession(), cookies: { [capabilityCookie]: participantCapability.token }, expected: false },
+    { name: 'non-string cookie value', session: registered, cookies: { [capabilityCookie]: 42 }, expected: false },
+  ]
+
+  for (const testCase of cases) {
+    assert.equal(
+      isReturningSessionEntryParticipant(testCase.session as Pick<SessionRecord, 'data'>, sessionId, testCase.cookies),
+      testCase.expected,
+      testCase.name,
+    )
+  }
+})
+
+void test('session entry route treats a registered participant capability as authenticated after the handoff is revoked', async () => {
+  await initializeActivityRegistry()
+  const sessionId = 'session-capability-return'
+  const session: SessionRecord = {
+    id: sessionId,
+    type: 'resonance',
+    created: Date.now(),
+    lastActivity: Date.now(),
+    data: {},
+  }
+  const capability = issueActivityCapability(session, 'participant', 'student-1')
+  const sessionMap = new Map<string, SessionRecord>([[sessionId, session]])
+  const sessions = {
+    get: async (id: string) => sessionMap.get(id) ?? null,
+    set: async (id: string, value: SessionRecord) => { sessionMap.set(id, value) },
+    delete: async () => true,
+    touch: async () => true,
+    getAll: async () => [],
+    getAllIds: async () => [],
+    cleanup: () => {},
+    close: async () => {},
+  }
+  const app = createMockApp()
+  setupSessionRoutes(app as unknown as Parameters<typeof setupSessionRoutes>[0], sessions)
+
+  const returningRes = createMockResponse()
+  await getRoute(app, 'get', '/api/session/:sessionId/entry')({
+    params: { sessionId },
+    cookies: { [getActivityCapabilityCookieName('participant', sessionId)]: capability.token },
+  }, returningRes)
+  assert.equal(returningRes.jsonBody?.presentationMode, 'render-ui')
+  assert.equal(returningRes.jsonBody?.participantAuthenticated, true)
+
+  const newcomerRes = createMockResponse()
+  await getRoute(app, 'get', '/api/session/:sessionId/entry')({
+    params: { sessionId },
+    cookies: {},
+  }, newcomerRes)
+  assert.equal(newcomerRes.jsonBody?.participantAuthenticated, undefined)
+})
+
+void test('session entry participant consume calls at once keep every accepted participant', async () => {
+  // Regression: a class joining an embedded activity consumes its entry tokens at
+  // about the same moment. Each consume is a whole-session read-modify-write, so
+  // they must be serialized or later writes drop earlier accepted participants.
+  await initializeActivityRegistry()
+  const sessionMap = new Map<string, SessionRecord>([['session-burst', createSessionRecord('session-burst', 'java-string-practice')]])
+  const sessions = {
+    get: async (id: string) => {
+      const stored = sessionMap.get(id)
+      return stored ? structuredClone(stored) : null
+    },
+    set: async (id: string, nextSession: SessionRecord) => {
+      sessionMap.set(id, structuredClone(nextSession))
+    },
+    delete: async () => true,
+    touch: async () => true,
+    getAll: async () => [],
+    getAllIds: async () => [],
+    cleanup: () => {},
+    close: async () => {},
+  }
+  const app = createMockApp()
+  setupSessionRoutes(app as unknown as Parameters<typeof setupSessionRoutes>[0], sessions)
+
+  const tokens: string[] = []
+  for (let index = 0; index < 8; index += 1) {
+    const storeRes = createMockResponse()
+    await getRoute(app, 'post', '/api/session/:sessionId/entry-participant')({
+      params: { sessionId: 'session-burst' },
+      body: { values: { displayName: `Student ${index}` } },
+    }, storeRes)
+    assert.equal(storeRes.statusCode, 200)
+    tokens.push(storeRes.jsonBody?.entryParticipantToken as string)
+  }
+
+  const consumeResponses = tokens.map(() => createMockResponse())
+  await Promise.all(tokens.map(async (token, index) => {
+    await getRoute(app, 'post', '/api/session/:sessionId/entry-participant/consume')({
+      params: { sessionId: 'session-burst' },
+      body: { token },
+    }, consumeResponses[index]!)
+  }))
+
+  assert.deepEqual(consumeResponses.map((response) => response.statusCode), tokens.map(() => 200))
+  const accepted = (sessionMap.get('session-burst')?.data as { acceptedEntryParticipants?: Record<string, unknown> })
+    .acceptedEntryParticipants ?? {}
+  assert.equal(Object.keys(accepted).length, tokens.length)
 })

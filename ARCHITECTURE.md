@@ -134,6 +134,39 @@ behind a newer commit, a stalled read of an incarnation that was since recreated
 or a strict read that completes after a `delete` therefore cannot roll `get()`
 back - or resurrect a deleted session - for the cache TTL.
 
+Within one process, `withSessionWriteLock(sessionId, span)` in
+`server/core/sessionWriteLock.ts` serializes whole-session read/modify/write spans
+for session types that still write with a plain `set()`. Spans for one id run one
+at a time in call order, so each reads the result of the previous one. The lock is
+reentrant within one async call chain (tracked with `AsyncLocalStorage`), and a
+held-lock token is deactivated on release, so a timer started inside a span does
+not keep the lock after the span ends. While the span is still running, detached
+work it started (a timer, an unawaited promise) would inherit the held lock and
+skip the queue, so a detached writer's entry point must be wrapped in
+`detachFromSessionWriteLocks`; the Resonance deadline timer is. A queued WebSocket
+message is dropped if its socket closed while it waited for the lock, since a
+closed socket is no longer authorized. Credential revocation fails closed: no
+write may restore revoked credentials, because the writer cannot tell whether
+the participant replaced or consumed them since. SyncDeck's participant return
+leaves already-revoked children revoked when a later write fails, closes the
+participant's sockets on those children, and the instructor's retry completes it. Every writer of a Resonance session runs its span inside this
+lock: Resonance's mutating REST routes and WebSocket message handling, the write
+path of `loadResonanceSession` (deadline expiry and self-paced persistence, which
+reloads under the lock when its caller does not hold it), the shared
+`/api/session/:sessionId/entry-participant` and `/consume` routes,
+manager-capability issuance (`issueManagerCapabilityAtomically`, whose
+compare-and-set cannot see a plain `set()` from a writer that read earlier),
+SyncDeck's one-time embedded manager token consumption (the passcode exchange
+consumes under the lock; the capability exchange consumes and issues in one
+locked span, since a writer holding an earlier copy would otherwise write the
+consumed token back), and
+SyncDeck's writes to embedded child sessions (start broadcast, socket replay,
+start-route manager tokens, participant return, embedded `entry`,
+`auto-activate`). Without it, a class joining a Resonance slide at once made
+concurrent `register-student` writes overwrite each other, and the dropped
+students got 403 from `/state`. The lock does not coordinate across instances;
+the `updateAtomic` migration in #313 is still required before scaling out.
+
 Video Sync additionally carries a monotonic `playbackRevision` in its public
 playback state. Clients order state frames by that revision before considering
 wall-clock timestamps, so server clock skew and reordered pub/sub delivery cannot
@@ -384,6 +417,65 @@ through activity-specific props.
   the server session's sliding TTL remains authoritative and the passcode itself never enters
   browser storage. Persistent SyncDeck links continue to recover through the remembered persistent
   teacher cookie.
+- The SyncDeck student host keeps any student boundary it sets itself in step with the instructor.
+  Local overlay navigation sends `setState` and then `setStudentBoundary(instructor max)`, which the
+  syncdeck-reveal runtime stores as an *explicit* boundary; explicit boundaries are never advanced by
+  later instructor `setState` syncs, and remote syncs skip boundary enforcement. The host therefore
+  records the position of its own boundary and, on every inbound instructor payload, re-sends it
+  before forwarding the instructor `setState` whenever the effective instructor max has moved,
+  including to another fragment on the boundary's top slide (`resolveHostLocalBoundaryRefresh`).
+  A move down the boundary slide's own vertical stack is not refreshed: the runtime never limits
+  those children, and a boundary requested on a vertical child would clear the top-slide fragment
+  lock, which no later vertical sync restores. A host boundary carries the exact max position, not the
+  end-of-slide form: the runtime keeps the requested top-level fragment as an exact lock on the
+  boundary slide, so `f: -1` would hide the fragments the instructor has shown there. The deck must
+  run reveal-iframe-sync 2.2.0 or later (`REVEAL_SYNC_PROTOCOL_MIN_VERSION`; older versions are
+  logged as incompatible). A student who stepped back with the deck's own controls (keyboard,
+  touch) keeps the deck in follow mode: the host sends no boundary. An instructor sync that the
+  host holds back, because of that backtrack or because the student is on another vertical child of
+  the instructor's stack, is sent as `syncInstructorPosition` instead of being dropped
+  (`resolveSuppressedInstructorPositionSync`), on live forwarding and on the post-ready replay. The
+  deck records the instructor position, moving its follow-mode boundary, exact fragment lock and
+  remembered top-slide fragment, without moving the student, so a student who returns up the stack
+  can reach the fragments shown meanwhile. Position syncs never move an explicit boundary, so when an instructor
+  release expires on a boundary-free payload (a relayed `setState` past it) and the host does not
+  own the deck's boundary, the host retires it (`resolveExpiredInstructorGrantRetirement`): with
+  `clearBoundary` when a position sync for that payload follows (a forwarded `setState`, or
+  `syncInstructorPosition`), which then captures the follow-mode boundary at the instructor, and
+  otherwise with the effective max sent as a tracked host boundary, so the deck never loses its
+  forward limit. The forwarding decision is made once per payload, before the boundary steps, and
+  reused when forwarding. Payloads that arrive while the deck loads are decided and queued first;
+  the queue keeps only the latest boundary command, so a retirement replaces a queued expired
+  release, and only the latest `syncInstructorPosition`, so position syncs cannot fill the queue cap
+  and push out a queued boundary. All boundary inputs live in one
+  record, `StudentBoundaryState` (`instructorGrant` and `hostBoundary`), owned by the student host.
+  The effective max is never stored: it is always derived from the last instructor position and the
+  grant (`resolveStudentEffectiveMaxPosition`). The grant only changes on payloads that state it, an
+  instructor `state`/`ready`/`studentBoundaryChanged` payload with a `studentBoundary` field, a direct
+  grant command, or a `clearBoundary`/`syncToInstructor` reset (`resolveInboundInstructorGrant`), and
+  it is dropped once the instructor passes it. The instructor position used for these decisions also
+  updates from the `indices` of a `studentBoundaryChanged` payload (`resolveInboundInstructorIndices`),
+  so a grant change is never judged against a stale position. Boundary-free `setState` relays, chalkboard relays and
+  other messages keep it, so neither they nor local overlay navigation can shrink a release ahead of
+  the instructor. Tracking stops when any instructor-owned boundary change reaches the iframe:
+  a boundary converted from an instructor state payload, a direct `setStudentBoundary`,
+  `allowStudentForwardTo` or `clearBoundary` command, or a forwarded `syncToInstructor`. When the presentation iframe
+  loads, the tracker is reset to the host boundary still waiting in the pre-ready payload queue, or
+  cleared if none is queued (`resolveQueuedHostLocalBoundary`). Without this, a student pulled past
+  a stale boundary is snapped back to it on their next local move and loses the forward control.
+  After the reloaded deck signals ready, the host replays the latest instructor sync. It restores an
+  instructor release that is still in effect from `instructorGrant` (`resolveReplayBoundaryRestore`),
+  not from that payload: a boundary-free relay can be the latest payload while the release still
+  applies, and the fresh deck would otherwise follow only the instructor and lose the released
+  slides. The restored release is instructor-owned, so host boundary tracking stops. The host
+  models the deck's explicit boundary from every command it sends (`reduceDeckExplicitBoundary`,
+  fed when the host sends a payload, before the pre-ready queue can coalesce it away, and not reset
+  on reload): a boundary command sets it, a position sync on its top slide moves the exact fragment
+  lock, and a sync down the stack leaves the lock at the instructor's last top-slide fragment, as
+  the runtime does, including its default of `-1` for an omitted fragment. When that boundary is on the released slide, the replay restores
+  it instead of the stored end-of-slide form. The runtime treats a top-slide student boundary as an
+  exact fragment lock and snaps back a student past it, which no later position sync undoes, so the
+  bare `f: -1` form would move the student back and change which fragments are open.
 
 `client/index.ts` (components/footer only, lazy-loaded chunk):
 ```typescript
@@ -774,6 +866,16 @@ and `.agent/knowledge/activity-runtime-threat-model.md` for the full contract.
   for the Slice C adapter work.)
 - **Activities own**: domain state, projections, and handlers, invoked only
   after the platform has resolved a principal.
+- **Returning participants**: activities that register participants revoke the
+  one-shot accepted-entry handoff and issue a participant capability instead.
+  `GET /api/session/:sessionId/entry` therefore reports
+  `participantAuthenticated: true` for either an unclaimed accepted-entry token or
+  an unexpired `participant` capability with a subject
+  (`isReturningSessionEntryParticipant` in `server/core/sessions.ts`), and the
+  shared entry flow skips the waiting room for that browser. A participant who
+  refreshes, or whose SyncDeck embedded iframe remounts after navigating away and
+  back, then re-registers under the same id instead of entering the waiting room
+  again and being minted a new participant.
 - **Java Format Practice** is the first migrated activity (Slice A): `POST
   /create` issues the manager capability cookie, manager REST + WebSocket
   surfaces require it, `POST /stats` requires the participant cookie, and both

@@ -10,6 +10,15 @@ Use this log for durable findings that future contributors and agents should reu
 - Why it matters:
 - Evidence:
 - Follow-up action:
+
+## SyncDeck student: the deck's ready status can register as a backtrack at load
+
+- Date: 2026-12-05
+- Area: activities
+- Discovery: When an instructor sync reaches `SyncDeckStudent` before the presentation iframe is ready, the host records the instructor position as the student's local position. The deck's `ready` status then reports the slide it started on (slide 0, or the URL hash slide), and the host treats that as a local move backward, which turns on the backtrack opt-out (since #410 the host sends no boundary for a keyboard backtrack, so only the opt-out is affected). Seen in Chromium in `student-boundary-navigation.spec.ts`; WebKit's ordering usually avoids it.
+- Why it matters: It self-heals, since the queued instructor `setState` moves the deck to the instructor slide and the opt-out resets at the max. But browser tests should start from a `syncToInstructor` so the student is not backtracked, and logs from a student's first load can show a backtrack the student did not make.
+- Evidence: `[SyncDeck][StudentLocalIndicesUpdate]` from 6 to 0 right after the first inbound `setState` in the Chromium run.
+- Follow-up action: Consider ignoring the `ready` status as a local move when deciding the backtrack opt-out.
 - Owner:
 
 ## Discoveries
@@ -1915,4 +1924,38 @@ Use this log for durable findings that future contributors and agents should reu
 - Discovery: `npm run dev` runs the server with `node --import tsx server.ts` and no file watching, so newly added activity routes do not exist until the dev server is restarted. Unknown API paths fall through to the SPA and return `index.html` with status 200, so client `res.json()` fails with "Unexpected token '<'" rather than a 404. Vite keeps hot-reloading the client, so the UI can look current while calling routes the running server lacks.
 - Why it matters: After adding server routes, restart `npm run dev` before manual testing; an HTML-instead-of-JSON error usually means a stale server, not a routing bug.
 - Evidence: Commissioned Ideas Phase 7 podium check against a dev server started before the `podium-step` route existed.
+- Owner: Claude
+
+- Date: 2026-12-05
+- Area: activities (SyncDeck student host <-> syncdeck-reveal runtime)
+- Discovery: Every reveal-iframe-sync message a deck posts carries the runtime's `IFRAME_SYNC_VERSION` as the envelope `version` (2.2.0 added `syncInstructorPosition`). The host-side `REVEAL_SYNC_PROTOCOL_VERSION` is only what ActiveBits stamps on messages it builds; a deck's runtime version is the envelope `version` of its own messages (`source: 'reveal-iframe-sync'`). Decks load the runtime from GitHub Pages or a bundled copy, so a stale bundled copy can lag behind the published one.
+- Why it matters: To require a newer runtime, raise `REVEAL_SYNC_PROTOCOL_MIN_VERSION` (logged as `below-minimum-version`) rather than detecting features per deck. Per-deck detection was tried for 2.2.0 and removed once 2.1.0 decks were retired: decisions made for payloads queued before the deck reported its version needed extra rules.
+- Evidence: `activities/syncdeck/shared/revealSyncProtocol.ts`; SyncDeck-Reveal#28; ActiveBits #410.
+- Follow-up action: None.
+- Owner: Claude
+
+- Date: 2026-12-06
+- Area: activities (SyncDeck student host boundary state)
+- Discovery: Several #410 review rounds traced to one root cause: boundary decisions read whatever instructor message arrived last instead of the host-owned `StudentBoundaryState`. The latest payload may be a boundary-free relay, a relative command, or a sync the host held back. None of those carries the release that is still in effect. The last case was the post-ready replay, which rebuilt the deck's boundary from the latest payload, so a reload after a boundary-free relay dropped the instructor's release (now `resolveReplayBoundaryRestore`).
+- Why it matters: Any path that re-establishes deck state (replay, reload, retirement, refresh) must derive the boundary from `instructorGrant`/`hostBoundary` and `resolveStudentEffectiveMaxPosition`. Use the latest payload only for the position to forward. The next two rounds showed the inverse error. A restore that infers the deck's fragment lock from the host's own inputs (the end-of-slide grant, then the instructor's current position) disagrees with the runtime, which moves the lock only on top-slide syncs. To put a deck back as it was, mirror what the posted commands did to it (`reduceDeckExplicitBoundary`) instead of re-deriving it.
+- Evidence: `activities/syncdeck/client/student/SyncDeckStudent.tsx` (`replayLatestInstructorSyncToIframe`); Playwright "an instructor release survives an iframe reload after a relayed boundary-free setState".
+- Follow-up action: None.
+- Owner: Claude
+
+- Date: 2026-12-06
+- Area: activities (SyncDeck student host, found running the real 2.2.0 runtime)
+- Discovery: Two behaviours older than PR #410:
+  1. After the presentation iframe reloads, the deck's first report (often slide 0, because remote moves do not update the hash) is compared with the student's last position and read as a keyboard backtrack (`shouldEnableBacktrackOptOutOnLocalMove`). The replay is then suppressed into `syncInstructorPosition`, so a student who was following stays on slide 0 rather than returning to the instructor. The release and fragment lock are kept.
+  2. In WebKit, after the host's first queued sync moves a fresh deck, the deck can report slide 0 while Reveal.js finishes initializing. That report is read the same way.
+- Why it matters: A student whose deck reloads, or who joins in Safari, may need to navigate forward themselves. A fix would treat the first report after an iframe load or ready as a reset rather than a local move. That needs its own design and tests; it is out of scope for #410.
+- Evidence: `activities/syncdeck/playwright/student-real-runtime.spec.ts` probes; host trace `StudentLocalIndicesUpdate {previousLocalIndices: 8/0/0, localIndices: 0/0/-1, shouldEnableLocalBacktrackOptOut: true}`.
+- Follow-up action: Tracked in issue #411.
+- Owner: Claude
+
+- Date: 2026-12-06
+- Area: skills (syncdeck `validate-deck.py`)
+- Discovery: Four #412 review rounds found validator defects with one root cause. Each fix approximated another piece of the runtime's slide model with regexes or counters: tag totals, then section depth, then a container flag, then descendant sections. Each approximation missed a case that the runtime's real selectors handle: `.reveal .slides > section` for horizontal slides, and `> section` children for vertical ones. The validator now builds an element tree (`DeckParser`), with browser-like end-tag handling, void elements, and `<p>` auto-close. It applies those selectors to the tree (`slides_container`, `deck_slides`), so slide numbering, derived activity keys, and the slide count share one model.
+- Why it matters: When a script checks what the runtime will do, model the runtime's own selection or parsing (for example the DOM selector, `JSON.parse`, trimming) rather than a textual approximation. Add new checks on top of `deck_slides`, and do not count tags again. The model also applies Reveal's init-time removal of `data-visibility="hidden"` slides and its `uncounted` numbering. Where a structure depends on runtime configuration or has no defined positions (third-level sections, hidden slides when `showHiddenSlides` may be on), `slide_model_errors` rejects it rather than guessing, and `--renumber` refuses to run.
+- Evidence: `skills/syncdeck/scripts/validate-deck.py`; `skills/syncdeck/scripts/tests/test_validate_deck.py`; runtime `getActivityRequestForSlideIndices` in `activities/syncdeck/playwright/vendor/syncdeck-reveal-2.2.0/syncdeck-reveal.js`.
+- Follow-up action: Push the subtree to `syncdeck-agent-skills` after #412 merges.
 - Owner: Claude

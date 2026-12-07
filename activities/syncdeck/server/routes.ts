@@ -26,6 +26,7 @@ import {
   type SessionStore,
 } from 'activebits-server/core/sessions.js'
 import { storeSessionEntryParticipant } from 'activebits-server/core/sessionEntryParticipants.js'
+import { withSessionWriteLock } from 'activebits-server/core/sessionWriteLock.js'
 import { revokeSessionEntryParticipants } from 'activebits-server/core/sessionEntryParticipants.js'
 import { issueActivityCapability, issueManagerCapabilityAtomically, writeActivityCapabilityCookie } from 'activebits-server/core/activityCapabilities.js'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
@@ -1627,36 +1628,45 @@ export default function setupSyncDeckRoutes(app: SyncDeckRouteApp, sessions: Ses
     childSessionId: string,
     location: SyncDeckEmbeddedActivityLocation | null,
   ): Promise<void> => {
-    const childSession = await sessions.get(childSessionId)
-    if (!childSession) {
+    // Store every connected student's entry token on the child in one locked
+    // read-modify-write, so it cannot overwrite (or be overwritten by) the
+    // child's own writers, such as students registering.
+    const tokensByStudentId = await withSessionWriteLock(childSessionId, async () => {
+      const childSession = await sessions.get(childSessionId)
+      if (!childSession) {
+        return null
+      }
+
+      const connectedStudents = new Map<string, SyncDeckStudent>()
+      for (const peer of ws.wss.clients as Set<SyncDeckSocket>) {
+        if (
+          peer.readyState !== WS_OPEN_READY_STATE ||
+          peer.sessionId !== session.id ||
+          peer.isInstructor !== false ||
+          typeof peer.studentId !== 'string'
+        ) {
+          continue
+        }
+        const student = findSyncDeckStudentById(session.data.students, peer.studentId)
+        if (student) {
+          connectedStudents.set(student.studentId, student)
+        }
+      }
+
+      const tokensByStudentId = new Map<string, string>()
+      for (const student of connectedStudents.values()) {
+        const stored = storeSessionEntryParticipant(childSession, {
+          participantId: student.studentId,
+          displayName: student.name,
+        })
+        tokensByStudentId.set(student.studentId, stored.token)
+      }
+      await sessions.set(childSession.id, childSession)
+      return tokensByStudentId
+    })
+    if (!tokensByStudentId) {
       return
     }
-
-    const connectedStudents = new Map<string, SyncDeckStudent>()
-    for (const peer of ws.wss.clients as Set<SyncDeckSocket>) {
-      if (
-        peer.readyState !== WS_OPEN_READY_STATE ||
-        peer.sessionId !== session.id ||
-        peer.isInstructor !== false ||
-        typeof peer.studentId !== 'string'
-      ) {
-        continue
-      }
-      const student = findSyncDeckStudentById(session.data.students, peer.studentId)
-      if (student) {
-        connectedStudents.set(student.studentId, student)
-      }
-    }
-
-    const tokensByStudentId = new Map<string, string>()
-    for (const student of connectedStudents.values()) {
-      const stored = storeSessionEntryParticipant(childSession, {
-        participantId: student.studentId,
-        displayName: student.name,
-      })
-      tokensByStudentId.set(student.studentId, stored.token)
-    }
-    await sessions.set(childSession.id, childSession)
 
     for (const peer of ws.wss.clients as Set<SyncDeckSocket>) {
       if (peer.readyState !== WS_OPEN_READY_STATE || peer.sessionId !== session.id) {
@@ -1688,23 +1698,28 @@ export default function setupSyncDeckRoutes(app: SyncDeckRouteApp, sessions: Ses
         return
       }
 
-      const childSession = await sessions.get(embeddedActivity.childSessionId)
-      if (socket.readyState !== WS_OPEN_READY_STATE) {
-        return
-      }
-      if (!childSession) {
-        continue
-      }
-
-      let entryParticipantToken: string | null = null
-      if (student) {
+      const replayed = await withSessionWriteLock(embeddedActivity.childSessionId, async () => {
+        const childSession = await sessions.get(embeddedActivity.childSessionId)
+        if (socket.readyState !== WS_OPEN_READY_STATE || !childSession) {
+          return null
+        }
+        if (!student) {
+          return { entryParticipantToken: null }
+        }
         const stored = storeSessionEntryParticipant(childSession, {
           participantId: student.studentId,
           displayName: student.name,
         })
-        entryParticipantToken = stored.token
         await sessions.set(childSession.id, childSession)
+        return { entryParticipantToken: stored.token }
+      })
+      if (socket.readyState !== WS_OPEN_READY_STATE) {
+        return
       }
+      if (!replayed) {
+        continue
+      }
+      const { entryParticipantToken } = replayed
 
       sendSyncDeckState(
         socket,
@@ -1901,37 +1916,34 @@ export default function setupSyncDeckRoutes(app: SyncDeckRouteApp, sessions: Ses
       return
     }
 
+    // Revocation fails closed. A failure partway leaves already-revoked child
+    // credentials revoked and the parent unchanged; the instructor's retry
+    // finishes the return, because revoking again is harmless. Restoring child
+    // credentials here could revive ones the participant replaced or consumed
+    // after the revocation (see the session write-lock contract).
     const childSessionIds: string[] = []
-    const persistedChildSessions: SessionRecord[] = []
     try {
       revokeSessionEntryParticipants(updatedSession, studentId)
       for (const embeddedActivity of Object.values(updatedSession.data.embeddedActivities)) {
-        const childSession = await sessions.get(embeddedActivity.childSessionId)
-        if (!childSession) continue
-        const originalChildSession = structuredClone(childSession)
-        const updatedChildSession = structuredClone(childSession)
-        revokeAcceptedEntryParticipant(updatedChildSession, studentId)
-        revokeSessionEntryParticipants(updatedChildSession, studentId)
-        await sessions.set(updatedChildSession.id, updatedChildSession)
-        persistedChildSessions.push(originalChildSession)
-        childSessionIds.push(updatedChildSession.id)
+        await withSessionWriteLock(embeddedActivity.childSessionId, async () => {
+          const childSession = await sessions.get(embeddedActivity.childSessionId)
+          if (!childSession) return
+          const updatedChildSession = structuredClone(childSession)
+          revokeAcceptedEntryParticipant(updatedChildSession, studentId)
+          revokeSessionEntryParticipants(updatedChildSession, studentId)
+          await sessions.set(updatedChildSession.id, updatedChildSession)
+          childSessionIds.push(updatedChildSession.id)
+        })
       }
       updatedSession.data.students = updatedSession.data.students.filter((student) => student.studentId !== studentId)
       await sessions.set(updatedSession.id, updatedSession)
     } catch (error) {
-      for (const childSession of persistedChildSessions.reverse()) {
-        try {
-          await sessions.set(childSession.id, childSession)
-        } catch (rollbackError) {
-          console.error(JSON.stringify({
-            activity: 'syncdeck',
-            event: 'participant-return-child-rollback-failed',
-            sessionId: childSession.id,
-            error: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
-          }))
-        }
-      }
       console.error(JSON.stringify({ activity: 'syncdeck', event: 'participant-return-persist-failed', error: error instanceof Error ? error.message : String(error) }))
+      // Children whose revocation persisted must not keep the participant's
+      // open sockets; the failed child and the parent keep theirs until a retry.
+      for (const childSessionId of childSessionIds) {
+        closeParticipantSockets(ws.wss.clients as Set<SyncDeckSocket>, childSessionId, studentId)
+      }
       res.status(500).json({ error: 'Unable to return participant to waiting room' })
       return
     }
@@ -2067,8 +2079,11 @@ export default function setupSyncDeckRoutes(app: SyncDeckRouteApp, sessions: Ses
             }
           }
 
-          const existingChildSession = await sessions.get(existing.childSessionId)
-          if (existingChildSession) {
+          const existingChild = await withSessionWriteLock(existing.childSessionId, async () => {
+            const existingChildSession = await sessions.get(existing.childSessionId)
+            if (!existingChildSession) {
+              return null
+            }
             const managerBootstrap = buildEmbeddedManagerBootstrapPayload(existingChildSession)
             const existingEntryToken = readEmbeddedManagerEntryToken(existingChildSession)
             const managerEntryToken = managerBootstrap
@@ -2077,6 +2092,10 @@ export default function setupSyncDeckRoutes(app: SyncDeckRouteApp, sessions: Ses
             if (managerBootstrap && !existingEntryToken) {
               await sessions.set(existingChildSession.id, existingChildSession)
             }
+            return { managerBootstrap, managerEntryToken }
+          })
+          if (existingChild) {
+            const { managerBootstrap, managerEntryToken } = existingChild
             return {
               statusCode: 200,
               body: {
@@ -2103,19 +2122,24 @@ export default function setupSyncDeckRoutes(app: SyncDeckRouteApp, sessions: Ses
         await sessions.set(lockedSession.id, lockedSession)
         await broadcastEmbeddedActivityStart(lockedSession, instanceKey, activityId, childSession.id, location)
 
-        const normalizedChildSession = await sessions.get(childSession.id)
-        const managerBootstrap = normalizedChildSession
-          ? buildEmbeddedManagerBootstrapPayload(normalizedChildSession)
-          : null
-        const existingEntryToken = normalizedChildSession
-          ? readEmbeddedManagerEntryToken(normalizedChildSession)
-          : null
-        const managerEntryToken = normalizedChildSession && managerBootstrap
-          ? existingEntryToken?.value ?? mintEmbeddedManagerEntryToken(normalizedChildSession)
-          : null
-        if (normalizedChildSession && managerBootstrap && !existingEntryToken) {
-          await sessions.set(normalizedChildSession.id, normalizedChildSession)
-        }
+        // Students may already be joining the child after the broadcast above, so
+        // the manager token write must not overwrite their registrations.
+        const { managerBootstrap, managerEntryToken } = await withSessionWriteLock(childSession.id, async () => {
+          const normalizedChildSession = await sessions.get(childSession.id)
+          const managerBootstrap = normalizedChildSession
+            ? buildEmbeddedManagerBootstrapPayload(normalizedChildSession)
+            : null
+          const existingEntryToken = normalizedChildSession
+            ? readEmbeddedManagerEntryToken(normalizedChildSession)
+            : null
+          const managerEntryToken = normalizedChildSession && managerBootstrap
+            ? existingEntryToken?.value ?? mintEmbeddedManagerEntryToken(normalizedChildSession)
+            : null
+          if (normalizedChildSession && managerBootstrap && !existingEntryToken) {
+            await sessions.set(normalizedChildSession.id, normalizedChildSession)
+          }
+          return { managerBootstrap, managerEntryToken }
+        })
         return {
           statusCode: 200,
           body: {
@@ -2167,12 +2191,14 @@ export default function setupSyncDeckRoutes(app: SyncDeckRouteApp, sessions: Ses
       return
     }
 
-    if (!await consumeSessionDataToken.call(
+    // Consume inside the session write lock: a child writer that read before the
+    // consume would otherwise write the one-time token back with its stale copy.
+    if (!await withSessionWriteLock(sessionId, () => consumeSessionDataToken.call(
       sessions,
       sessionId,
       'embeddedManagerEntryToken',
       token,
-    )) {
+    ))) {
       res.status(403).json({ error: 'invalid embedded manager credentials' })
       return
     }
@@ -2217,73 +2243,78 @@ export default function setupSyncDeckRoutes(app: SyncDeckRouteApp, sessions: Ses
         res.status(500).json({ error: 'embedded manager capability unavailable' })
         return
       }
+      const setCookie = res.cookie.bind(res)
 
-      const consumeEntryToken = consumeEntryTokenStrict(sessionId, 'embeddedManagerEntryToken', token)
-      if (!consumeEntryToken) {
-        console.error(JSON.stringify({
-          activity: 'syncdeck',
-          event: 'embedded-manager-token-consume-unavailable',
-          sessionId,
-        }))
-        res.status(500).json({ error: 'embedded manager credentials unavailable' })
-        return
-      }
-
-      // The record the atomic consume returns is the exact incarnation whose
-      // one-time entry token was just validated and removed. Use it directly
-      // rather than a re-read: a re-read could observe a delete+recreate in the
-      // gap and authorize a capability for a session whose token was never
-      // presented. It is also already post-consumption, so persisting the
-      // capability from it cannot resurrect the bootstrap token.
-      const consumedSession = await consumeEntryToken
-      if (!consumedSession) {
-        res.status(403).json({ error: 'invalid embedded manager credentials' })
-        return
-      }
-      try {
-        let capabilityToken: string
-        // Bind to the exact session incarnation whose one-time entry token was
-        // just consumed. If the id was deleted/recreated between the strict read
-        // above and the compare-and-set, the shared helper aborts the CAS
-        // (sentinel throw, not a no-op draft commit) and reports the mismatch.
-        const capabilityOutcome = await issueManagerCapabilityAtomically(sessions, sessionId, {
-          expectedType: consumedSession.type ?? '',
-          expectedCreated: getSessionCreatedIdentity(consumedSession),
-        })
-        if (capabilityOutcome.status === 'issued') {
-          capabilityToken = capabilityOutcome.token
-        } else if (capabilityOutcome.status === 'no-atomic-store') {
-          capabilityToken = issueActivityCapability(consumedSession, 'manager').token
-          await sessions.set(sessionId, consumedSession)
-        } else if (capabilityOutcome.status === 'incarnation-mismatch') {
+      // Consume the one-time token and issue the capability in one locked span,
+      // so no child writer holding an earlier copy can write the token back.
+      await withSessionWriteLock(sessionId, async () => {
+        const consumeEntryToken = consumeEntryTokenStrict(sessionId, 'embeddedManagerEntryToken', token)
+        if (!consumeEntryToken) {
           console.error(JSON.stringify({
             activity: 'syncdeck',
-            event: 'embedded-manager-capability-incarnation-mismatch',
+            event: 'embedded-manager-token-consume-unavailable',
             sessionId,
           }))
-          res.status(404).json({ error: 'embedded activity session not found' })
+          res.status(500).json({ error: 'embedded manager credentials unavailable' })
           return
-        } else {
-          throw new Error('Atomic manager capability persistence failed')
         }
-        writeActivityCapabilityCookie({ cookie: res.cookie.bind(res) }, sessionId, 'manager', capabilityToken)
-      } catch (error) {
-        console.error(JSON.stringify({
-          activity: 'syncdeck',
-          event: 'embedded-manager-capability-persistence-failed',
-          sessionId,
-          errorName: error instanceof Error ? error.name : 'unknown',
-        }))
-        res.status(500).json({ error: 'embedded manager capability unavailable' })
-        return
-      }
 
-      console.info(JSON.stringify({
-        activity: 'syncdeck',
-        event: 'embedded-manager-capability-issued',
-        sessionId,
-      }))
-      res.json({ ok: true })
+        // The record the atomic consume returns is the exact incarnation whose
+        // one-time entry token was just validated and removed. Use it directly
+        // rather than a re-read: a re-read could observe a delete+recreate in the
+        // gap and authorize a capability for a session whose token was never
+        // presented. It is also already post-consumption, so persisting the
+        // capability from it cannot resurrect the bootstrap token.
+        const consumedSession = await consumeEntryToken
+        if (!consumedSession) {
+          res.status(403).json({ error: 'invalid embedded manager credentials' })
+          return
+        }
+        try {
+          let capabilityToken: string
+          // Bind to the exact session incarnation whose one-time entry token was
+          // just consumed. If the id was deleted/recreated between the strict read
+          // above and the compare-and-set, the shared helper aborts the CAS
+          // (sentinel throw, not a no-op draft commit) and reports the mismatch.
+          const capabilityOutcome = await issueManagerCapabilityAtomically(sessions, sessionId, {
+            expectedType: consumedSession.type ?? '',
+            expectedCreated: getSessionCreatedIdentity(consumedSession),
+          })
+          if (capabilityOutcome.status === 'issued') {
+            capabilityToken = capabilityOutcome.token
+          } else if (capabilityOutcome.status === 'no-atomic-store') {
+            capabilityToken = issueActivityCapability(consumedSession, 'manager').token
+            await sessions.set(sessionId, consumedSession)
+          } else if (capabilityOutcome.status === 'incarnation-mismatch') {
+            console.error(JSON.stringify({
+              activity: 'syncdeck',
+              event: 'embedded-manager-capability-incarnation-mismatch',
+              sessionId,
+            }))
+            res.status(404).json({ error: 'embedded activity session not found' })
+            return
+          } else {
+            throw new Error('Atomic manager capability persistence failed')
+          }
+          writeActivityCapabilityCookie({ cookie: setCookie }, sessionId, 'manager', capabilityToken)
+        } catch (error) {
+          console.error(JSON.stringify({
+            activity: 'syncdeck',
+            event: 'embedded-manager-capability-persistence-failed',
+            sessionId,
+            errorName: error instanceof Error ? error.name : 'unknown',
+          }))
+          res.status(500).json({ error: 'embedded manager capability unavailable' })
+          return
+        }
+
+        console.info(JSON.stringify({
+          activity: 'syncdeck',
+          event: 'embedded-manager-capability-issued',
+          sessionId,
+        }))
+        res.json({ ok: true })
+      })
     } catch (storeError) {
       console.error(JSON.stringify({
         activity: 'syncdeck',
@@ -2469,17 +2500,23 @@ export default function setupSyncDeckRoutes(app: SyncDeckRouteApp, sessions: Ses
       return
     }
 
-    const childSession = await sessions.get(embeddedActivity.childSessionId)
-    if (!childSession) {
+    const entry = await withSessionWriteLock(embeddedActivity.childSessionId, async () => {
+      const childSession = await sessions.get(embeddedActivity.childSessionId)
+      if (!childSession) {
+        return null
+      }
+      const stored = storeSessionEntryParticipant(childSession, {
+        participantId: student.studentId,
+        displayName: student.name,
+      })
+      await sessions.set(childSession.id, childSession)
+      return { childSession, stored }
+    })
+    if (!entry) {
       res.status(404).json({ error: 'invalid child session' })
       return
     }
-
-    const stored = storeSessionEntryParticipant(childSession, {
-      participantId: student.studentId,
-      displayName: student.name,
-    })
-    await sessions.set(childSession.id, childSession)
+    const { childSession, stored } = entry
 
     res.json({
       resolvedRole: 'student',
@@ -2532,25 +2569,30 @@ export default function setupSyncDeckRoutes(app: SyncDeckRouteApp, sessions: Ses
       return
     }
 
-    const childSession = await sessions.get(embeddedActivity.childSessionId)
-    if (!childSession) {
+    const autoActivation = await withSessionWriteLock(embeddedActivity.childSessionId, async () => {
+      const childSession = await sessions.get(embeddedActivity.childSessionId)
+      if (!childSession) {
+        return null
+      }
+      const activated = markEmbeddedChildSessionForAutoActivateAllQuestions(childSession)
+      if (activated) {
+        const normalizedChildSession = normalizeSessionRecord(childSession)
+        await sessions.set(normalizedChildSession.id, normalizedChildSession)
+        notifyResonanceAutoActivatedQuestions(ws, normalizedChildSession)
+      }
+      return { childSessionId: childSession.id, activated }
+    })
+    if (!autoActivation) {
       res.status(404).json({ error: 'invalid child session' })
       return
-    }
-
-    const activated = markEmbeddedChildSessionForAutoActivateAllQuestions(childSession)
-    if (activated) {
-      const normalizedChildSession = normalizeSessionRecord(childSession)
-      await sessions.set(normalizedChildSession.id, normalizedChildSession)
-      notifyResonanceAutoActivatedQuestions(ws, normalizedChildSession)
     }
 
     res.json({
       ok: true,
       instanceKey,
-      childSessionId: childSession.id,
+      childSessionId: autoActivation.childSessionId,
       studentId: student.studentId,
-      activated,
+      activated: autoActivation.activated,
     })
   })
 

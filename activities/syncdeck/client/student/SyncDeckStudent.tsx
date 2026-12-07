@@ -736,14 +736,20 @@ function buildClearBoundaryCommand(message: RevealSyncEnvelope): RevealCommandMe
   return buildBoundaryCommandEnvelope(message, 'clearBoundary')
 }
 
+/**
+ * A boundary this host issues itself carries the exact position it allows. The
+ * reveal-iframe-sync runtime stores the boundary per horizontal slide but keeps
+ * the requested top-level fragment as an exact lock on that slide, so an
+ * end-of-slide `f: -1` would hide every fragment the instructor has shown there.
+ */
 function buildOutboundSetStudentBoundaryCommand(
   indices: { h: number; v: number; f: number },
 ): Record<string, unknown> {
   return buildRevealCommandMessage('setStudentBoundary', {
     indices: {
       h: indices.h,
-      v: 0,
-      f: CANONICAL_BOUNDARY_FRAGMENT_INDEX,
+      v: indices.v,
+      f: indices.f,
     },
   })
 }
@@ -840,14 +846,9 @@ export function extractIndicesFromRevealStateMessage(rawPayload: unknown): { h: 
     const commandPayload = message.payload as { name?: unknown; payload?: unknown }
     if (commandPayload.name === 'setState' && isPlainObject(commandPayload.payload)) {
       const statePayload = commandPayload.payload as { state?: unknown }
-      if (isPlainObject(statePayload.state)) {
-        const state = statePayload.state as { indexh?: unknown; indexv?: unknown; indexf?: unknown }
-        return normalizeIndices({
-          h: state.indexh,
-          v: state.indexv,
-          f: state.indexf,
-        })
-      }
+      // Read as the runtime will apply it, so an omitted fragment is -1 here too,
+      // including in the syncInstructorPosition sent in place of a suppressed setState.
+      return resolveRuntimeStateIndices(statePayload.state)
     }
   }
 
@@ -866,34 +867,136 @@ export function extractIndicesFromRevealStateMessage(rawPayload: unknown): { h: 
     ?? extractIndicesFromRevealStateObject(payload)
 }
 
-function computeBoundaryDetails(
+/**
+ * Instructor position to use for boundary decisions after an inbound payload.
+ * Besides the position-bearing messages `extractIndicesFromRevealStateMessage`
+ * understands, an instructor `studentBoundaryChanged` envelope carries the
+ * instructor's current `indices`; it must update the position before the grant is
+ * evaluated, or a grant can be judged against a stale position. Anything else keeps
+ * the previous position. This only feeds the boundary record; it does not make
+ * students follow the instructor.
+ */
+export function resolveInboundInstructorIndices(
   rawPayload: unknown,
-  fallbackInstructorIndices: { h: number; v: number; f: number } | null,
-): {
-  instructorIndices: { h: number; v: number; f: number } | null
-  setBoundary: { h: number; v: number; f: number } | null
-  effectiveBoundary: { h: number; v: number; f: number } | null
-} | null {
-  if (!isPlainObject(rawPayload)) {
+  previousIndices: { h: number; v: number; f: number } | null,
+): { h: number; v: number; f: number } | null {
+  const positionIndices = extractIndicesFromRevealStateMessage(rawPayload)
+  if (positionIndices) {
+    return positionIndices
+  }
+  if (isPlainObject(rawPayload)) {
+    const message = rawPayload as RevealSyncEnvelope
+    if (
+      message.type === 'reveal-sync'
+      && message.action === 'studentBoundaryChanged'
+      && (typeof message.role !== 'string' || message.role === 'instructor')
+      && isPlainObject(message.payload)
+    ) {
+      return normalizeIndices((message.payload as RevealStateIndicesPayload).indices) ?? previousIndices
+    }
+  }
+  return previousIndices
+}
+
+const INSTRUCTOR_BOUNDARY_GRANT_COMMAND_NAMES = new Set(['setStudentBoundary', 'allowStudentForwardTo'])
+const INSTRUCTOR_BOUNDARY_RESET_COMMAND_NAMES = new Set(['clearBoundary', 'syncToInstructor'])
+
+/**
+ * True for an instructor command that sets or clears the iframe's explicit
+ * boundary directly (forwarded as-is, not converted from a state payload).
+ * `syncToInstructor` is excluded: it is a position command that can be
+ * suppressed for backtracked students, so callers check it after forwarding.
+ */
+export function isInstructorBoundaryMutationCommand(rawPayload: unknown): boolean {
+  const name = extractRevealCommandName(rawPayload)
+  return name != null && (INSTRUCTOR_BOUNDARY_GRANT_COMMAND_NAMES.has(name) || name === 'clearBoundary')
+}
+
+type BoundaryIndices = { h: number; v: number; f: number }
+
+/**
+ * Boundary state the student host owns for one presentation iframe.
+ *
+ * Owner: SyncDeckStudent. The instructor's explicit release and the host's own
+ * issued boundary live in one record so neither is re-derived from whichever
+ * message arrived last. The student's effective forward max is always derived
+ * from the instructor position plus `instructorGrant`
+ * (`resolveStudentEffectiveMaxPosition`), never stored separately.
+ */
+export interface StudentBoundaryState {
+  /** Instructor-owned explicit release (end-of-slide form), or null when none is in effect. */
+  instructorGrant: BoundaryIndices | null
+  /**
+   * Position of the boundary this host owns in the deck (one it sent, or one a
+   * same-slide backtrack left in place), or null when the host owns none.
+   */
+  hostBoundary: BoundaryIndices | null
+}
+
+export const INITIAL_STUDENT_BOUNDARY_STATE: StudentBoundaryState = {
+  instructorGrant: null,
+  hostBoundary: null,
+}
+
+function isSameBoundaryPosition(a: BoundaryIndices | null, b: BoundaryIndices | null): boolean {
+  if (a == null || b == null) {
+    return a === b
+  }
+  return a.h === b.h && a.v === b.v && a.f === b.f
+}
+
+
+/**
+ * The instructor's explicit release after an inbound instructor payload.
+ *
+ * Only payloads that state the instructor's boundary may change it: `state`,
+ * `ready` and `studentBoundaryChanged` envelopes that include a `studentBoundary`
+ * field (null clears it), and direct grant or clear commands. Everything else,
+ * including boundary-free `setState` relays and chalkboard messages, keeps the
+ * previous grant. A grant the instructor has moved past no longer applies.
+ */
+export function resolveInboundInstructorGrant(params: {
+  rawPayload: unknown
+  instructorIndices: BoundaryIndices | null
+  previousGrant: BoundaryIndices | null
+}): BoundaryIndices | null {
+  const { rawPayload, instructorIndices, previousGrant } = params
+  let grant = previousGrant
+
+  if (isRevealSyncMessage(rawPayload) && isPlainObject(rawPayload.payload)) {
+    const action = rawPayload.action
+    const payload = rawPayload.payload as Record<string, unknown>
+    if (action === 'state' || action === 'ready' || action === 'studentBoundaryChanged') {
+      if (Object.hasOwn(payload, 'studentBoundary')) {
+        const stated = normalizeIndices(payload.studentBoundary)
+        grant = stated ? toSlideEndBoundary(stated) : null
+      }
+    } else if (action === 'command') {
+      const name = typeof payload.name === 'string' ? payload.name : null
+      if (name != null && INSTRUCTOR_BOUNDARY_GRANT_COMMAND_NAMES.has(name)) {
+        const grantPayload = isPlainObject(payload.payload) ? payload.payload as { indices?: unknown } : null
+        const stated = normalizeIndices(grantPayload?.indices ?? grantPayload)
+        if (stated) {
+          grant = toSlideEndBoundary(stated)
+        }
+      } else if (name != null && INSTRUCTOR_BOUNDARY_RESET_COMMAND_NAMES.has(name)) {
+        grant = null
+      }
+    }
+  }
+
+  if (grant && instructorIndices && hasExceededReleasedBoundary(instructorIndices, grant)) {
     return null
   }
+  return grant
+}
 
-  const message = rawPayload as RevealSyncEnvelope
-  if (message.type !== 'reveal-sync' || !isPlainObject(message.payload)) {
-    return null
-  }
-
-  const payload = message.payload as RevealStateIndicesPayload
-  const instructorIndices = normalizeIndices(payload.indices) ?? fallbackInstructorIndices
-  const rawSetBoundary = normalizeIndices(payload.studentBoundary)
-  const setBoundary = rawSetBoundary ? toSlideEndBoundary(rawSetBoundary) : null
-  const effectiveBoundary = resolveEffectiveBoundary(instructorIndices, setBoundary)
-
-  return {
-    instructorIndices,
-    setBoundary,
-    effectiveBoundary,
-  }
+/** The student's effective forward max: the instructor position, or a release ahead of it. */
+export function resolveStudentEffectiveMaxPosition(
+  instructorIndices: BoundaryIndices | null,
+  instructorGrant: BoundaryIndices | null,
+): BoundaryIndices | null {
+  return resolveEffectiveBoundary(instructorIndices, instructorGrant)
 }
 
 export function toRevealCommandMessage(rawPayload: unknown): Record<string, unknown> | RevealCommandMessage | null {
@@ -1036,6 +1139,13 @@ function resolvePendingIframePayloadCoalesceKey(rawPayload: unknown): string | n
 
   if (name === 'setStudentBoundary' || name === 'clearBoundary') {
     return 'boundary'
+  }
+
+  // Only the latest recorded instructor position matters; without a key, repeated
+  // updates for a backtracked student would push earlier commands (a queued
+  // boundary) out of the capped queue.
+  if (name === 'syncInstructorPosition') {
+    return 'syncInstructorPosition'
   }
 
   return null
@@ -1945,6 +2055,338 @@ export function buildStudentLocalNavigationPayloads(params: {
   return payloads
 }
 
+/**
+ * Keeps a host-issued student boundary in step with instructor progress.
+ *
+ * Local overlay navigation sends \`setStudentBoundary(maxPosition)\` after its
+ * \`setState\` so the iframe does not auto-capture the backtracked slide as the
+ * follow-mode boundary. The reveal-iframe-sync runtime treats that boundary as
+ * explicit, and explicit boundaries are never advanced by later instructor
+ * position syncs (\`setState\`, \`syncInstructorPosition\`). Without a refresh the
+ * iframe keeps the old max while instructor syncs pull the student past it; the
+ * student's next local move then trips the runtime's boundary enforcement,
+ * which snaps them back to the stale boundary slide and hides the forward
+ * control. The refresh also follows fragment moves on the boundary's top
+ * slide: the runtime keeps the requested fragment as the exact lock there.
+ *
+ * It does not follow the instructor down the boundary slide's vertical stack.
+ * The 2.2.0 runtime never limits vertical children of the boundary slide, so
+ * the deck already allows that position. A boundary requested on a vertical
+ * child would also clear the top-slide fragment lock, and a later vertical
+ * position sync cannot restore it, so fragments the instructor has not shown
+ * would open. The host keeps tracking the boundary the deck still holds; the
+ * instructor's next top-slide or other-slide position refreshes it.
+ *
+ * Call it on every inbound instructor payload, before forwarding its position
+ * sync.
+ *
+ * Owner: SyncDeck student host. Invariant: while \`hostLocalBoundary\` is set, the
+ * iframe holds a host-owned explicit boundary at that position. An
+ * instructor-owned boundary command (set or clear) takes the boundary over, so
+ * the host stops tracking it.
+ */
+export function resolveHostLocalBoundaryRefresh(params: {
+  hostLocalBoundary: BoundaryIndices | null
+  instructorBoundaryCommandForwarded: boolean
+  maxPosition: BoundaryIndices | null
+}): {
+  nextHostLocalBoundary: BoundaryIndices | null
+  refreshBoundary: BoundaryIndices | null
+} {
+  const { hostLocalBoundary, instructorBoundaryCommandForwarded, maxPosition } = params
+  if (hostLocalBoundary == null || instructorBoundaryCommandForwarded) {
+    return { nextHostLocalBoundary: null, refreshBoundary: null }
+  }
+
+  if (!maxPosition || isSameBoundaryPosition(maxPosition, hostLocalBoundary)) {
+    return { nextHostLocalBoundary: hostLocalBoundary, refreshBoundary: null }
+  }
+
+  if (maxPosition.h === hostLocalBoundary.h && maxPosition.v > 0) {
+    return { nextHostLocalBoundary: hostLocalBoundary, refreshBoundary: null }
+  }
+
+  return { nextHostLocalBoundary: maxPosition, refreshBoundary: maxPosition }
+}
+
+
+
+
+/**
+ * The command to send in place of an instructor sync the host suppresses, or
+ * null to drop it.
+ *
+ * The host holds back an instructor \`setState\` that would move the student:
+ * when the student stepped back (backtrack opt-out), and when the student is on
+ * another child of the instructor's vertical stack (vertical independence).
+ * Either way the deck still needs the instructor position, or its follow-mode
+ * boundary, exact fragment lock and remembered top-slide fragment go stale (a
+ * student who returns up the stack would find the instructor's newer
+ * fragments locked). \`syncInstructorPosition\` (reveal-iframe-sync 2.2.0+)
+ * records the position, including the base for relative \`next\`/\`prev\`,
+ * without moving the student. Suppressed commands without an instructor
+ * position (relative \`up\`/\`down\`) are dropped.
+ *
+ * Owner: SyncDeck student host.
+ */
+export function resolveSuppressedInstructorPositionSync(params: {
+  suppressForwardSync: boolean
+  instructorIndices: BoundaryIndices | null
+}): Record<string, unknown> | null {
+  const { suppressForwardSync, instructorIndices } = params
+  if (!suppressForwardSync || instructorIndices == null) {
+    return null
+  }
+  return buildRevealCommandMessage('syncInstructorPosition', {
+    state: {
+      indexh: instructorIndices.h,
+      indexv: instructorIndices.v,
+      indexf: instructorIndices.f,
+    },
+  })
+}
+
+/**
+ * How the host retires an instructor release that expired without an
+ * instructor boundary command reaching the deck.
+ *
+ * The host drops an instructor grant once the instructor passes it
+ * (\`resolveInboundInstructorGrant\`), but on a boundary-free payload (a relayed
+ * \`setState\`) the deck still holds that grant as an explicit boundary, and
+ * position syncs, \`syncInstructorPosition\` included, never move an explicit
+ * boundary: left alone, it would cap the student at the expired release.
+ * Rules:
+ * - A position sync for this payload follows (\`positionSyncFollows\`: a
+ *   forwarded \`setState\`, or \`syncInstructorPosition\` for a backtracked
+ *   student): send \`clearBoundary\`; the sync captures the follow-mode boundary
+ *   at the instructor.
+ * - No position sync follows: clearing would leave the deck with no boundary,
+ *   so send the effective max as a host boundary and track it.
+ * - No effective max: send nothing and track the expired release as the host's
+ *   stale boundary, so the refresh replaces it once there is a max.
+ *
+ * Owner: SyncDeck student host. Nothing to retire when the grant did not expire
+ * on this payload, when the payload's own boundary command reached the deck,
+ * or when the host already owns the deck's boundary (the refresh keeps it in
+ * step).
+ */
+export function resolveExpiredInstructorGrantRetirement(params: {
+  previousGrant: BoundaryIndices | null
+  nextGrant: BoundaryIndices | null
+  instructorBoundaryCommandForwarded: boolean
+  hostBoundary: BoundaryIndices | null
+  positionSyncFollows: boolean
+  maxPosition: BoundaryIndices | null
+}): {
+  action: 'none' | 'clearBoundary' | 'sendHostBoundary'
+  nextHostBoundary: BoundaryIndices | null
+} {
+  const { previousGrant, nextGrant, instructorBoundaryCommandForwarded, hostBoundary, positionSyncFollows, maxPosition } = params
+  if (previousGrant == null || nextGrant != null || instructorBoundaryCommandForwarded || hostBoundary != null) {
+    return { action: 'none', nextHostBoundary: hostBoundary }
+  }
+  if (positionSyncFollows) {
+    return { action: 'clearBoundary', nextHostBoundary: null }
+  }
+  if (!maxPosition) {
+    return { action: 'none', nextHostBoundary: previousGrant }
+  }
+  return { action: 'sendHostBoundary', nextHostBoundary: maxPosition }
+}
+
+const REVEAL_POSITION_SYNC_COMMAND_NAMES = new Set(['setState', 'slide', 'syncToInstructor'])
+
+/** True for a reveal command that moves the deck to the instructor and captures its follow-mode boundary. */
+export function isRevealPositionSyncCommand(command: unknown): boolean {
+  const name = extractRevealCommandName(command)
+  return name != null && REVEAL_POSITION_SYNC_COMMAND_NAMES.has(name)
+}
+
+
+/**
+ * Position of the host-issued boundary the iframe will hold once the pending
+ * payload queue is flushed, or null when it will hold none.
+ *
+ * Payloads sent before the presentation signals ready are queued and survive
+ * the iframe load event, so the load-time tracker reset must read this queue
+ * instead of assuming the fresh deck holds no host boundary. Payloads are
+ * applied in order: a later instructor-owned boundary command (setStudentBoundary
+ * or allowStudentForwardTo from the instructor, clearBoundary, syncToInstructor)
+ * replaces an earlier host boundary.
+ */
+export function resolveQueuedHostLocalBoundary(queue: readonly unknown[]): BoundaryIndices | null {
+  let hostBoundary: BoundaryIndices | null = null
+  for (const entry of queue) {
+    if (!isRevealSyncMessage(entry) || entry.action !== 'command' || !isPlainObject(entry.payload)) {
+      continue
+    }
+    const command = entry.payload as { name?: unknown; payload?: unknown }
+    const name = command.name
+    // Only this student host builds commands with role 'student'; relayed
+    // instructor commands carry role 'instructor'.
+    if (name === 'setStudentBoundary' && entry.source === 'activebits-syncdeck-host' && entry.role === 'student') {
+      const indices = isPlainObject(command.payload)
+        ? normalizeIndices((command.payload as { indices?: unknown }).indices)
+        : null
+      hostBoundary = indices
+      continue
+    }
+    if (
+      name === 'setStudentBoundary'
+      || name === 'allowStudentForwardTo'
+      || name === 'clearBoundary'
+      || name === 'syncToInstructor'
+    ) {
+      hostBoundary = null
+    }
+  }
+  return hostBoundary
+}
+
+/**
+ * The position a runtime `setState`-style payload names, read as the 2.2.0
+ * runtime reads it (`stateIndicesFromPayload`): `indexh`/`indexv`/`indexf`
+ * or `indices`, with `v` defaulting to 0 and an omitted fragment to -1
+ * (before the first fragment). Unlike the runtime, which moves to slide 0, a
+ * state naming no slide gives null: the host does not read it as an
+ * instructor position, and every state the host builds names its slide.
+ *
+ * Owner: SyncDeck student host. Shared by the instructor-position extractor
+ * (`extractIndicesFromRevealStateMessage`) and the deck boundary model
+ * (`reduceDeckExplicitBoundary`), so both read a state as the deck applies it.
+ */
+export function resolveRuntimeStateIndices(state: unknown): BoundaryIndices | null {
+  if (!isPlainObject(state)) {
+    return null
+  }
+  const indices = isPlainObject(state.indices) ? state.indices : null
+  const h = state.indexh ?? indices?.h
+  if (h == null) {
+    return null
+  }
+  return normalizeIndices({
+    h,
+    v: state.indexv ?? indices?.v ?? 0,
+    f: state.indexf ?? indices?.f ?? -1,
+  })
+}
+
+/**
+ * The explicit boundary the presentation should hold, as the commands this
+ * host has sent it set it, or null when it should hold none (follow mode).
+ *
+ * Owner: SyncDeck student host. `sendPayloadToIframe` feeds every payload
+ * through this reducer when the host sends it, before the pre-ready queue can
+ * coalesce it away, so the model is the boundary the deck should hold. It
+ * mirrors reveal-iframe-sync 2.2.0 for a student deck, including its defaults
+ * (an omitted fragment is -1, before the first fragment):
+ * - `setStudentBoundary`/`allowStudentForwardTo` set the boundary at the
+ *   requested position. On a top slide (`v: 0`) that position is an exact
+ *   fragment lock; a request on a vertical child sets no top-slide lock.
+ * - A position sync (`setState`, `slide`, `syncInstructorPosition`) on the
+ *   boundary's top slide moves the lock to that position. A sync on a
+ *   vertical child or another slide leaves it, so the lock keeps the
+ *   instructor's last top-slide fragment while the instructor is down the stack.
+ * - `clearBoundary` and `syncToInstructor` return the deck to follow mode.
+ * - Relative `next`/`prev` move the lock to a position the host cannot see.
+ *   They are left out; the instructor's next absolute sync corrects the model.
+ *
+ * It is deliberately not reset when the iframe reloads: it then records the
+ * boundary the deck held before the reload, updated by the payloads sent while
+ * it loads, which the replay restores
+ * (`resolveReplayBoundaryRestore`).
+ */
+export function reduceDeckExplicitBoundary(
+  previous: BoundaryIndices | null,
+  postedPayload: unknown,
+): BoundaryIndices | null {
+  if (!isRevealSyncMessage(postedPayload) || postedPayload.action !== 'command' || !isPlainObject(postedPayload.payload)) {
+    return previous
+  }
+  const command = postedPayload.payload as { name?: unknown; payload?: unknown }
+  const commandPayload = isPlainObject(command.payload) ? command.payload as Record<string, unknown> : null
+  switch (command.name) {
+    case 'setStudentBoundary':
+    case 'allowStudentForwardTo': {
+      const rawRequested = commandPayload?.indices ?? commandPayload
+      const requested = isPlainObject(rawRequested)
+        ? normalizeIndices({ h: rawRequested.h, v: rawRequested.v ?? 0, f: rawRequested.f ?? -1 })
+        : null
+      return requested ?? previous
+    }
+    case 'clearBoundary':
+    case 'syncToInstructor':
+      return null
+    case 'setState':
+    case 'syncInstructorPosition':
+    case 'slide': {
+      if (previous == null) {
+        return null
+      }
+      const synced = command.name === 'slide'
+        ? normalizeIndices({ h: commandPayload?.h ?? 0, v: commandPayload?.v ?? 0, f: commandPayload?.f ?? -1 })
+        : resolveRuntimeStateIndices(commandPayload?.state ?? commandPayload)
+      if (synced == null || synced.h !== previous.h || synced.v !== 0) {
+        return previous
+      }
+      return synced
+    }
+    default:
+      return previous
+  }
+}
+
+/**
+ * The explicit boundary to restore when the latest instructor sync is replayed
+ * to a deck that has just signalled ready, and the boundary record afterwards.
+ *
+ * Owner: SyncDeck student host. Invariant: after the replay the deck holds the
+ * instructor's release whenever one is in effect, with the same top-slide
+ * fragment lock it held before a reload. A freshly loaded deck holds no
+ * boundary except a host boundary flushed from the pre-ready queue, and the
+ * latest instructor payload is not a reliable source: a boundary-free relay
+ * keeps the release (`resolveInboundInstructorGrant`) without carrying it. So
+ * whether to restore comes from `instructorGrant`, which is cleared once the
+ * instructor passes it.
+ *
+ * What to restore comes from `deckBoundary` (`reduceDeckExplicitBoundary`)
+ * when it is on the released slide. The grant is stored in end-of-slide form
+ * (`f: -1`), but the runtime treats a student boundary on a top slide as an
+ * exact fragment lock and snaps back a student past it, which no later
+ * position sync undoes. Before the reload, the instructor's syncs had moved
+ * that lock to the instructor's last top-slide fragment, and an instructor
+ * down the stack had left it there. Restoring the deck's own boundary keeps
+ * both the student's position and the fragments still hidden. A release on
+ * another slide than the deck's boundary is restored as stated.
+ *
+ * Restoring it is an instructor-owned boundary change, as on live forwarding,
+ * so the host stops tracking its own boundary. With no release nothing is
+ * sent: a flushed host boundary stays tracked, and otherwise the replayed
+ * position sync sets the follow-mode boundary.
+ */
+export function resolveReplayBoundaryRestore(
+  boundaryState: StudentBoundaryState,
+  deckBoundary: BoundaryIndices | null,
+): {
+  restoreBoundary: BoundaryIndices | null
+  nextBoundaryState: StudentBoundaryState
+} {
+  const grant = boundaryState.instructorGrant
+  if (grant == null) {
+    return { restoreBoundary: null, nextBoundaryState: boundaryState }
+  }
+  return {
+    restoreBoundary: deckBoundary != null && deckBoundary.h === grant.h ? { ...deckBoundary } : grant,
+    nextBoundaryState: { ...boundaryState, hostBoundary: null },
+  }
+}
+
+export function buildStudentLocalBoundaryRefreshPayload(
+  maxPosition: { h: number; v: number; f: number },
+): Record<string, unknown> {
+  return buildOutboundSetStudentBoundaryCommand(maxPosition)
+}
+
 export function buildStudentEmbeddedSyncContextMessage(
   syncState: SyncDeckStudentSyncState,
   studentIndices: { h: number; v: number; f: number } | null,
@@ -2004,7 +2446,10 @@ const SyncDeckStudent: FC = () => {
   const pendingPayloadQueueRef = useRef<unknown[]>([])
   const localStudentIndicesRef = useRef<{ h: number; v: number; f: number } | null>(null)
   const lastInstructorIndicesRef = useRef<{ h: number; v: number; f: number } | null>(null)
-  const lastEffectiveMaxPositionRef = useRef<{ h: number; v: number; f: number } | null>(null)
+  // Instructor release plus the host's own issued boundary; see StudentBoundaryState.
+  const studentBoundaryStateRef = useRef<StudentBoundaryState>(INITIAL_STUDENT_BOUNDARY_STATE)
+  // The deck's explicit boundary as posted commands set it (reduceDeckExplicitBoundary).
+  const deckExplicitBoundaryRef = useRef<BoundaryIndices | null>(null)
   const latestInstructorPayloadRef = useRef<unknown>(null)
   const activeDrawingToolModeRef = useRef<SyncDeckDrawingToolMode>('none')
   const pendingDrawingToolModeRef = useRef<SyncDeckDrawingToolMode | null>(null)
@@ -2219,7 +2664,9 @@ const SyncDeckStudent: FC = () => {
     return result.queue.length
   }, [traceSync])
 
-  const sendPayloadToIframe = useCallback((payload: unknown) => {
+  // Posts a payload, or queues it until the deck can take it. Queued payloads
+  // are flushed through here, so they are modelled once, when first sent.
+  const postOrQueuePayloadToIframe = useCallback((payload: unknown) => {
     if (!presentationOrigin) {
       const queueDepth = queuePendingIframePayload(payload, 'missing-presentation-origin')
       traceSync('queue_payload_missing_presentation_origin', {
@@ -2270,6 +2717,15 @@ const SyncDeckStudent: FC = () => {
       })
     }
   }, [getIframeRuntimeOrigin, presentationOrigin, queuePendingIframePayload, traceSync])
+
+  // Every payload the host sends to the deck. The deck boundary model is fed
+  // here, when the host sends it, not when it is posted: the pre-ready queue
+  // coalesces payloads, and a dropped top-slide sync still moved the lock the
+  // deck should hold (reduceDeckExplicitBoundary).
+  const sendPayloadToIframe = useCallback((payload: unknown) => {
+    deckExplicitBoundaryRef.current = reduceDeckExplicitBoundary(deckExplicitBoundaryRef.current, payload)
+    postOrQueuePayloadToIframe(payload)
+  }, [postOrQueuePayloadToIframe])
 
   const setBacktrackOptOut = useCallback((value: boolean) => {
     studentBacktrackOptOutRef.current = value
@@ -2462,17 +2918,29 @@ const SyncDeckStudent: FC = () => {
           setBacktrackOptOut(false)
         }
 
-        const boundaryDetails = computeBoundaryDetails(
+        lastInstructorIndicesRef.current = resolveInboundInstructorIndices(
           parsed.payload,
           lastInstructorIndicesRef.current,
         )
-        lastEffectiveMaxPositionRef.current = boundaryDetails?.effectiveBoundary ?? null
+        const grantBeforePayload = studentBoundaryStateRef.current.instructorGrant
+        studentBoundaryStateRef.current = {
+          ...studentBoundaryStateRef.current,
+          instructorGrant: resolveInboundInstructorGrant({
+            rawPayload: parsed.payload,
+            instructorIndices: lastInstructorIndicesRef.current,
+            previousGrant: grantBeforePayload,
+          }),
+        }
+        const effectiveMaxPosition = resolveStudentEffectiveMaxPosition(
+          lastInstructorIndicesRef.current,
+          studentBoundaryStateRef.current.instructorGrant,
+        )
 
         if (
           shouldResetBacktrackOptOutByMaxPosition(
             studentBacktrackOptOutRef.current,
             localStudentIndicesRef.current,
-            lastEffectiveMaxPositionRef.current,
+            effectiveMaxPosition,
           )
         ) {
           setBacktrackOptOut(false)
@@ -2489,7 +2957,75 @@ const SyncDeckStudent: FC = () => {
           })
         }
 
+        // How this payload's instructor command reaches the deck, decided once: the
+        // expired-release retirement below depends on whether a position sync follows.
         const revealCommand = toRevealCommandMessage(parsed.payload)
+        const incomingInstructorIndices = extractIndicesFromRevealStateMessage(parsed.payload)
+        const {
+          suppressForwardSync,
+          suppressForwardSyncByBacktrack,
+          suppressForwardSyncByVerticalIndependence,
+        } = shouldSuppressInstructorRevealCommandForwarding({
+          semanticInstructorCommandName: resolveSemanticInstructorCommandName(parsed.payload),
+          studentHasBacktrackOptOut: studentBacktrackOptOutRef.current,
+          localStudentPosition: localStudentIndicesRef.current,
+          incomingInstructorIndices,
+        })
+        const suppressedPositionSync = revealCommand == null
+          ? null
+          : resolveSuppressedInstructorPositionSync({
+            suppressForwardSync,
+            instructorIndices: incomingInstructorIndices,
+          })
+        const positionSyncFollows = revealCommand != null
+          && incomingInstructorIndices != null
+          && ((!suppressForwardSync && isRevealPositionSyncCommand(revealCommand)) || suppressedPositionSync != null)
+
+        // Before the position sync below, which then captures the follow-mode boundary.
+        const grantRetirement = resolveExpiredInstructorGrantRetirement({
+          previousGrant: grantBeforePayload,
+          nextGrant: studentBoundaryStateRef.current.instructorGrant,
+          instructorBoundaryCommandForwarded: boundaryCommand != null
+            || isInstructorBoundaryMutationCommand(parsed.payload)
+            || isSyncToInstructorCommand(parsed.payload),
+          hostBoundary: studentBoundaryStateRef.current.hostBoundary,
+          positionSyncFollows,
+          maxPosition: effectiveMaxPosition,
+        })
+        studentBoundaryStateRef.current = {
+          ...studentBoundaryStateRef.current,
+          hostBoundary: grantRetirement.nextHostBoundary,
+        }
+        if (grantRetirement.action === 'clearBoundary') {
+          sendPayloadToIframe(buildRevealCommandMessage('clearBoundary', {}))
+        } else if (grantRetirement.action === 'sendHostBoundary' && grantRetirement.nextHostBoundary) {
+          sendPayloadToIframe(buildStudentLocalBoundaryRefreshPayload(grantRetirement.nextHostBoundary))
+        }
+        if (grantRetirement.action !== 'none') {
+          traceSync('retire_expired_instructor_grant', {
+            action: grantRetirement.action,
+          })
+        }
+
+        // Send before forwarding the instructor's setState so the iframe never
+        // sees the student past a stale host-issued boundary.
+        const hostLocalBoundaryRefresh = resolveHostLocalBoundaryRefresh({
+          hostLocalBoundary: studentBoundaryStateRef.current.hostBoundary,
+          instructorBoundaryCommandForwarded: boundaryCommand != null
+            || isInstructorBoundaryMutationCommand(parsed.payload),
+          maxPosition: effectiveMaxPosition,
+        })
+        studentBoundaryStateRef.current = {
+          ...studentBoundaryStateRef.current,
+          hostBoundary: hostLocalBoundaryRefresh.nextHostLocalBoundary,
+        }
+        if (hostLocalBoundaryRefresh.refreshBoundary) {
+          sendPayloadToIframe(buildStudentLocalBoundaryRefreshPayload(hostLocalBoundaryRefresh.refreshBoundary))
+          traceSync('refresh_host_local_boundary', {
+            action: 'setStudentBoundary',
+          })
+        }
+
         if (revealCommand == null) {
           if (boundaryCommand == null) {
             traceSync('drop_inbound_server_payload_unhandled', {
@@ -2500,17 +3036,6 @@ const SyncDeckStudent: FC = () => {
         } else {
           const inboundCommandName = extractRevealCommandName(parsed.payload)
           const semanticInstructorCommandName = resolveSemanticInstructorCommandName(parsed.payload)
-          const incomingInstructorIndices = extractIndicesFromRevealStateMessage(parsed.payload)
-          const {
-            suppressForwardSync,
-            suppressForwardSyncByBacktrack,
-            suppressForwardSyncByVerticalIndependence,
-          } = shouldSuppressInstructorRevealCommandForwarding({
-            semanticInstructorCommandName,
-            studentHasBacktrackOptOut: studentBacktrackOptOutRef.current,
-            localStudentPosition: localStudentIndicesRef.current,
-            incomingInstructorIndices,
-          })
           if (inboundCommandName != null || semanticInstructorCommandName != null) {
             console.info('[SyncDeck][StudentInboundCommand]', {
               commandName: inboundCommandName,
@@ -2529,8 +3054,17 @@ const SyncDeckStudent: FC = () => {
               expectedInstructorLocalTargetRef.current = incomingInstructorIndices
             }
             sendPayloadToIframe(revealCommand)
+            if (isSyncToInstructorCommand(revealCommand)) {
+              // syncToInstructor clears any explicit boundary in the iframe.
+              studentBoundaryStateRef.current = { ...studentBoundaryStateRef.current, hostBoundary: null }
+            }
             traceSync('forward_reveal_command_to_iframe', {
-              action: (revealCommand as { payload?: { name?: unknown } }).payload?.name as string | undefined,
+              action: extractRevealCommandName(revealCommand) ?? undefined,
+            })
+          } else if (suppressedPositionSync) {
+            sendPayloadToIframe(suppressedPositionSync)
+            traceSync('forward_instructor_position_to_backtracked_student', {
+              action: 'syncInstructorPosition',
             })
           } else {
             traceSync('drop_forward_sync_due_to_backtrack_opt_out', {
@@ -2554,12 +3088,15 @@ const SyncDeckStudent: FC = () => {
       return
     }
 
-    const boundaryCommand = toRevealBoundaryCommandMessage(
-      payload,
-      lastInstructorIndicesRef.current,
+    // Restore the release from the boundary record, not from this payload: a
+    // boundary-free relay can be the latest payload while a release still applies.
+    const { restoreBoundary, nextBoundaryState } = resolveReplayBoundaryRestore(
+      studentBoundaryStateRef.current,
+      deckExplicitBoundaryRef.current,
     )
-    if (boundaryCommand != null) {
-      sendPayloadToIframe(boundaryCommand)
+    studentBoundaryStateRef.current = nextBoundaryState
+    if (restoreBoundary != null) {
+      sendPayloadToIframe(buildOutboundSetStudentBoundaryCommand(restoreBoundary))
     }
 
     const revealCommand = toRevealCommandMessage(payload)
@@ -2575,6 +3112,14 @@ const SyncDeckStudent: FC = () => {
 
       if (!suppressForwardSync) {
         sendPayloadToIframe(revealCommand)
+      } else {
+        const suppressedPositionSync = resolveSuppressedInstructorPositionSync({
+          suppressForwardSync,
+          instructorIndices: incomingInstructorIndices,
+        })
+        if (suppressedPositionSync) {
+          sendPayloadToIframe(suppressedPositionSync)
+        }
       }
     }
   }, [sendPayloadToIframe])
@@ -2681,7 +3226,10 @@ const SyncDeckStudent: FC = () => {
           suppressFallbackToInstructorRef.current = false
         }
 
-        const maxPosition = lastEffectiveMaxPositionRef.current ?? instructorIndices
+        const maxPosition = resolveStudentEffectiveMaxPosition(
+          instructorIndices,
+          studentBoundaryStateRef.current.instructorGrant,
+        )
         const isInstructorDrivenLocalMove = isExpectedInstructorDrivenLocalMove(
           expectedInstructorLocalTargetRef.current,
           localIndices,
@@ -2696,6 +3244,8 @@ const SyncDeckStudent: FC = () => {
         if (isInstructorDrivenLocalMove) {
           expectedInstructorLocalTargetRef.current = null
         } else if (shouldEnableLocalBacktrackOptOut) {
+          // The deck stays where the student went; instructor syncs now reach it as
+          // syncInstructorPosition, which keeps its follow-mode boundary moving.
           setBacktrackOptOut(true)
         }
 
@@ -2729,7 +3279,7 @@ const SyncDeckStudent: FC = () => {
           const queuedPayloads = [...pendingPayloadQueueRef.current]
           pendingPayloadQueueRef.current = []
           for (const queuedPayload of queuedPayloads) {
-            sendPayloadToIframe(queuedPayload)
+            postOrQueuePayloadToIframe(queuedPayload)
           }
           traceSync('flush_queued_iframe_payloads', {
             count: queuedPayloads.length,
@@ -2748,6 +3298,7 @@ const SyncDeckStudent: FC = () => {
     }
   }, [
     applyDrawingToolModeToIframe,
+    postOrQueuePayloadToIframe,
     preloadActivityBundlesFromGroupedRequestPayload,
     replayLatestInstructorSyncToIframe,
     sendPayloadToIframe,
@@ -2953,6 +3504,13 @@ const SyncDeckStudent: FC = () => {
 
   const handleIframeLoad = useCallback(() => {
     hasSeenIframeReadySignalRef.current = false
+    // A freshly loaded deck has no explicit boundary of its own, but payloads
+    // queued before its ready signal are still delivered, including any host
+    // boundary. Track the boundary the deck will actually hold.
+    studentBoundaryStateRef.current = {
+      ...studentBoundaryStateRef.current,
+      hostBoundary: resolveQueuedHostLocalBoundary(pendingPayloadQueueRef.current),
+    }
     const bootstrapPayloads = isStandaloneSession
       ? buildStandaloneBootstrapCommandMessages()
       : [buildStudentRoleCommandMessage()]
@@ -3498,11 +4056,17 @@ const SyncDeckStudent: FC = () => {
       suppressFallbackToInstructorRef.current = true
       localStudentIndicesRef.current = optimisticIndices
       setStudentIndicesState(optimisticIndices)
-      const maxPosition = lastEffectiveMaxPositionRef.current ?? lastInstructorIndicesRef.current
+      const maxPosition = resolveStudentEffectiveMaxPosition(
+        lastInstructorIndicesRef.current,
+        studentBoundaryStateRef.current.instructorGrant,
+      )
       const payloads = buildStudentLocalNavigationPayloads({
         optimisticIndices,
         maxPosition,
       })
+      if (maxPosition) {
+        studentBoundaryStateRef.current = { ...studentBoundaryStateRef.current, hostBoundary: maxPosition }
+      }
       for (const payload of payloads) {
         sendPayloadToIframe(payload)
       }

@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import type { Session } from '../../types/session.js'
+import { withSessionWriteLock } from './sessionWriteLock.js'
 
 export type ActivityPrincipalKind = 'manager' | 'participant'
 
@@ -184,14 +185,17 @@ export async function issueManagerCapabilityAtomically(
   let token: string | null = null
   let updated: Session | null
   try {
-    updated = await sessions.updateAtomic(sessionId, (draft) => {
+    // updateAtomic's compare-and-set cannot see a plain set() from a writer that
+    // read before it, so it also runs inside the session write lock.
+    const updateAtomic = sessions.updateAtomic.bind(sessions)
+    updated = await withSessionWriteLock(sessionId, () => updateAtomic(sessionId, (draft) => {
       token = null
       if (!isAuthorizedCapabilityIncarnation(draft, expectedType, expectedCreated)) {
         throw new ManagerCapabilityIncarnationMismatchError()
       }
       token = issueActivityCapability(draft as ActivityCapabilitySessionLike, 'manager').token
       return draft
-    })
+    }))
   } catch (error) {
     if (error instanceof ManagerCapabilityIncarnationMismatchError) {
       return { status: 'incarnation-mismatch', token: null }

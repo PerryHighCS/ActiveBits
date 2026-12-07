@@ -1,4 +1,5 @@
-import React, { useCallback } from 'react';
+import type React from 'react';
+import { useCallback } from 'react';
 import QrScannerPanel, { type QrScannerPanelProps } from '@src/components/common/QrScannerPanel';
 
 const galleryWalkScannerFormats: NonNullable<QrScannerPanelProps['formats']> = ['qr_code'];

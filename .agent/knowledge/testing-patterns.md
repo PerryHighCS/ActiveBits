@@ -476,3 +476,19 @@ Several review findings were tests that passed only because the double was more 
 - Failure injection runs the mutation before throwing, so code that logs or binds inside the callback gets caught.
 
 When a test checks "X does not happen", make sure the fixture would otherwise make X happen. For example, a ballot test must use a voter who is eligible, or the voter check hides the rule under test.
+
+## SyncDeck student host: fixture-deck Playwright pattern
+
+- Date: 2026-12-03
+- `activities/syncdeck/playwright/student-boundary-navigation.spec.ts` covers the student host ↔ presentation iframe boundary contract end to end. It serves an inline fixture deck through `context.route` at an `https://slides.example/...` presentation URL. The fixture follows the syncdeck-reveal student boundary rules and keeps a command log on `window.__deck`. An instructor WebSocket, opened in a second browser context, drives the host. An embedded activity started on a slide makes the host render its overlay arrows there.
+- The fixture must post `ready` after the document `load` event, as Reveal.js does. The host resets its ready tracking in the iframe `onLoad`, so a `ready` sent while the script parses is discarded, and every later payload stays queued.
+- To show that a boundary-free message did not shrink the boundary, follow it with a message on the same instructor socket that the deck does receive, and use that as an ordering barrier. A `state` broadcast always states the grant, so it cannot stand in for the manager's boundary-free `setState` relay.
+- Check a new browser regression by temporarily disabling the fix and confirming the spec fails.
+
+## SyncDeck student host: real-runtime Playwright pattern (2026-12-06)
+
+- The fixture deck is a model of the runtime, and in PR #410 the model drifted from it several times. `activities/syncdeck/playwright/student-real-runtime.spec.ts` runs the replay, backtrack, boundary and fragment-lock regressions against the published runtime. That runtime is vendored, pinned and unchanged in `activities/syncdeck/playwright/vendor/syncdeck-reveal-2.2.0/`; see its README for the source commit and how to refresh it. ESLint ignores `**/playwright/vendor/**`. Instructor and host helpers shared by both specs live in `activities/syncdeck/playwright/support/boundaryHarness.ts`.
+- Assert behaviour, not runtime internals. Use where `Reveal.getIndices()` lands and how far real keyboard input goes: `window.focus()` in the frame, then `page.keyboard.press`. `RevealIframeSyncAPI.getStatus()` is useful while debugging, for example to check `role` and `navigation.maxIndices`.
+- To hold the deck's ready signal (a slow-loading deck), defer `initSyncDeckReveal` until the test posts `test-init`. A real deck starts the runtime on DOMContentLoaded and so hears the host's `setRole`, which is sent on the iframe load event. With a deferred init, `setRole` arrives too early and the deck stays `standalone`, with no boundary enforcement. Buffer early `reveal-sync` messages and re-dispatch them, keeping their origin and source, from a setter on `window.RevealIframeSyncAPI`. The runtime assigns it synchronously just before it announces ready.
+- The runtime does not update the URL hash on remote moves, so a reloaded deck starts wherever its hash points, often slide 0. Reload tests should walk forward from there and assert the furthest reachable position.
+- The runtime does not report a remote move. In WebKit the deck can also report slide 0 while Reveal.js finishes initializing, after the host's first sync. Before judging local moves, bring the host's record of the student position up to date by posting `requestState` to the deck and waiting for the host's `StudentLocalIndicesUpdate`.

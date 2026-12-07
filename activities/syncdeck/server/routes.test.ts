@@ -1,6 +1,6 @@
 import type { SessionRecord, SessionStore } from 'activebits-server/core/sessions.js'
 import { consumeSessionDataToken } from 'activebits-server/core/sessionTokenUtils.js'
-import { acceptEntryParticipant, findAcceptedEntryParticipant, issueAcceptedEntryParticipantToken, resolveAcceptedEntryParticipantToken } from 'activebits-server/core/acceptedEntryParticipants.js'
+import { acceptEntryParticipant, findAcceptedEntryParticipant, getSessionParticipantCookieName, issueAcceptedEntryParticipantToken, resolveAcceptedEntryParticipantToken } from 'activebits-server/core/acceptedEntryParticipants.js'
 import { storeSessionEntryParticipant } from 'activebits-server/core/sessionEntryParticipants.js'
 import {
   computePersistentLinkUrlHash,
@@ -20,7 +20,7 @@ import { registerActivityReportBuilder } from '../../../server/activities/activi
 import setupSyncDeckRoutes, { waitForInstructorAuthMessage } from './routes.js'
 import '../../gallery-walk/server/routes.js'
 import '../../postboard/server/routes.js'
-import '../../resonance/server/routes.js'
+import setupResonanceRoutes from '../../resonance/server/routes.js'
 import '../../video-sync/server/routes.js'
 
 const DEFAULT_SYNCDECK_ENTRY_POLICY = 'instructor-required'
@@ -355,7 +355,7 @@ void test('SyncDeck return-to-waiting-room does not mutate a live session when p
   assert.ok(findAcceptedEntryParticipant(state.store[session.id]!, 'student-1'))
 })
 
-void test('SyncDeck return-to-waiting-room rolls back persisted child changes when a later child write fails', async () => {
+void test('SyncDeck return-to-waiting-room fails closed when a later child write fails, and a retry completes it', async () => {
   console.info('[TEST] Expected return-to-waiting-room embedded child persistence failure.')
   const session = createSyncDeckSession('return-child-persist-failure', 'teacher-passcode')
   session.data.students = [{
@@ -372,25 +372,58 @@ void test('SyncDeck return-to-waiting-room rolls back persisted child changes wh
   }
   const state = createSessionStore({ [session.id]: session, [firstChild.id]: firstChild, [failingChild.id]: failingChild })
   const originalSet = state.sessions.set
+  let failingChildAvailable = false
   state.sessions.set = async (id, nextSession) => {
-    if (id === failingChild.id) throw new Error('child store unavailable')
+    if (id === failingChild.id && !failingChildAvailable) {
+      // A participant re-registers in the first child before the failure; a
+      // rollback must not revive the credentials that were revoked there.
+      const concurrent = structuredClone(state.store[firstChild.id]!)
+      acceptEntryParticipant(concurrent, { participantId: 'student-2', displayName: 'Grace' })
+      await originalSet(firstChild.id, concurrent)
+      throw new Error('child store unavailable')
+    }
     await originalSet(id, nextSession)
   }
   const app = createMockApp()
   const ws = createMockWs()
+  const socketCloses: Record<string, number> = {}
+  for (const sessionId of [session.id, firstChild.id, failingChild.id]) {
+    ws.wss.clients.add({
+      readyState: 1,
+      sessionId,
+      studentId: 'student-1',
+      send() {},
+      close() { socketCloses[sessionId] = (socketCloses[sessionId] ?? 0) + 1 },
+    } as unknown as ActiveBitsWebSocket)
+  }
   setupSyncDeckRoutes(app, state.sessions, ws)
+  const returnStudent = async () => {
+    const response = createResponse()
+    await app.handlers.post['/api/syncdeck/:sessionId/students/:studentId/return-to-waiting-room']!(
+      createRequest({ sessionId: session.id, studentId: 'student-1' }, { instructorPasscode: 'teacher-passcode' }),
+      response,
+    )
+    return response
+  }
 
-  const response = createResponse()
-  await app.handlers.post['/api/syncdeck/:sessionId/students/:studentId/return-to-waiting-room']!(
-    createRequest({ sessionId: session.id, studentId: 'student-1' }, { instructorPasscode: 'teacher-passcode' }),
-    response,
-  )
+  const failed = await returnStudent()
 
-  assert.equal(response.statusCode, 500)
-  assert.equal((state.store[session.id]?.data as { students: unknown[] }).students.length, 1)
+  assert.equal(failed.statusCode, 500)
+  assert.equal((state.store[session.id]?.data as { students: unknown[] }).students.length, 1, 'the parent is unchanged')
   assert.ok(findAcceptedEntryParticipant(state.store[session.id]!, 'student-1'))
-  assert.ok(findAcceptedEntryParticipant(state.store[firstChild.id]!, 'student-1'))
-  assert.ok(findAcceptedEntryParticipant(state.store[failingChild.id]!, 'student-1'))
+  assert.equal(findAcceptedEntryParticipant(state.store[firstChild.id]!, 'student-1'), null, 'the revoked child stays revoked')
+  assert.ok(findAcceptedEntryParticipant(state.store[firstChild.id]!, 'student-2'), 'another writer\'s change is kept')
+  assert.ok(findAcceptedEntryParticipant(state.store[failingChild.id]!, 'student-1'), 'the failed child write changed nothing')
+  assert.deepEqual(socketCloses, { [firstChild.id]: 1 }, 'only the revoked child\'s socket is closed')
+
+  failingChildAvailable = true
+  const retried = await returnStudent()
+
+  assert.equal(retried.statusCode, 200)
+  assert.equal((state.store[session.id]?.data as { students: unknown[] }).students.length, 0)
+  assert.equal(findAcceptedEntryParticipant(state.store[session.id]!, 'student-1'), null)
+  assert.equal(findAcceptedEntryParticipant(state.store[firstChild.id]!, 'student-1'), null)
+  assert.equal(findAcceptedEntryParticipant(state.store[failingChild.id]!, 'student-1'), null)
 })
 
 class MockSocket implements ActiveBitsWebSocket {
@@ -5754,4 +5787,136 @@ void test('configure route rejects invalid presentationUrl', async () => {
 
   assert.equal(res.statusCode, 400)
   assert.deepEqual(res.body, { error: 'invalid payload' })
+})
+
+void test('embedded-activity entry calls from a whole class at once keep every child entry participant', async () => {
+  // Regression: when the class reaches an embedded activity, every student asks
+  // for a child entry token at about the same time. Each call is a whole-session
+  // read-modify-write of the child, so without the session write lock the
+  // tokens overwrote each other and most students could not join the child.
+  const app = createMockApp()
+  const ws = createMockWs()
+  const childSessionId = 'CHILD:s1:abc12:resonance'
+  const students = Array.from({ length: 8 }, (_, index) => ({
+    studentId: `student-${index}`,
+    name: `Student ${index}`,
+    joinedAt: 100,
+    lastSeenAt: 110,
+    lastIndices: null,
+    lastStudentStateAt: null,
+  }))
+  const storeState = createSessionStore({
+    s1: {
+      ...createSyncDeckSession('s1', 'teacher-passcode-1'),
+      data: {
+        ...createSyncDeckSession('s1', 'teacher-passcode-1').data,
+        students,
+        embeddedActivities: {
+          'resonance:3:0': {
+            childSessionId,
+            activityId: 'resonance',
+            startedAt: 123,
+            owner: 'syncdeck-instructor',
+          },
+        },
+      },
+    },
+    [childSessionId]: {
+      id: childSessionId,
+      type: 'resonance',
+      created: 1,
+      lastActivity: 1,
+      data: {},
+    },
+  })
+  setupSyncDeckRoutes(app, storeState.sessions, ws)
+
+  const handler = app.handlers.post['/api/syncdeck/:sessionId/embedded-activity/entry']
+  const responses = students.map(() => createResponse())
+  await Promise.all(students.map(async (student, index) => {
+    await handler?.(
+      createRequest(
+        { sessionId: 's1' },
+        { instanceKey: 'resonance:3:0', childSessionId, studentId: student.studentId },
+      ),
+      responses[index]!,
+    )
+  }))
+
+  assert.deepEqual(responses.map((response) => response.statusCode), students.map(() => 200))
+  const childData = storeState.store[childSessionId]?.data as { entryParticipants?: Record<string, unknown> }
+  assert.equal(Object.keys(childData.entryParticipants ?? {}).length, students.length)
+})
+
+async function assertManagerTokenExchangeOverlappingRegistrationStaysConsumed(
+  exchangePath: '/api/syncdeck/embedded-manager-passcode' | '/api/syncdeck/embedded-manager-capability',
+): Promise<void> {
+  // Regression: the one-time embedded manager token was consumed outside the
+  // session write lock, so a concurrent child writer that read the session first
+  // (a Resonance registration) wrote the consumed token back with its stale copy.
+  const now = Date.now()
+  const childSessionId = 'CHILD:s1:abc12:resonance'
+  const child: SessionRecord = {
+    id: childSessionId,
+    type: 'resonance',
+    created: 1,
+    lastActivity: 1,
+    data: {
+      instructorPasscode: 'child-passcode',
+      questions: [],
+      students: {},
+      embeddedManagerEntryToken: { value: 'manager-entry-token', expiresAt: now + 60_000 },
+    },
+  }
+  acceptEntryParticipant(child, { participantId: 'student-1', displayName: 'Ada' })
+  const acceptedToken = issueAcceptedEntryParticipantToken(child, 'student-1')
+  assert.ok(acceptedToken)
+  const storeState = createSessionStore({ [childSessionId]: child })
+  const app = createMockApp()
+  setupSyncDeckRoutes(app, storeState.sessions, createMockWs())
+  setupResonanceRoutes(app as unknown as Parameters<typeof setupResonanceRoutes>[0], storeState.sessions, createMockWs())
+  const exchange = app.handlers.get[exchangePath]!
+
+  const registerResponse = createResponse()
+  const exchangeResponse = createResponse()
+  await Promise.all([
+    (async () => {
+      await app.handlers.post['/api/resonance/:sessionId/register-student']!(
+        createRequest(
+          { sessionId: childSessionId },
+          { name: 'Ada', studentId: 'student-1' },
+          { [getSessionParticipantCookieName(childSessionId)]: acceptedToken },
+        ),
+        registerResponse,
+      )
+    })(),
+    (async () => {
+      await exchange(
+        createRequest({}, undefined, {}, {}, { sessionId: childSessionId, token: 'manager-entry-token' }),
+        exchangeResponse,
+      )
+    })(),
+  ])
+
+  assert.equal(registerResponse.statusCode, 200)
+  assert.equal(exchangeResponse.statusCode, 200)
+  const childData = storeState.store[childSessionId]?.data as { embeddedManagerEntryToken?: unknown; students: Record<string, unknown> }
+  assert.equal(childData.embeddedManagerEntryToken, undefined, 'the consumed token is not written back')
+  assert.notEqual(childData.students['student-1'], undefined, 'the registration is kept')
+
+  console.info('[TEST] a consumed embedded manager token must not be redeemable again')
+  const replayResponse = createResponse()
+  await exchange(
+    createRequest({}, undefined, {}, {}, { sessionId: childSessionId, token: 'manager-entry-token' }),
+    replayResponse,
+  )
+  assert.equal(replayResponse.statusCode, 403)
+}
+
+void test('embedded manager passcode exchange overlapping a child registration stays consumed', async () => {
+  await assertManagerTokenExchangeOverlappingRegistrationStaysConsumed('/api/syncdeck/embedded-manager-passcode')
+})
+
+void test('embedded manager capability exchange overlapping a child registration stays consumed', async () => {
+  await assertManagerTokenExchangeOverlappingRegistrationStaysConsumed('/api/syncdeck/embedded-manager-capability')
 })

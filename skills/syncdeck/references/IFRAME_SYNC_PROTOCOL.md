@@ -38,6 +38,7 @@ The most important commands to support are:
 - `setStudentBoundary`
 - `clearBoundary`
 - `syncToInstructor`
+- `syncInstructorPosition` (runtime 2.2.0+)
 
 ## Critical Behaviors
 
@@ -66,6 +67,7 @@ Important expectations:
 - boundary-setting commands override follow-instructor auto-advance
 - clearing the boundary returns the student to follow-instructor mode
 - `syncToInstructor` is the clean single-command way to snap back to the instructor state and re-enter follow mode
+- `syncInstructorPosition` (runtime 2.2.0+) records the instructor's position for a student without moving them: in follow mode the boundary and the exact fragment lock follow the instructor, so a student who stepped back can move forward to the instructor and no further. ActiveBits requires decks on runtime 2.2.0 or later and sends it to every student who stepped back; older runtimes answer it with `warn`
 
 ### Overview Control
 
