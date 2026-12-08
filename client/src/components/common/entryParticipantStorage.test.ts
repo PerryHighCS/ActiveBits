@@ -16,6 +16,7 @@ import {
   getEntryParticipantParticipantId,
   hasEntryParticipantHandoffStorageValue,
   hasValidEntryParticipantHandoffStorageValue,
+  isEntryParticipantTokenStored,
   persistEntryParticipantToken,
   persistEntryParticipantValues,
   type EntryParticipantStorageLike,
@@ -148,6 +149,25 @@ void test('hasValidEntryParticipantHandoffStorageValue returns true for valid ha
 
   assert.equal(hasValidEntryParticipantHandoffStorageValue(storage, valuesKey), true)
   assert.equal(hasValidEntryParticipantHandoffStorageValue(storage, tokenKey), true)
+})
+
+void test('isEntryParticipantTokenStored matches only the exact stored token handoff', () => {
+  const key = buildEntryParticipantStorageKey('resonance', 'session', 'child-1')
+  const cases: Array<{ name: string; stored: string | null; expected: boolean }> = [
+    { name: 'same token', stored: JSON.stringify({ kind: 'token', token: 'fresh' }), expected: true },
+    { name: 'same token with persistent hash', stored: JSON.stringify({ kind: 'token', token: 'fresh', persistentHash: 'h' }), expected: true },
+    { name: 'older token', stored: JSON.stringify({ kind: 'token', token: 'stale' }), expected: false },
+    { name: 'values handoff', stored: JSON.stringify({ kind: 'values', values: { displayName: 'Ada' } }), expected: false },
+    { name: 'malformed json', stored: '{not-json', expected: false },
+    { name: 'wrong shape', stored: JSON.stringify({ kind: 'token', token: 42 }), expected: false },
+    { name: 'missing', stored: null, expected: false },
+  ]
+  for (const { name, stored, expected } of cases) {
+    const storage = createStorage()
+    if (stored != null) storage.setItem(key, stored)
+    assert.equal(isEntryParticipantTokenStored(storage, key, 'fresh'), expected, name)
+    assert.equal(storage.getItem(key), stored, `${name}: storage is left unchanged`)
+  }
 })
 
 void test('getEntryParticipantDisplayName returns trimmed display names only', () => {

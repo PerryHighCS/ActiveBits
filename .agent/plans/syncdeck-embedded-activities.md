@@ -333,6 +333,47 @@ Embedded child entry should reuse those seams so students do not re-enter teache
 and so child activities still flow through the normal entry gateway when they require
 additional waiting-room fields.
 
+### Invariant: the student host mounts a child only after it holds an entry handoff
+
+- Owner: `resolveEmbeddedChildEntryState` in `activities/syncdeck/client/student/SyncDeckStudent.tsx`.
+- Invariant: the student host mounts an embedded child's iframe only after it has stored an
+  entry handoff token for that student and child during the current activation (the
+  continuous period in which that child is the active overlay). The token can come from
+  the socket `embedded-activity-start` message or its replay, received while the child is
+  active, or from `POST /api/syncdeck/:sessionId/embedded-activity/entry`. The child page decides once, at
+  load, whether to show the join preflight. It skips the preflight only for a stored token
+  or an already-accepted participant cookie. The host can learn of a child from a session
+  snapshot (the initial load, or the 1.5 s reconcile poll while an activity request is
+  pending) before its token arrives, because the server persists the child on the parent
+  before it stores and sends the students' tokens.
+- Activation scope: readiness and recovery failure live in one record
+  (`EmbeddedChildEntryRecord`). When the student leaves the child, or it ends, the record
+  is dropped (`endEmbeddedChildEntryActivation`), and the next activation recovers a fresh
+  token. A token delivered while the child was inactive (a preloaded child, or a start that
+  activates the child in the same update) is stored but does not make it ready
+  (`acceptEmbeddedChildEntryDelivery`). The server keeps only the newest 100 entry tokens
+  per child and mints one for each student on every socket replay, so an older token can
+  be pruned before it is used. A token rejected at consumption leaves no cookie. The cost
+  is one entry request per student per activation.
+- Rejected alternative: revoking a student's older tokens on the server whenever it mints
+  a new one. A recovery request racing the start broadcast would then revoke the token the
+  socket had just delivered, which reopens the original race.
+- Failure behavior: while it waits, the overlay shows a "Joining activity…" status and
+  requests a token, up to 3 attempts 1 s apart. Each attempt is abandoned after 8 s,
+  so a stalled request cannot hold the loop. If every attempt fails, the overlay shows
+  "Unable to join this activity" with a Try again button. It never mounts the child
+  without a token. A failure never overrides readiness for the same activation
+  (`failEmbeddedChildEntryRecovery`): a socket token stored while the last attempt was
+  finishing keeps the child ready. A ready state is only set after the exact delivered
+  token is confirmed in storage (`isEntryParticipantTokenStored`).
+- Checklist:
+  - [x] Gate the child iframe on `resolveEmbeddedChildEntryState` (decision-table tests)
+  - [x] Mark readiness from the start message and the entry recovery request
+  - [x] Bound each recovery attempt with an 8 s timeout
+  - [x] Scope readiness and failure to one activation (fresh handoff on return)
+  - [x] Confirm the exact token was stored; a late failure never overrides readiness
+  - [x] Browser regression: `activities/syncdeck/playwright/embedded-student-entry.spec.ts`
+
 ### Finalized rule: pass-through vs waiting-room UI
 
 For embedded child launch, keep one gateway path but branch presentation mode by the
