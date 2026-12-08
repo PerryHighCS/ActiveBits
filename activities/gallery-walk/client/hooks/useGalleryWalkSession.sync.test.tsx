@@ -324,3 +324,161 @@ void test('a server resync notice re-reads the session and starts a new gap', as
     restore()
   }
 })
+
+/** Per-session snapshot server: each session's next responses can be held or failed. */
+function installSessionServer() {
+  const server = {
+    calls: [] as string[],
+    failNext: {} as Record<string, number>,
+    hold: {} as Record<string, boolean>,
+    release: {} as Record<string, (fail: boolean) => void>,
+  }
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const id = /\/api\/gallery-walk\/([^/]+)\/feedback$/.exec(String(input))?.[1] ?? '?'
+    server.calls.push(id)
+    if (server.hold[id] === true) {
+      server.hold[id] = false
+      const fail = await new Promise<boolean>((resolve) => {
+        server.release[id] = resolve
+      })
+      if (fail) return new Response(JSON.stringify({ error: `[TEST] ${id} unavailable` }), { status: 503 })
+    } else if ((server.failNext[id] ?? 0) > 0) {
+      server.failNext[id] = (server.failNext[id] ?? 0) - 1
+      return new Response(JSON.stringify({ error: `[TEST] ${id} unavailable` }), { status: 503 })
+    }
+    return new Response(JSON.stringify({ stage: 'gallery', revision: 1, config: { title: id } }), { status: 200 })
+  }) as typeof fetch
+  return server
+}
+
+void test('a refresh or action error from the previous session does not reach the newly selected one', async () => {
+  const restore = installEnvironment()
+  const server = installSessionServer()
+
+  try {
+    const testingLibrary = await import('@testing-library/react')
+    const { default: useGalleryWalkSession } = await import('./useGalleryWalkSession.js')
+    const { act, renderHook, waitFor } = testingLibrary
+
+    const { result, rerender, unmount } = renderHook(
+      ({ id }: { id: string }) => useGalleryWalkSession(id, { resyncRetryBaseMs: 1 }),
+      { initialProps: { id: 'S1' } },
+    )
+    try {
+      await waitFor(() => assert.equal(result.current.isLoading, false))
+      const s1SetError = result.current.setError
+
+      // An S1 refresh stalls; the page switches to S2, whose first load also stalls.
+      server.hold.S1 = true
+      let s1Refresh: Promise<void> = Promise.resolve()
+      act(() => {
+        s1Refresh = result.current.refresh()
+      })
+      await waitFor(() => assert.ok(server.release.S1))
+      server.hold.S2 = true
+      rerender({ id: 'S2' })
+      await waitFor(() => assert.ok(server.release.S2))
+      assert.equal(result.current.isLoading, true)
+
+      // The S1 refresh now fails: S2 shows neither its error nor a finished load.
+      console.log('[TEST] Expecting an S1 snapshot failure after switching to S2')
+      await act(async () => {
+        server.release.S1?.(true)
+        await s1Refresh
+      })
+      assert.equal(result.current.error, null, 'S1 refresh error not shown on S2')
+      assert.equal(result.current.isLoading, true, 'S2 is still loading')
+
+      // An action error reported through S1's setError (e.g. a failed stage change) is dropped.
+      act(() => s1SetError('[TEST] Failed to update stage'))
+      assert.equal(result.current.error, null)
+
+      await act(async () => {
+        server.release.S2?.(false)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      assert.equal(result.current.isLoading, false)
+      assert.equal(result.current.sessionTitle, 'S2')
+
+      // S2's own errors still show.
+      act(() => result.current.setError('[TEST] Failed to update stage'))
+      assert.equal(result.current.error, '[TEST] Failed to update stage')
+    } finally {
+      unmount()
+      testingLibrary.cleanup()
+    }
+  } finally {
+    restore()
+  }
+})
+
+void test('a resync that fails and then succeeds catches up without a warning', async () => {
+  const restore = installEnvironment()
+  const server = installSessionServer()
+
+  try {
+    const testingLibrary = await import('@testing-library/react')
+    const { default: useGalleryWalkSession } = await import('./useGalleryWalkSession.js')
+    const { act, renderHook, waitFor } = testingLibrary
+
+    const { result, unmount } = renderHook(() => useGalleryWalkSession('S1', { resyncRetryBaseMs: 1 }))
+    try {
+      await waitFor(() => assert.equal(result.current.isLoading, false))
+      const socket = TestWebSocket.instances.at(-1)
+      assert.ok(socket)
+      const before = server.calls.length
+      server.failNext.S1 = 2
+      act(() => socket.emitOpen())
+      await waitFor(() => assert.equal(result.current.socketResyncCount, 1))
+      assert.equal(server.calls.length - before, 3, 'two failed attempts, then success')
+      assert.equal(result.current.syncWarning, null)
+      assert.equal(result.current.error, null)
+    } finally {
+      unmount()
+      testingLibrary.cleanup()
+    }
+  } finally {
+    restore()
+  }
+})
+
+void test('switching sessions during a resync backoff stops the old retries quietly', async () => {
+  const restore = installEnvironment()
+  const server = installSessionServer()
+
+  try {
+    const testingLibrary = await import('@testing-library/react')
+    const { default: useGalleryWalkSession } = await import('./useGalleryWalkSession.js')
+    const { act, renderHook, waitFor } = testingLibrary
+
+    const { result, rerender, unmount } = renderHook(
+      ({ id }: { id: string }) => useGalleryWalkSession(id, { resyncRetryBaseMs: 50 }),
+      { initialProps: { id: 'S1' } },
+    )
+    try {
+      await waitFor(() => assert.equal(result.current.isLoading, false))
+      const socket = TestWebSocket.instances.at(-1)
+      assert.ok(socket)
+      console.log('[TEST] Expecting failed S1 resync attempts before the session switch')
+      server.failNext.S1 = 10
+      const s1Before = server.calls.filter((id) => id === 'S1').length
+      act(() => socket.emitOpen())
+      await waitFor(() => assert.equal(server.calls.filter((id) => id === 'S1').length, s1Before + 1))
+
+      // During the backoff, the page switches to S2.
+      rerender({ id: 'S2' })
+      await waitFor(() => assert.equal(result.current.sessionTitle, 'S2'))
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 400))
+      })
+      assert.equal(server.calls.filter((id) => id === 'S1').length, s1Before + 1, 'no S1 retry after the switch')
+      assert.equal(result.current.syncWarning, null, 'no warning for S1 shown on S2')
+      assert.equal(result.current.socketResyncCount, 0, 'S1 resync not counted for S2')
+    } finally {
+      unmount()
+      testingLibrary.cleanup()
+    }
+  } finally {
+    restore()
+  }
+})

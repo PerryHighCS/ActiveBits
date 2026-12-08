@@ -14,6 +14,7 @@ import {
   galleryWalkSessionReducer,
   shouldAutosaveTitle,
   shouldClearSyncWarning,
+  isCurrentSession,
   type GalleryWalkSessionAction,
   type GalleryWalkSessionState,
   type GalleryWalkFeedbackEntry,
@@ -225,6 +226,20 @@ void test('shouldAutosaveTitle saves only a local edit made in the shown session
   ];
   for (const [sessionId, edit, expected, label] of cases) {
     assert.equal(shouldAutosaveTitle(sessionId, edit), expected, label);
+  }
+});
+
+void test('isCurrentSession applies a result only to the session it was requested for', () => {
+  const cases: Array<[string | null | undefined, string | null | undefined, boolean, string]> = [
+    ['S1', 'S1', true, 'same session'],
+    ['S1', 'S2', false, 'the page switched sessions'],
+    ['S1', null, false, 'the page left the session'],
+    [null, null, false, 'request without a session'],
+    [undefined, undefined, false, 'missing on both sides'],
+    ['', '', false, 'empty session id'],
+  ];
+  for (const [requested, shown, expected, label] of cases) {
+    assert.equal(isCurrentSession(requested, shown), expected, label);
   }
 });
 

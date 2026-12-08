@@ -23,7 +23,7 @@ Each fix was a local patch: buffering, fetch sequencing, a ref holding the stage
   - An update without a revision cannot be ordered, so it applies.
   - A title edited locally on the manager page always wins over a server title. The edit records its session, and the manager autosaves only an edit made in the session now shown (`shouldAutosaveTitle`).
 - **Kiosk per-station notes:** `StudentPage` keeps its notes from `GET /feedback/:revieweeId`. It merges them by id with the same helper, and ignores a response for a station it no longer shows.
-- **Session scope:** every action carries the session it came from, and the reducer drops actions from any other session. A late reply after a session switch can't show the old session's data or raise the new session's revision floor.
+- **Session scope:** every action carries the session it came from, and the reducer drops actions from any other session. `error`, `isLoading` and the resync count are scoped the same way (`isCurrentSession`). A late reply after a session switch can't show the old session's data or raise the new session's revision floor.
 - **Failure behaviour:**
   - If the initial load fails, the hook sets `error`.
   - A resync on every socket open (the first included) retries with backoff. After the last failed attempt it sets `syncWarning` (separate from action `error`), which the next successful load requested since the latest open clears (`shouldClearSyncWarning`).
@@ -46,3 +46,4 @@ Each fix was a local patch: buffering, fetch sequencing, a ref holding the stage
 - [x] Only a snapshot requested since the latest socket open clears `syncWarning`; the manager resets title save status when no save runs (review round 7).
 - [x] Any applied current-session snapshot ends `isLoading`, so a resync that recovers during a stalled initial load is shown (review round 8).
 - [x] Subscription readiness: the server sends `resync` once the cross-instance subscription is active (and after a subscriber reconnect); failed subscriptions retry; opt-in `onActive` on the shared helper (review round 9).
+- [x] Errors, loading and the resync count are session-scoped (`isCurrentSession`); retry-path tests for the hook resync and the subscription helper (review round 10).

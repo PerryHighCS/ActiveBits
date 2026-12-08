@@ -1,5 +1,5 @@
 import { useResilientWebSocket } from '@src/hooks/useResilientWebSocket';
-import { useCallback, useEffect, useReducer, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import type { SortableFeedbackEntry } from '../manager/feedbackUtils';
 
 const DEFAULT_STAGE = 'gallery';
@@ -83,7 +83,8 @@ export interface UseGalleryWalkSessionResult {
    * successful snapshot load. Separate from `error`, which actions own.
    */
   syncWarning: string | null;
-  setError: Dispatch<SetStateAction<string | null>>;
+  /** Reports an error for the session this was created for; ignored after a switch to another session. */
+  setError: (message: string | null) => void;
   refresh: () => Promise<void>;
   lastMessage: GalleryWalkSocketMessage | null;
   /**
@@ -361,6 +362,14 @@ const RESYNC_RETRY_BASE_MS = 1000;
 const SYNC_WARNING = 'Some updates may be missing after a connection drop. Reload the page to catch up.';
 
 /**
+ * Whether a result for `requestSessionId` still belongs to the page: only while that
+ * session is the one shown. Requests without a session never apply.
+ */
+export function isCurrentSession(requestSessionId: string | null | undefined, shownSessionId: string | null | undefined): boolean {
+  return requestSessionId != null && requestSessionId !== '' && requestSessionId === shownSessionId;
+}
+
+/**
  * Whether a successful snapshot may clear the sync warning. The warning means a
  * connection gap may have missed updates; only a snapshot requested at or after the
  * latest socket open (`requestGeneration === latestGeneration`) was read after that gap.
@@ -396,7 +405,7 @@ export default function useGalleryWalkSession(
     () => createGalleryWalkSessionState(initialData, sessionId ?? null),
   );
   const [isLoading, setIsLoading] = useState<boolean>(!initialData);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setErrorState] = useState<string | null>(null);
   const [syncWarning, setSyncWarning] = useState<string | null>(null);
   const [lastMessage, setLastMessage] = useState<GalleryWalkSocketMessage | null>(null);
   const [socketResyncCount, setSocketResyncCount] = useState(0);
@@ -409,6 +418,13 @@ export default function useGalleryWalkSession(
     sessionIdRef.current = sessionId;
     dispatch({ type: 'reset', data: null, sessionId: sessionId ?? null });
     setSyncWarning(null);
+    setErrorState(null);
+  }, [sessionId]);
+
+  // Like every server-sourced action, an error belongs to the session whose request
+  // failed: one reported after a switch to another session is dropped.
+  const setError = useCallback((message: string | null) => {
+    if (isCurrentSession(sessionId, sessionIdRef.current)) setErrorState(message);
   }, [sessionId]);
 
   useEffect(() => {
@@ -470,9 +486,10 @@ export default function useGalleryWalkSession(
     } catch (err) {
       setError(resolveErrorMessage(err));
     } finally {
-      setIsLoading(false);
+      // A refresh that outlives a session switch must not end the new session's load.
+      if (isCurrentSession(sessionId, sessionIdRef.current)) setIsLoading(false);
     }
-  }, [sessionId, loadSnapshot]);
+  }, [sessionId, loadSnapshot, setError]);
 
   // Broadcasts sent while the socket was not subscribed are not replayed, so on every
   // open re-read the session quietly, retrying with backoff; only a final failure is shown.
@@ -487,7 +504,7 @@ export default function useGalleryWalkSession(
     for (let attempt = 1; attempt <= RESYNC_ATTEMPTS; attempt += 1) {
       try {
         await loadSnapshot(sessionId);
-        setSocketResyncCount((count) => count + 1);
+        if (token === resyncTokenRef.current) setSocketResyncCount((count) => count + 1);
         return;
       } catch (err) {
         if (token !== resyncTokenRef.current) return;
