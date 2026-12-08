@@ -1,5 +1,11 @@
-import { createSession, type SessionRecord, type SessionStore } from 'activebits-server/core/sessions.js'
+import {
+  AtomicUpdateNotCommittedError,
+  createSession,
+  type SessionRecord,
+  type SessionStore,
+} from 'activebits-server/core/sessions.js'
 import { createBroadcastSubscriptionHelper } from 'activebits-server/core/broadcastUtils.js'
+import { withSessionWriteLock } from 'activebits-server/core/sessionWriteLock.js'
 import { registerSessionNormalizer } from 'activebits-server/core/sessionNormalization.js'
 import { registerActivityReportBuilder } from '../../../server/activities/activityReportRegistry.js'
 import type { ActiveBitsWebSocket, WsRouter } from '../../../types/websocket.js'
@@ -14,6 +20,8 @@ import { generateShortId } from '../shared/id.js'
 
 const DEFAULT_STAGE = 'gallery'
 const MAX_ID_ATTEMPTS = 5
+/** Rounds of the store's `updateAtomic` before a write fails (each round has its own CAS retries). */
+const ATOMIC_UPDATE_ROUNDS = 3
 
 type GalleryStage = 'gallery' | 'review'
 
@@ -212,6 +220,148 @@ export function sanitizeName(value: unknown, fallback: string | null = '', maxLe
   return trimmed.length > maxLength ? trimmed.slice(0, maxLength) : trimmed
 }
 
+/** Thrown inside a mutation to answer the request with an error status without writing. */
+export class GalleryWalkRefusal extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message)
+    this.name = 'GalleryWalkRefusal'
+  }
+}
+
+/** Thrown inside a mutation when the stored record is missing or not a Gallery Walk session. */
+class NotGalleryWalkSession extends Error {}
+
+/**
+ * Atomic-write contract: every write to an existing Gallery Walk session goes through
+ * here, on top of the store's `updateAtomic` (a plain `set()` would be silently
+ * overwritten by, or overwrite, a concurrent compare-and-set). Concurrent kiosk
+ * registrations and feedback posts used to read-modify-write the whole session and
+ * drop each other's changes.
+ *
+ * Shared platform writers (entry-participant routes, SyncDeck child handoffs) still
+ * write these sessions with get()/set() under `withSessionWriteLock`, and a plain
+ * set() does not advance the revision the compare-and-set checks. So the update also
+ * runs inside that lock, which serializes it with those writers in this process.
+ * Cross-instance safety for the shared writers is tracked in #313.
+ *
+ * `mutate` receives a fresh normalized copy and may run more than once on a revision
+ * conflict, so it must not have external side effects; generate ids/timestamps that
+ * must be stable across retries before calling. A `GalleryWalkRefusal` thrown by
+ * `mutate` propagates without writing. Returns the committed session, or null when
+ * there is no such Gallery Walk session.
+ *
+ * Only a definite no-commit (`AtomicUpdateNotCommittedError`) is retried; any other
+ * store error is ambiguous and propagates so a non-idempotent write is never doubled.
+ */
+export async function updateGalleryWalkSession(
+  sessions: SessionStore,
+  sessionId: string,
+  mutate: (session: GalleryWalkSession) => void,
+): Promise<GalleryWalkSession | null> {
+  const apply = (draft: SessionRecord): SessionRecord => {
+    const session = asGalleryWalkSession(draft)
+    if (!session) throw new NotGalleryWalkSession()
+    mutate(session)
+    return session
+  }
+
+  for (let round = 1; ; round += 1) {
+    try {
+      const committed = await withSessionWriteLock(sessionId, async (): Promise<SessionRecord | null> => {
+        if (typeof sessions.updateAtomic === 'function') {
+          return await sessions.updateAtomic(sessionId, apply)
+        }
+        // Only minimal test doubles lack updateAtomic; both production stores have it.
+        const current = await sessions.get(sessionId)
+        const next = current ? apply(current) : null
+        if (next) await sessions.set(sessionId, next)
+        return next
+      })
+      return asGalleryWalkSession(committed)
+    } catch (err) {
+      if (err instanceof NotGalleryWalkSession) return null
+      if (!(err instanceof AtomicUpdateNotCommittedError) || round >= ATOMIC_UPDATE_ROUNDS) throw err
+      console.warn('[gallery-walk] Session update retrying after an uncommitted attempt', {
+        sessionId,
+        round,
+        error: err.message,
+      })
+      await new Promise((resolve) => setTimeout(resolve, (5 + Math.floor(Math.random() * 20)) * round))
+    }
+  }
+}
+
+/**
+ * Reads a session for a snapshot that clients act on (initial/reconnect loads, and a
+ * kiosk deciding whether its saved station still exists). `getStrict` bypasses the
+ * node-local session cache, which can be up to 30 s behind a write made on another
+ * instance; a stale "station missing" answer would make a kiosk register a duplicate.
+ * A failed read throws rather than looking like a missing session.
+ */
+async function readFreshGalleryWalkSession(sessions: SessionStore, sessionId: string): Promise<GalleryWalkSession | null> {
+  const session = typeof sessions.getStrict === 'function'
+    ? await sessions.getStrict(sessionId)
+    : await sessions.get(sessionId)
+  return asGalleryWalkSession(session)
+}
+
+/**
+ * Picks an id that `isTaken` does not report: `preferred` when it is free, otherwise
+ * up to `maxAttempts` fresh ids from `generate`. Returns null when every candidate is
+ * taken. Shared by station and feedback ids so neither can silently reuse an existing
+ * record's id.
+ */
+export function allocateUniqueId(
+  preferred: string,
+  isTaken: (id: string) => boolean,
+  generate: () => string = generateShortId,
+  maxAttempts = MAX_ID_ATTEMPTS,
+): string | null {
+  let candidate = preferred || generate()
+  let attempts = 0
+  while (isTaken(candidate) && attempts < maxAttempts) {
+    candidate = generate()
+    attempts += 1
+  }
+  return isTaken(candidate) ? null : candidate
+}
+
+/**
+ * The session's commit revision, sent with snapshots and stage broadcasts so clients can
+ * order them. `updateAtomic` advances `mutationRevision` on every Gallery Walk write, so a
+ * higher value is a later commit.
+ */
+function readCommitRevision(session: SessionRecord): number {
+  return typeof session.mutationRevision === 'number' && Number.isFinite(session.mutationRevision)
+    ? session.mutationRevision
+    : 0
+}
+
+function handleReadError(res: JsonResponse, route: string, sessionId: string, err: unknown): void {
+  console.error('[gallery-walk] Session read failed', {
+    route,
+    sessionId,
+    error: err instanceof Error ? err.message : String(err),
+  })
+  res.status(503).json({ error: 'Session temporarily unavailable. Please try again.' })
+}
+
+function handleWriteError(res: JsonResponse, route: string, sessionId: string, err: unknown): void {
+  if (err instanceof GalleryWalkRefusal) {
+    res.status(err.status).json({ error: err.message })
+    return
+  }
+  console.error('[gallery-walk] Session write failed', {
+    route,
+    sessionId,
+    error: err instanceof Error ? err.message : String(err),
+  })
+  res.status(500).json({ error: 'Unable to save changes. Please try again.' })
+}
+
 registerSessionNormalizer('gallery-walk', (session) => {
   session.data = normalizeSessionData(session.data)
 })
@@ -228,8 +378,37 @@ registerActivityReportBuilder('gallery-walk', (session, params) => {
   )
 })
 
+/**
+ * Data-free socket message telling clients to re-read the session snapshot: sent when
+ * this instance's cross-instance broadcast subscription becomes active, since updates
+ * published before then were not delivered.
+ */
+export const GALLERY_WALK_RESYNC_MESSAGE = 'resync'
+
 export default function setupGalleryWalkRoutes(app: GalleryWalkRouteApp, sessions: SessionStore, ws: WsRouter): void {
-  const ensureBroadcastSubscription = createBroadcastSubscriptionHelper(sessions, ws)
+  // A socket can open, and its client re-read the session, before this instance's
+  // cross-instance subscription is active; Valkey does not replay what was published
+  // in between. When the subscription becomes active (or active again after the
+  // subscriber reconnects), tell the session's local sockets to re-read.
+  const ensureBroadcastSubscription = createBroadcastSubscriptionHelper(sessions, ws, undefined, undefined, {
+    onActive: (sessionId) => sendResyncToLocalSockets(sessionId),
+  })
+
+  function sendResyncToLocalSockets(sessionId: string): void {
+    const serialized = JSON.stringify({ type: GALLERY_WALK_RESYNC_MESSAGE })
+    let notified = 0
+    for (const socket of (ws.wss.clients ?? new Set<ActiveBitsWebSocket>()) as Set<GalleryWalkSocket>) {
+      if (socket.readyState === 1 && socket.sessionId === sessionId) {
+        try {
+          socket.send(serialized)
+          notified += 1
+        } catch (err) {
+          console.error(JSON.stringify({ event: 'gallery-walk.resync-send-failed', sessionId, error: String(err) }))
+        }
+      }
+    }
+    console.info(JSON.stringify({ event: 'gallery-walk.subscription-active', sessionId, notifiedSockets: notified }))
+  }
 
   async function broadcast(type: string, payload: unknown, sessionId: string): Promise<void> {
     const message = { type, payload }
@@ -287,19 +466,22 @@ export default function setupGalleryWalkRoutes(app: GalleryWalkRouteApp, session
       return
     }
 
-    const session = asGalleryWalkSession(await sessions.get(sessionId))
-    if (!session) {
-      res.status(404).json({ error: 'invalid session' })
-      return
-    }
-
     const body = ensurePlainObject(req.body)
     const requestedStage = normalizeStage(body.stage)
-    session.data.stage = requestedStage
-    await sessions.set(session.id, session)
-    await broadcast('stage-changed', { stage: requestedStage }, session.id)
-
-    res.json({ ok: true, stage: requestedStage })
+    try {
+      const session = await updateGalleryWalkSession(sessions, sessionId, (draft) => {
+        draft.data.stage = requestedStage
+      })
+      if (!session) {
+        res.status(404).json({ error: 'invalid session' })
+        return
+      }
+      const revision = readCommitRevision(session)
+      await broadcast('stage-changed', { stage: session.data.stage, revision }, session.id)
+      res.json({ ok: true, stage: session.data.stage, revision })
+    } catch (err) {
+      handleWriteError(res, 'stage', sessionId, err)
+    }
   })
 
   app.post('/api/gallery-walk/:sessionId/reviewee', async (req, res) => {
@@ -309,53 +491,49 @@ export default function setupGalleryWalkRoutes(app: GalleryWalkRouteApp, session
       return
     }
 
-    const session = asGalleryWalkSession(await sessions.get(sessionId))
-    if (!session) {
-      res.status(404).json({ error: 'invalid session' })
-      return
-    }
-
     const body = ensurePlainObject(req.body)
     const providedIdRaw = typeof body.revieweeId === 'string' ? body.revieweeId.trim() : ''
     const providedId = /^[A-Z0-9]{6}$/i.test(providedIdRaw) ? providedIdRaw.toUpperCase() : ''
-    let revieweeId = providedId || generateShortId()
     const name = sanitizeName(body.name)
     const projectTitle = sanitizeName(body.projectTitle, null)
 
-    if (!revieweeId || !name) {
+    if (!name) {
       res.status(400).json({ error: 'revieweeId and name are required' })
       return
     }
 
-    if (session.data.reviewees[revieweeId]) {
-      let attempts = 0
-      do {
-        revieweeId = generateShortId()
-        attempts += 1
-      } while (session.data.reviewees[revieweeId] && attempts < MAX_ID_ATTEMPTS)
-
-      if (session.data.reviewees[revieweeId]) {
-        res.status(409).json({ error: 'revieweeId already exists' })
+    // A provided id that is already taken gets a fresh one rather than overwriting:
+    // station ids are public (they appear in reviewer QR links), so an existing
+    // station must never be renamed by another registration.
+    let revieweeId = ''
+    try {
+      const session = await updateGalleryWalkSession(sessions, sessionId, (draft) => {
+        const allocated = allocateUniqueId(providedId, (id) => Object.hasOwn(draft.data.reviewees, id))
+        if (!allocated) {
+          throw new GalleryWalkRefusal(409, 'revieweeId already exists')
+        }
+        revieweeId = allocated
+        draft.data.reviewees[revieweeId] = projectTitle ? { name, projectTitle } : { name }
+      })
+      if (!session) {
+        res.status(404).json({ error: 'invalid session' })
         return
       }
+      console.info('[gallery-walk] Reviewee registered', {
+        sessionId,
+        revieweeId,
+        revieweeCount: Object.keys(session.data.reviewees).length,
+      })
+      await broadcast('reviewees-updated', { reviewees: session.data.reviewees }, session.id)
+      res.json({ ok: true, revieweeId, reviewees: session.data.reviewees })
+    } catch (err) {
+      handleWriteError(res, 'reviewee', sessionId, err)
     }
-
-    session.data.reviewees[revieweeId] = projectTitle ? { name, projectTitle } : { name }
-    await sessions.set(session.id, session)
-    await broadcast('reviewees-updated', { reviewees: session.data.reviewees }, session.id)
-
-    res.json({ ok: true, revieweeId, reviewees: session.data.reviewees })
   })
 
   app.post('/api/gallery-walk/:sessionId/reviewer', async (req, res) => {
     const sessionId = req.params.sessionId
     if (!sessionId) {
-      res.status(404).json({ error: 'invalid session' })
-      return
-    }
-
-    const session = asGalleryWalkSession(await sessions.get(sessionId))
-    if (!session) {
       res.status(404).json({ error: 'invalid session' })
       return
     }
@@ -368,20 +546,23 @@ export default function setupGalleryWalkRoutes(app: GalleryWalkRouteApp, session
       return
     }
 
-    session.data.reviewers[reviewerId] = { name }
-    await sessions.set(session.id, session)
-    res.json({ ok: true })
+    try {
+      const session = await updateGalleryWalkSession(sessions, sessionId, (draft) => {
+        draft.data.reviewers[reviewerId] = { name }
+      })
+      if (!session) {
+        res.status(404).json({ error: 'invalid session' })
+        return
+      }
+      res.json({ ok: true })
+    } catch (err) {
+      handleWriteError(res, 'reviewer', sessionId, err)
+    }
   })
 
   app.post('/api/gallery-walk/:sessionId/feedback', async (req, res) => {
     const sessionId = req.params.sessionId
     if (!sessionId) {
-      res.status(404).json({ error: 'invalid session' })
-      return
-    }
-
-    const session = asGalleryWalkSession(await sessions.get(sessionId))
-    if (!session) {
       res.status(404).json({ error: 'invalid session' })
       return
     }
@@ -396,26 +577,45 @@ export default function setupGalleryWalkRoutes(app: GalleryWalkRouteApp, session
       return
     }
 
-    const reviewer = session.data.reviewers[reviewerId]
+    // Stable across CAS retries of the mutation below (the id changes only if a retry
+    // finds it taken).
+    const preferredFeedbackId = generateShortId()
+    const createdAt = Date.now()
     const styleId = normalizeNoteStyleId(body.styleId)
-    const feedbackEntry: FeedbackEntry = {
-      id: generateShortId(),
-      to: revieweeId,
-      from: reviewerId,
-      fromNameSnapshot: reviewer?.name || 'Anonymous Reviewer',
-      message,
-      createdAt: Date.now(),
-      styleId,
+    // Set by the mutation; its last run is the one that committed.
+    const committed: { entry?: FeedbackEntry } = {}
+    try {
+      const session = await updateGalleryWalkSession(sessions, sessionId, (draft) => {
+        const takenIds = new Set(draft.data.feedback.map((existing) => existing.id))
+        const feedbackId = allocateUniqueId(preferredFeedbackId, (id) => takenIds.has(id))
+        if (!feedbackId) {
+          throw new GalleryWalkRefusal(409, 'Unable to allocate a feedback id. Please try again.')
+        }
+        const reviewer = draft.data.reviewers[reviewerId]
+        const entry: FeedbackEntry = {
+          id: feedbackId,
+          to: revieweeId,
+          from: reviewerId,
+          fromNameSnapshot: reviewer?.name || 'Anonymous Reviewer',
+          message,
+          createdAt,
+          styleId,
+        }
+        draft.data.feedback.push(entry)
+        committed.entry = entry
+        draft.data.stats.reviewees[revieweeId] = (draft.data.stats.reviewees[revieweeId] ?? 0) + 1
+        draft.data.stats.reviewers[reviewerId] = (draft.data.stats.reviewers[reviewerId] ?? 0) + 1
+      })
+      const feedbackEntry = committed.entry
+      if (!session || !feedbackEntry) {
+        res.status(404).json({ error: 'invalid session' })
+        return
+      }
+      await broadcast('feedback-added', { feedback: feedbackEntry }, session.id)
+      res.json({ ok: true, feedback: feedbackEntry, stats: session.data.stats })
+    } catch (err) {
+      handleWriteError(res, 'feedback', sessionId, err)
     }
-
-    session.data.feedback.push(feedbackEntry)
-    session.data.stats.reviewees[revieweeId] = (session.data.stats.reviewees[revieweeId] ?? 0) + 1
-    session.data.stats.reviewers[reviewerId] = (session.data.stats.reviewers[reviewerId] ?? 0) + 1
-
-    await sessions.set(session.id, session)
-    await broadcast('feedback-added', { feedback: feedbackEntry }, session.id)
-
-    res.json({ ok: true, feedback: feedbackEntry, stats: session.data.stats })
   })
 
   app.get('/api/gallery-walk/:sessionId/feedback', async (req, res) => {
@@ -425,7 +625,13 @@ export default function setupGalleryWalkRoutes(app: GalleryWalkRouteApp, session
       return
     }
 
-    const session = asGalleryWalkSession(await sessions.get(sessionId))
+    let session: GalleryWalkSession | null
+    try {
+      session = await readFreshGalleryWalkSession(sessions, sessionId)
+    } catch (err) {
+      handleReadError(res, 'feedback', sessionId, err)
+      return
+    }
     if (!session) {
       res.status(404).json({ error: 'invalid session' })
       return
@@ -438,6 +644,7 @@ export default function setupGalleryWalkRoutes(app: GalleryWalkRouteApp, session
       stats: session.data.stats,
       stage: session.data.stage,
       config: session.data.config,
+      revision: readCommitRevision(session),
     })
   })
 
@@ -448,7 +655,13 @@ export default function setupGalleryWalkRoutes(app: GalleryWalkRouteApp, session
       return
     }
 
-    const session = asGalleryWalkSession(await sessions.get(sessionId))
+    let session: GalleryWalkSession | null
+    try {
+      session = await readFreshGalleryWalkSession(sessions, sessionId)
+    } catch (err) {
+      handleReadError(res, 'feedback-reviewee', sessionId, err)
+      return
+    }
     if (!session) {
       res.status(404).json({ error: 'invalid session' })
       return
@@ -467,6 +680,7 @@ export default function setupGalleryWalkRoutes(app: GalleryWalkRouteApp, session
       reviewers: session.data.reviewers,
       stage: session.data.stage,
       config: session.data.config,
+      revision: readCommitRevision(session),
     })
   })
 
@@ -541,17 +755,20 @@ export default function setupGalleryWalkRoutes(app: GalleryWalkRouteApp, session
       return
     }
 
-    const session = asGalleryWalkSession(await sessions.get(sessionId))
-    if (!session) {
-      res.status(404).json({ error: 'invalid session' })
-      return
-    }
-
     const body = ensurePlainObject(req.body)
     const title = sanitizeName(body.title ?? '', '', 200) || ''
-    session.data.config = ensurePlainObject(session.data.config)
-    session.data.config.title = title
-    await sessions.set(session.id, session)
-    res.json({ ok: true, title })
+    try {
+      const session = await updateGalleryWalkSession(sessions, sessionId, (draft) => {
+        draft.data.config = ensurePlainObject(draft.data.config)
+        draft.data.config.title = title
+      })
+      if (!session) {
+        res.status(404).json({ error: 'invalid session' })
+        return
+      }
+      res.json({ ok: true, title })
+    } catch (err) {
+      handleWriteError(res, 'title', sessionId, err)
+    }
   })
 }

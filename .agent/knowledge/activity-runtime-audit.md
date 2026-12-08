@@ -230,7 +230,7 @@ Public reviewee/reviewer registration should issue scoped server capabilities. F
 - Project stations store `revieweeId` in `localStorage`. Reviewers store their ID, name, and note style there. These are currently replayed as credentials and attribution claims.
 - QR links put the target reviewee ID in the URL. This is appropriate as an address only; it must not remain authorization to read feedback.
 - Manager recovery has no credential. Reviewee/reviewer recovery depends entirely on local claimed IDs.
-- Tests cover report rendering/routes, message parsing, UI helpers, sorting, and scanner validation. There are no server tests for enrollment, feedback submission, stage enforcement, scoped reads, WebSocket audiences, identity overwrite, or authorization/recovery.
+- Tests cover report rendering/routes, message parsing, UI helpers, sorting, scanner validation, concurrent enrollment/feedback writes (`server/writeRoutes.test.ts`), the stored-station recovery decision table, and kiosk registration under lost broadcasts (`playwright/kiosk-registration.spec.ts`). There are no server tests for stage enforcement, scoped reads, WebSocket audiences, identity overwrite, or authorization.
 
 Migration implications:
 

@@ -197,6 +197,17 @@ re-reads state after the promise settles and in `onResubscribed`. Adding the sam
 handler twice registers it once. `unsubscribeFromBroadcast` removes one handler (by
 reference) and unsubscribes the channel when none remain.
 
+The shared per-session forwarder `createBroadcastSubscriptionHelper`
+(`server/core/broadcastUtils.ts`) follows this contract when an activity opts in
+with `onActive`. The helper calls `onActive(sessionId)` once the session's
+subscription is confirmed and again from `onResubscribed`, so the activity can tell
+its local sockets to re-read state. A socket can open, and its client re-read,
+before SUBSCRIBE is confirmed. With `onActive`, a failed SUBSCRIBE is retried with
+capped backoff while a local socket for the session is open, and otherwise on the
+next connection; a retry reuses the session's handler so messages are not forwarded
+twice. Synchronous (in-memory) stores never call `onActive`. Without the option the
+helper subscribes each session once, as before. Gallery Walk opts in.
+
 ## Activity Registration System
 
 ### Activity Containment Boundary

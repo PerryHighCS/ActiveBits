@@ -1,7 +1,7 @@
 import SessionHeader from '@src/components/common/SessionHeader';
 import Button from '@src/components/ui/Button';
 import type { ReactNode } from 'react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import FeedbackViewSwitcher from '../components/FeedbackViewSwitcher.js';
 import GalleryWalkFeedbackTable from '../components/GalleryWalkFeedbackTable.js';
@@ -12,6 +12,7 @@ import useGalleryWalkSession, {
     type GalleryWalkFeedbackEntry,
     type GalleryWalkReviewees,
     type GalleryWalkReviewers,
+    shouldAutosaveTitle,
 } from '../hooks/useGalleryWalkSession.js';
 import { sortFeedbackEntries, type SortDirection, type SortableFeedbackField } from './feedbackUtils.js';
 
@@ -27,14 +28,16 @@ export default function ManagerPage() {
 
   const {
     stage,
-    setStage,
+    applyStageReply,
     feedback,
     reviewees,
     reviewers,
     sessionTitle,
-    setSessionTitle,
+    editSessionTitle,
+    localTitleEdit,
     isLoading,
     error,
+    syncWarning,
     setError,
   } = useGalleryWalkSession(sessionId);
 
@@ -45,16 +48,15 @@ export default function ManagerPage() {
   const [notesReviewee, setNotesReviewee] = useState('all');
   const [isSavingTitle, setIsSavingTitle] = useState(false);
   const [titleSaveError, setTitleSaveError] = useState<string | null>(null);
-  const titleInitializedRef = useRef(false);
 
+  // Autosave only a local edit made in the session now shown (shouldAutosaveTitle):
+  // titles from snapshots or a session-switch reset are never posted back.
   useEffect(() => {
-    titleInitializedRef.current = false;
-  }, [sessionId]);
-
-  useEffect(() => {
-    if (sessionId == null) return undefined;
-    if (titleInitializedRef.current !== true) {
-      titleInitializedRef.current = true;
+    if (sessionId == null || !shouldAutosaveTitle(sessionId, localTitleEdit)) {
+      // No save runs for this session (no local edit here). A save aborted by a session
+      // switch never reaches its own reset, so clear its status and error here.
+      setIsSavingTitle(false);
+      setTitleSaveError(null);
       return undefined;
     }
 
@@ -88,7 +90,7 @@ export default function ManagerPage() {
       controller.abort();
       clearTimeout(timeout);
     };
-  }, [sessionId, sessionTitle]);
+  }, [sessionId, sessionTitle, localTitleEdit]);
 
   const handleStageChange = async (nextStage: string) => {
     if (sessionId == null || stage === nextStage) return;
@@ -101,8 +103,9 @@ export default function ManagerPage() {
       if (res.ok !== true) {
         throw new Error('Failed to update stage');
       }
-      const data = (await res.json()) as { stage?: string };
-      setStage(data.stage || nextStage);
+      const data = (await res.json()) as { stage?: string; revision?: unknown };
+      // Ordered by commit revision with stage broadcasts: a late reply cannot undo a newer stage.
+      applyStageReply(data.stage || nextStage, data.revision);
     } catch (err) {
       setError(getErrorMessage(err, 'Failed to update stage'));
     }
@@ -283,7 +286,7 @@ export default function ManagerPage() {
               <div className="flex-1 space-y-4">
                 <TitleEditor
                   value={sessionTitle}
-                  onChange={setSessionTitle}
+                  onChange={editSessionTitle}
                   isSaving={isSavingTitle}
                   error={titleSaveError}
                 />
@@ -291,12 +294,17 @@ export default function ManagerPage() {
               </div>
               <div className="md:w-64">
                 <div className="h-full rounded border border-gray-200 bg-gray-50 px-4 py-4 text-right flex flex-col justify-center">
-                  <p className="text-xs text-gray-500 uppercase tracking-wide">Connected participants</p>
-                  <p className="text-2xl font-semibold text-gray-900">{Object.keys(reviewees).length}</p>
+                  <p className="text-xs text-gray-500 uppercase tracking-wide">Registered stations</p>
+                  <p className="text-2xl font-semibold text-gray-900" data-testid="gallery-walk-station-count">{Object.keys(reviewees).length}</p>
                 </div>
               </div>
             </div>
           </div>
+          {syncWarning && (
+            <p role="status" className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 print:hidden">
+              {syncWarning}
+            </p>
+          )}
           <FeedbackViewSwitcher
             showNotesView={showNotesView}
             onToggleView={() => setShowNotesView((prev) => !prev)}

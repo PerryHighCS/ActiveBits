@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { generateShortId } from '../../shared/id.js';
 import { DEFAULT_NOTE_STYLE_ID, isNoteStyleId } from '../../shared/noteStyles.js';
@@ -14,7 +14,9 @@ import useGalleryWalkSession, {
     type GalleryWalkRevieweeRecord,
     getMessageFeedbackEntry,
     getMessageReviewees,
+    mergeFeedbackEntries,
 } from '../hooks/useGalleryWalkSession.js';
+import { resolveStoredRevieweeDecision } from './kioskRegistration.js';
 
 const REVIEWEE_ID_PATTERN = /^[A-Z0-9]{6}$/;
 const REVIEWER_ID_PATTERN = /^[A-Z0-9]{6,12}$/;
@@ -42,6 +44,7 @@ interface ReviewerSaveResponse {
 
 interface RevieweeFeedbackResponse {
   feedback?: GalleryWalkFeedbackEntry[];
+  revision?: unknown;
   reviewee?: GalleryWalkRevieweeRecord;
   config?: { title?: string };
 }
@@ -84,31 +87,41 @@ function GalleryWalkLiveStudentPage({ sessionData }: StudentPageProps) {
   const [localFormNotice, setLocalFormNotice] = useState<string | null>(null);
   const [stageChangePending, setStageChangePending] = useState(false);
   const [showFeedbackView, setShowFeedbackView] = useState(() => (sessionData?.data?.stage || 'gallery') === 'review');
-  const [revieweeFeedback, setRevieweeFeedback] = useState<GalleryWalkFeedbackEntry[]>([]);
+  // This station's notes, keyed by the station they belong to so a response for a
+  // station no longer shown cannot leak in. Merged by id (feedback is add-only), so an
+  // older response arriving after a newer one cannot remove a note.
+  const [stationFeedback, setStationFeedback] = useState<{
+    revieweeId: string | null;
+    entries: GalleryWalkFeedbackEntry[];
+  }>({ revieweeId: null, entries: [] });
   const [isLoadingFeedback, setIsLoadingFeedback] = useState(false);
+  const pendingFeedbackRequestsRef = useRef(0);
   const [localStyleId, setLocalStyleId] = useState(DEFAULT_NOTE_STYLE_ID);
 
   const {
     stage,
     reviewees,
+    addReviewees,
     sessionTitle,
-    setSessionTitle,
+    applyServerTitle,
     lastMessage,
+    socketResyncCount,
   } = useGalleryWalkSession(sessionId, { initialData: sessionData?.data });
+  const registrationInFlightRef = useRef(false);
 
+  // The cached reviewee list can lag behind this kiosk's own registration, so a
+  // missing entry here is never a reason to forget the station (see
+  // resolveStoredRevieweeDecision); it only fills in the record once it arrives.
   useEffect(() => {
     if (revieweeId == null) return;
     const record = reviewees[revieweeId];
-    if (record) {
-      setRevieweeRecord(record);
-    } else if (Object.keys(reviewees).length > 0) {
-      setRevieweeId(null);
-      setRevieweeRecord(null);
-      if (kioskStoragePrefix) {
-        localStorage.removeItem(`${kioskStoragePrefix}:revieweeId`);
-      }
-    }
-  }, [revieweeId, reviewees, kioskStoragePrefix]);
+    if (record) setRevieweeRecord(record);
+  }, [revieweeId, reviewees]);
+
+  const revieweeFeedback = useMemo(
+    () => (stationFeedback.revieweeId === revieweeId ? stationFeedback.entries : []),
+    [stationFeedback, revieweeId],
+  );
 
   const studentReviewees = useMemo<Record<string, GalleryWalkRevieweeRecord>>(() => {
     if (revieweeId == null) return {};
@@ -182,17 +195,42 @@ function GalleryWalkLiveStudentPage({ sessionData }: StudentPageProps) {
   }, [sessionId, revieweeId]);
 
   useEffect(() => {
-    if (kioskStoragePrefix == null) return;
-    const storedId = localStorage.getItem(`${kioskStoragePrefix}:revieweeId`);
-    if (storedId) {
-      const safeId = storedId.trim();
-      if (REVIEWEE_ID_PATTERN.test(safeId)) {
-        setRevieweeId(safeId);
-      } else {
-        localStorage.removeItem(`${kioskStoragePrefix}:revieweeId`);
-      }
+    if (kioskStoragePrefix == null || sessionId == null) return undefined;
+    const storageKey = `${kioskStoragePrefix}:revieweeId`;
+    const storedId = localStorage.getItem(storageKey);
+    if (!storedId) return undefined;
+    const safeId = storedId.trim();
+    if (!REVIEWEE_ID_PATTERN.test(safeId)) {
+      localStorage.removeItem(storageKey);
+      return undefined;
     }
-  }, [kioskStoragePrefix]);
+    setRevieweeId(safeId);
+
+    // Ask the server whether the saved station still exists; only an authoritative
+    // "session exists, station does not" answer sends the kiosk back to registration.
+    let cancelled = false;
+    const verify = async () => {
+      let status: number | null = null;
+      let body: unknown;
+      try {
+        const res = await fetch(`/api/gallery-walk/${sessionId}/feedback/${encodeURIComponent(safeId)}`);
+        status = res.status;
+        body = await res.json().catch(() => undefined);
+      } catch (err) {
+        console.warn('Unable to verify saved gallery walk station; keeping it', err);
+      }
+      if (cancelled) return;
+      if (resolveStoredRevieweeDecision({ status, body }) === 'clear') {
+        localStorage.removeItem(storageKey);
+        setRevieweeId((current) => (current === safeId ? null : current));
+        setRevieweeRecord(null);
+      }
+    };
+    void verify();
+    return () => {
+      cancelled = true;
+    };
+  }, [kioskStoragePrefix, sessionId]);
 
   useEffect(() => {
     if (isReviewerMode !== true || reviewerStoragePrefix == null) return;
@@ -218,22 +256,33 @@ function GalleryWalkLiveStudentPage({ sessionData }: StudentPageProps) {
     }
   }, [isReviewerMode, reviewerStoragePrefix]);
 
+  const revieweeIdRef = useRef(revieweeId);
+  revieweeIdRef.current = revieweeId;
+
   const fetchRevieweeFeedback = useCallback(async () => {
     if (sessionId == null || revieweeId == null) return;
+    const requestedId = revieweeId;
+    pendingFeedbackRequestsRef.current += 1;
+    setIsLoadingFeedback(true);
     try {
-      setIsLoadingFeedback(true);
-      const res = await fetch(`/api/gallery-walk/${sessionId}/feedback/${revieweeId}`);
+      const res = await fetch(`/api/gallery-walk/${sessionId}/feedback/${encodeURIComponent(requestedId)}`);
       if (res.ok !== true) throw new Error('Failed to fetch feedback');
       const data = (await res.json()) as RevieweeFeedbackResponse;
-      setRevieweeFeedback(Array.isArray(data.feedback) ? data.feedback : []);
+      if (revieweeIdRef.current !== requestedId) return;
+      const incoming = Array.isArray(data.feedback) ? data.feedback : [];
+      setStationFeedback((prev) => ({
+        revieweeId: requestedId,
+        entries: prev.revieweeId === requestedId ? mergeFeedbackEntries(prev.entries, incoming) : incoming,
+      }));
       if (data.reviewee) setRevieweeRecord(data.reviewee);
-      if (data.config?.title) setSessionTitle(data.config.title);
+      if (data.config?.title) applyServerTitle(data.config.title, data.revision);
     } catch (err) {
       console.error('Failed to fetch reviewee feedback', err);
     } finally {
-      setIsLoadingFeedback(false);
+      pendingFeedbackRequestsRef.current -= 1;
+      if (pendingFeedbackRequestsRef.current === 0) setIsLoadingFeedback(false);
     }
-  }, [sessionId, revieweeId, setSessionTitle]);
+  }, [sessionId, revieweeId, applyServerTitle]);
 
   useEffect(() => {
     if (showFeedbackView) {
@@ -241,9 +290,19 @@ function GalleryWalkLiveStudentPage({ sessionData }: StudentPageProps) {
     }
   }, [showFeedbackView, fetchRevieweeFeedback]);
 
+  // Feedback added while the socket was down is not replayed, so after each socket-open
+  // resync reload this station's notes if they are showing.
+  const showFeedbackViewRef = useRef(showFeedbackView);
+  showFeedbackViewRef.current = showFeedbackView;
+  useEffect(() => {
+    if (socketResyncCount > 0 && showFeedbackViewRef.current) {
+      void fetchRevieweeFeedback();
+    }
+  }, [socketResyncCount, fetchRevieweeFeedback]);
+
   const handleRevieweeRegistration = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (sessionId == null) return;
+    if (sessionId == null || registrationInFlightRef.current) return;
     const trimmedName = registrationName.trim();
     if (trimmedName == null || trimmedName === '') {
       setRegistrationError('Please enter your name.');
@@ -251,6 +310,7 @@ function GalleryWalkLiveStudentPage({ sessionData }: StudentPageProps) {
     }
     const trimmedProject = registrationProject.trim();
     const newId = revieweeId || generateShortId();
+    registrationInFlightRef.current = true;
     setIsRegistering(true);
     setRegistrationError(null);
     try {
@@ -278,9 +338,13 @@ function GalleryWalkLiveStudentPage({ sessionData }: StudentPageProps) {
       }
       const latestRecord = data.reviewees?.[assignedId] || { name: trimmedName, projectTitle: trimmedProject };
       setRevieweeRecord(latestRecord);
+      // Stations are never removed, so merging keeps whichever of the reply or a
+      // websocket broadcast arrived first.
+      addReviewees({ ...(data.reviewees ?? {}), [assignedId]: latestRecord });
     } catch (err) {
       setRegistrationError(getErrorMessage(err, 'Unable to register'));
     } finally {
+      registrationInFlightRef.current = false;
       setIsRegistering(false);
     }
   };
