@@ -155,3 +155,107 @@ void test('createBroadcastSubscriptionHelper fails closed when transform or seri
   assert.doesNotThrow(() => void broadcastHandler!({ type: 'foo' }))
   assert.equal(sentPayloads.length, 0, 'nothing is delivered for an unprocessable message')
 })
+
+interface ReadinessStore {
+  calls: Array<{ channel: string; handler: (message: unknown) => void; onResubscribed?: () => void }>
+  settle: Array<{ resolve: () => void; reject: (err: Error) => void }>
+  subscribeToBroadcast: (
+    channel: string,
+    handler: (message: unknown) => void,
+    options?: { onResubscribed?: () => void },
+  ) => Promise<void>
+}
+
+function createReadinessStore(): ReadinessStore {
+  const store: ReadinessStore = {
+    calls: [],
+    settle: [],
+    subscribeToBroadcast: (channel, handler, options) => {
+      store.calls.push({ channel, handler, onResubscribed: options?.onResubscribed })
+      return new Promise<void>((resolve, reject) => {
+        store.settle.push({ resolve, reject })
+      })
+    },
+  }
+  return store
+}
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+void test('createBroadcastSubscriptionHelper onActive runs when an async subscription is active and again on resubscribe', async () => {
+  const store = createReadinessStore()
+  const active: string[] = []
+  const ws = { wss: { clients: new Set<MockClient>() } }
+  const ensure = createBroadcastSubscriptionHelper(store, ws, undefined, undefined, { onActive: (id) => active.push(id) })
+
+  ensure('abc')
+  ensure('abc')
+  assert.equal(store.calls.length, 1, 'subscribes once')
+  await flush()
+  assert.deepEqual(active, [], 'not active until the store confirms')
+
+  store.settle[0]?.resolve()
+  await flush()
+  assert.deepEqual(active, ['abc'])
+
+  store.calls[0]?.onResubscribed?.()
+  assert.deepEqual(active, ['abc', 'abc'], 'a subscriber reconnect counts as active again')
+})
+
+void test('createBroadcastSubscriptionHelper retries a failed subscription with the same handler while a local socket remains', async () => {
+  const store = createReadinessStore()
+  const active: string[] = []
+  const sockets = new Set<MockClient>([{ sessionId: 'abc', readyState: 1, send: () => {} }])
+  const ensure = createBroadcastSubscriptionHelper(store, { wss: { clients: sockets } }, undefined, undefined, {
+    onActive: (id) => active.push(id),
+    retryBaseMs: 1,
+  })
+
+  ensure('abc')
+  console.log('[TEST] Expecting a broadcast.subscribe-failed error below')
+  store.settle[0]?.reject(new Error('[TEST] subscribe failed'))
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(store.calls.length, 2, 'retried after the backoff')
+  assert.equal(store.calls[1]?.handler, store.calls[0]?.handler, 'the retry reuses the handler, so messages are not forwarded twice')
+
+  store.settle[1]?.resolve()
+  await flush()
+  assert.deepEqual(active, ['abc'])
+})
+
+void test('createBroadcastSubscriptionHelper does not retry by timer without a local socket, but the next ensure subscribes again', async () => {
+  const store = createReadinessStore()
+  const ensure = createBroadcastSubscriptionHelper(store, { wss: { clients: new Set<MockClient>() } }, undefined, undefined, {
+    onActive: () => {},
+    retryBaseMs: 1,
+  })
+
+  ensure('abc')
+  console.log('[TEST] Expecting a broadcast.subscribe-failed error below')
+  store.settle[0]?.reject(new Error('[TEST] subscribe failed'))
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(store.calls.length, 1, 'no socket needs it: no timed retry')
+
+  ensure('abc')
+  assert.equal(store.calls.length, 2, 'a later connection subscribes again')
+})
+
+void test('createBroadcastSubscriptionHelper readiness is opt-in and skipped for synchronous stores', async () => {
+  const asyncStore = createReadinessStore()
+  const ensureDefault = createBroadcastSubscriptionHelper(asyncStore, { wss: { clients: new Set<MockClient>() } })
+  ensureDefault('abc')
+  assert.equal(asyncStore.calls[0]?.onResubscribed, undefined, 'no onResubscribed without onActive')
+  asyncStore.settle[0]?.reject(new Error('[TEST] ignored'))
+  await flush()
+  ensureDefault('abc')
+  assert.equal(asyncStore.calls.length, 1, 'without onActive a session is subscribed once, as before')
+
+  const active: string[] = []
+  const syncStore = { subscribeToBroadcast: () => {} }
+  const ensureSync = createBroadcastSubscriptionHelper(syncStore, { wss: { clients: new Set<MockClient>() } }, undefined, undefined, {
+    onActive: (id) => active.push(id),
+  })
+  ensureSync('abc')
+  await flush()
+  assert.deepEqual(active, [], 'an in-process store has no readiness gap')
+})

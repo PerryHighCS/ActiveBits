@@ -433,9 +433,9 @@ export default function useGalleryWalkSession(
     dispatch({ type: 'server-title', title, revision, sessionId: sessionId ?? null });
   }, [sessionId]);
 
-  // Counts successful socket opens. A snapshot request remembers the count when it
-  // starts: only one started at or after the latest open can vouch that nothing from
-  // the last connection gap is missing.
+  // Counts possible update gaps: successful socket opens and server `resync` notices.
+  // A snapshot request remembers the count when it starts: only one started at or after
+  // the latest gap can vouch that nothing from it is missing.
   const socketOpenGenerationRef = useRef(0);
 
   /** Fetches a session snapshot and applies it through the reducer. Throws on failure. */
@@ -508,21 +508,31 @@ export default function useGalleryWalkSession(
 
   const buildWsUrl = useCallback(() => buildGalleryWalkWsUrl(sessionId), [sessionId]);
 
+  // Starts a new resync generation: snapshots requested before it cannot clear a
+  // warning, because the gap it covers may hold updates they did not see.
+  const resyncAfterGap = useCallback(() => {
+    socketOpenGenerationRef.current += 1;
+    void resyncOnSocketOpen();
+  }, [resyncOnSocketOpen]);
+
   const handleWsMessage = useCallback((event: MessageEvent) => {
     const message = parseGalleryWalkSocketMessage(event.data);
     if (!message) return;
+    if (message.type === 'resync') {
+      // The server's cross-instance subscription just became active: updates published
+      // before then (possibly after this socket opened) were not delivered.
+      resyncAfterGap();
+      return;
+    }
     setLastMessage(message);
     dispatch({ type: 'message', message, sessionId: sessionIdRef.current ?? null });
-  }, []);
+  }, [resyncAfterGap]);
 
   // Resync on every successful open, the first included: the server does not replay
   // broadcasts, so anything committed between the last snapshot and this subscription
   // (an initial attempt that failed before opening, or the gap before the first open)
   // would otherwise be missed until the next reconnect.
-  const handleWsOpen = useCallback(() => {
-    socketOpenGenerationRef.current += 1;
-    void resyncOnSocketOpen();
-  }, [resyncOnSocketOpen]);
+  const handleWsOpen = resyncAfterGap;
 
   const { connect: connectWs, disconnect: disconnectWs } = useResilientWebSocket({
     buildUrl: buildWsUrl,

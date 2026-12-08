@@ -24,6 +24,9 @@ class TestWebSocket {
   emitOpen(): void {
     this.onopen?.(new Event('open'))
   }
+  emitMessage(data: unknown): void {
+    this.onmessage?.({ data: JSON.stringify(data) })
+  }
 }
 
 function installEnvironment() {
@@ -279,6 +282,40 @@ void test('a resync that succeeds while the initial load is stalled ends loading
       })
       assert.equal(result.current.stage, 'review')
       assert.equal(result.current.isLoading, false)
+    } finally {
+      unmount()
+      testingLibrary.cleanup()
+    }
+  } finally {
+    restore()
+  }
+})
+
+void test('a server resync notice re-reads the session and starts a new gap', async () => {
+  const restore = installEnvironment()
+  const server = installSnapshotServer()
+
+  try {
+    const testingLibrary = await import('@testing-library/react')
+    const { default: useGalleryWalkSession } = await import('./useGalleryWalkSession.js')
+    const { act, renderHook, waitFor } = testingLibrary
+
+    const { result, unmount } = renderHook(() => useGalleryWalkSession('S1', { resyncRetryBaseMs: 1 }))
+    try {
+      await waitFor(() => assert.equal(result.current.isLoading, false))
+      const socket = TestWebSocket.instances.at(-1)
+      assert.ok(socket)
+      act(() => socket.emitOpen())
+      await waitFor(() => assert.equal(result.current.socketResyncCount, 1))
+
+      // A commit on another instance was published before this instance's subscription
+      // was active, so no broadcast arrives; the server then sends a resync notice.
+      server.stage = 'review'
+      server.revision = 2
+      act(() => socket.emitMessage({ type: 'resync' }))
+      await waitFor(() => assert.equal(result.current.socketResyncCount, 2))
+      assert.equal(result.current.stage, 'review')
+      assert.equal(result.current.lastMessage, null, 'the notice is not an update message')
     } finally {
       unmount()
       testingLibrary.cleanup()

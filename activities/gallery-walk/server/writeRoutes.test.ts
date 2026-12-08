@@ -391,3 +391,48 @@ void test('stage broadcasts and snapshots carry increasing commit revisions', as
   await app.handlers.get['/api/gallery-walk/:sessionId/feedback']?.({ params: { sessionId: 'gw1' } }, snapshot)
   assert.equal((snapshot.body as { revision: number }).revision, second)
 })
+
+void test('when the cross-instance subscription becomes active, local sockets are told to resync', async () => {
+  const { sessions } = createCasStore({ gw1: createEmptyGalleryWalkSession('gw1') })
+  const pending: { activate: (() => void) | null; onResubscribed?: () => void } = { activate: null }
+  sessions.subscribeToBroadcast = (_channel, _handler, options) => {
+    pending.onResubscribed = options?.onResubscribed
+    return new Promise<void>((resolve) => {
+      pending.activate = resolve
+    })
+  }
+  const registered: Record<string, WsConnectionHandler> = {}
+  const ws: WsRouter = {
+    wss: { clients: new Set<ActiveBitsWebSocket>(), close() {} },
+    register(path: string, handler: WsConnectionHandler) {
+      registered[path] = handler
+    },
+  }
+  const received: Record<string, string[]> = { gw1: [], other: [] }
+  const connect = (sessionId: string) => {
+    const socket = {
+      readyState: 1,
+      send(serialized: string) {
+        received[sessionId]?.push(serialized)
+      },
+    } as unknown as ActiveBitsWebSocket
+    ws.wss.clients?.add(socket)
+    registered['/ws/gallery-walk']?.(socket, new URLSearchParams({ sessionId }), ws.wss)
+  }
+  setupGalleryWalkRoutes(createMockApp(), sessions, ws)
+
+  // The socket is open (its client has re-read the session) before SUBSCRIBE is confirmed.
+  connect('gw1')
+  ws.wss.clients?.add({ readyState: 1, sessionId: 'other', send: (m: string) => received.other?.push(m) } as unknown as ActiveBitsWebSocket)
+  await tick()
+  assert.deepEqual(received.gw1, [], 'nothing until the subscription is active')
+
+  console.log('[TEST] Expecting gallery-walk.subscription-active info logs below')
+  pending.activate?.()
+  await tick()
+  assert.deepEqual(received.gw1, [JSON.stringify({ type: 'resync' })])
+  assert.deepEqual(received.other, [], 'only sockets of that session')
+
+  pending.onResubscribed?.()
+  assert.equal(received.gw1?.length, 2, 'a subscriber reconnect asks for another resync')
+})

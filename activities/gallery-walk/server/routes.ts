@@ -378,8 +378,37 @@ registerActivityReportBuilder('gallery-walk', (session, params) => {
   )
 })
 
+/**
+ * Data-free socket message telling clients to re-read the session snapshot: sent when
+ * this instance's cross-instance broadcast subscription becomes active, since updates
+ * published before then were not delivered.
+ */
+export const GALLERY_WALK_RESYNC_MESSAGE = 'resync'
+
 export default function setupGalleryWalkRoutes(app: GalleryWalkRouteApp, sessions: SessionStore, ws: WsRouter): void {
-  const ensureBroadcastSubscription = createBroadcastSubscriptionHelper(sessions, ws)
+  // A socket can open, and its client re-read the session, before this instance's
+  // cross-instance subscription is active; Valkey does not replay what was published
+  // in between. When the subscription becomes active (or active again after the
+  // subscriber reconnects), tell the session's local sockets to re-read.
+  const ensureBroadcastSubscription = createBroadcastSubscriptionHelper(sessions, ws, undefined, undefined, {
+    onActive: (sessionId) => sendResyncToLocalSockets(sessionId),
+  })
+
+  function sendResyncToLocalSockets(sessionId: string): void {
+    const serialized = JSON.stringify({ type: GALLERY_WALK_RESYNC_MESSAGE })
+    let notified = 0
+    for (const socket of (ws.wss.clients ?? new Set<ActiveBitsWebSocket>()) as Set<GalleryWalkSocket>) {
+      if (socket.readyState === 1 && socket.sessionId === sessionId) {
+        try {
+          socket.send(serialized)
+          notified += 1
+        } catch (err) {
+          console.error(JSON.stringify({ event: 'gallery-walk.resync-send-failed', sessionId, error: String(err) }))
+        }
+      }
+    }
+    console.info(JSON.stringify({ event: 'gallery-walk.subscription-active', sessionId, notifiedSockets: notified }))
+  }
 
   async function broadcast(type: string, payload: unknown, sessionId: string): Promise<void> {
     const message = { type, payload }

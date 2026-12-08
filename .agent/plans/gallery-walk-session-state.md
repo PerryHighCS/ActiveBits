@@ -28,6 +28,7 @@ Each fix was a local patch: buffering, fetch sequencing, a ref holding the stage
   - If the initial load fails, the hook sets `error`.
   - A resync on every socket open (the first included) retries with backoff. After the last failed attempt it sets `syncWarning` (separate from action `error`), which the next successful load requested since the latest open clears (`shouldClearSyncWarning`).
   - A failed fetch never clears state.
+  - With a multi-instance Valkey store, the server sends a data-free `resync` notice when its broadcast subscription for the session is confirmed or re-confirmed; the client treats it like a socket open. A failed subscription is retried while a local socket for the session is open.
 - **Assumption:** a Gallery Walk session id is never reused with its revision reset to 0. There is no persistent permalink and no reset route. If one is ever added, snapshots must also carry `created`, and a change of incarnation must reset the record.
 
 ## Checklist
@@ -44,3 +45,4 @@ Each fix was a local patch: buffering, fetch sequencing, a ref holding the stage
 - [x] Session-scoped actions; resync on every socket open (review round 6).
 - [x] Only a snapshot requested since the latest socket open clears `syncWarning`; the manager resets title save status when no save runs (review round 7).
 - [x] Any applied current-session snapshot ends `isLoading`, so a resync that recovers during a stalled initial load is shown (review round 8).
+- [x] Subscription readiness: the server sends `resync` once the cross-instance subscription is active (and after a subscriber reconnect); failed subscriptions retry; opt-in `onActive` on the shared helper (review round 9).

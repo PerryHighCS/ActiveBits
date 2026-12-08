@@ -123,6 +123,9 @@ test.describe('gallery walk kiosk registration', () => {
 
     expect((await request.post(`${base}/stage`, { data: { stage: 'review' } })).ok()).toBe(true)
     await expect(page.getByText('No feedback yet.')).toBeVisible()
+    // Let the kiosk's socket-open resync and note fetches finish first: one that is still
+    // in flight when the note is posted would read it, and the note would not be missed.
+    await page.waitForLoadState('networkidle')
 
     dropFeedback = true
     expect((await request.post(`${base}/feedback`, {
