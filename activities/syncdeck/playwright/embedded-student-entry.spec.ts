@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { expect, test, type Route } from '@playwright/test'
+import { expect, test, type Browser, type Page, type Route } from '@playwright/test'
 import {
   connectInstructorSocket,
   createConfiguredSession,
@@ -43,8 +43,15 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   return { promise, resolve }
 }
 
-test('a child known only from a snapshot waits for its entry handoff instead of showing the waiting room', async ({ browser }) => {
-  test.skip(test.info().project.name !== 'chromium', 'WebKit request contexts do not retain the Resonance capability cookie in this harness.')
+/**
+ * Starts a Resonance child on slide 0 and opens a student page that learns of
+ * it only from the session snapshot: the socket's start message, which carries
+ * the entry token, is withheld. `routeEntry` handles the entry recovery request.
+ */
+async function setUpSnapshotOnlyChild(
+  browser: Browser,
+  routeEntry: (route: Route) => Promise<void>,
+): Promise<{ instructorPage: Page; studentPage: Page; sessionId: string; close: () => Promise<void> }> {
   const baseURL = test.info().project.use.baseURL
   if (typeof baseURL !== 'string') {
     throw new Error('Playwright baseURL must be configured for SyncDeck embedded entry coverage.')
@@ -79,9 +86,6 @@ test('a child known only from a snapshot waits for its entry handoff instead of 
     }
   })
   const studentPage = await studentContext.newPage()
-
-  // Withhold the socket's start message, which carries the entry token, so the
-  // student learns of the child only from the session snapshot.
   await studentPage.routeWebSocket(/\/ws\/syncdeck/, (socket) => {
     const server = socket.connectToServer()
     server.onMessage((message) => {
@@ -91,31 +95,79 @@ test('a child known only from a snapshot waits for its entry handoff instead of 
       socket.send(message)
     })
   })
+  await studentPage.route(`**/api/syncdeck/${session.id}/embedded-activity/entry`, routeEntry)
 
-  // Hold the entry recovery request until the test has seen the host wait.
-  const entryRequestGate = deferred<void>()
-  const entryRequestHeld = deferred<Route>()
-  await studentPage.route(`**/api/syncdeck/${session.id}/embedded-activity/entry`, async (route) => {
-    entryRequestHeld.resolve(route)
-    await entryRequestGate.promise
-    await route.continue()
+  return {
+    instructorPage,
+    studentPage,
+    sessionId: session.id,
+    close: async () => {
+      await studentContext.close()
+      await instructorContext.close()
+    },
+  }
+}
+
+async function expectResonanceStudentWithoutWaitingRoom(studentPage: Page): Promise<void> {
+  const child = studentPage.frameLocator('iframe[title="Embedded resonance activity"]')
+  await expect(child.getByText('Waiting for a question')).toBeVisible()
+  await expect(child.getByRole('button', { name: 'Join Session' })).toHaveCount(0)
+}
+
+test.describe('SyncDeck embedded student entry', () => {
+  test.skip(({ browserName }) => browserName !== 'chromium', 'WebKit request contexts do not retain the Resonance capability cookie in this harness.')
+
+  test('a child known only from a snapshot waits for its entry handoff instead of showing the waiting room', async ({ browser }) => {
+    // Hold the entry recovery request until the test has seen the host wait.
+    const entryRequestGate = deferred<void>()
+    const entryRequestHeld = deferred<void>()
+    const { instructorPage, studentPage, sessionId, close } = await setUpSnapshotOnlyChild(browser, async (route) => {
+      entryRequestHeld.resolve()
+      await entryRequestGate.promise
+      await route.continue()
+    })
+
+    try {
+      await openStudent(studentPage, sessionId, DECK_URL)
+      await sendInstructorState(instructorPage, 0, null)
+
+      await entryRequestHeld.promise
+      await expect(studentPage.getByRole('status').filter({ hasText: 'Joining activity…' })).toBeVisible()
+      await expect(studentPage.getByTitle('Embedded resonance activity')).toHaveCount(0)
+
+      entryRequestGate.resolve()
+      await expectResonanceStudentWithoutWaitingRoom(studentPage)
+    } finally {
+      entryRequestGate.resolve()
+      await close()
+    }
   })
 
-  try {
-    await openStudent(studentPage, session.id, DECK_URL)
-    await sendInstructorState(instructorPage, 0, null)
+  test('a stalled entry request times out and the next attempt mounts the child', async ({ browser }) => {
+    // The first entry request never answers; later ones reach the server.
+    const releaseStalledRequest = deferred<void>()
+    let entryRequests = 0
+    const { instructorPage, studentPage, sessionId, close } = await setUpSnapshotOnlyChild(browser, async (route) => {
+      entryRequests += 1
+      if (entryRequests === 1) {
+        await releaseStalledRequest.promise
+        await route.abort().catch(() => undefined)
+        return
+      }
+      await route.continue()
+    })
+    test.setTimeout(30_000)
 
-    await entryRequestHeld.promise
-    await expect(studentPage.getByRole('status').filter({ hasText: 'Joining activity…' })).toBeVisible()
-    await expect(studentPage.getByTitle('Embedded resonance activity')).toHaveCount(0)
+    try {
+      await openStudent(studentPage, sessionId, DECK_URL)
+      await sendInstructorState(instructorPage, 0, null)
 
-    entryRequestGate.resolve()
-
-    const child = studentPage.frameLocator('iframe[title="Embedded resonance activity"]')
-    await expect(child.getByText('Waiting for a question')).toBeVisible()
-    await expect(child.getByRole('button', { name: 'Join Session' })).toHaveCount(0)
-  } finally {
-    await studentContext.close()
-    await instructorContext.close()
-  }
+      await expect(studentPage.getByRole('status').filter({ hasText: 'Joining activity…' })).toBeVisible()
+      await expect.poll(() => entryRequests, { timeout: 15_000 }).toBe(2)
+      await expectResonanceStudentWithoutWaitingRoom(studentPage)
+    } finally {
+      releaseStalledRequest.resolve()
+      await close()
+    }
+  })
 })

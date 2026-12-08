@@ -280,6 +280,7 @@ const WS_OPEN_READY_STATE = 1
 const INITIAL_SOCKET_RETRY_DELAY_MS = 350
 const EMBEDDED_ENTRY_RECOVERY_MAX_ATTEMPTS = 3
 const EMBEDDED_ENTRY_RECOVERY_RETRY_DELAY_MS = 1_000
+const EMBEDDED_ENTRY_RECOVERY_ATTEMPT_TIMEOUT_MS = 8_000
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value != null && typeof value === 'object' && !Array.isArray(value)
 }
@@ -3769,7 +3770,14 @@ const SyncDeckStudent: FC = () => {
     const abortController = new AbortController()
     const { signal } = abortController
 
+    // Each attempt has its own timeout, so a stalled request fails that
+    // attempt instead of holding the retry loop and the Try again control.
+    // Effect cleanup aborts the in-flight attempt through the same controller.
     const requestEntry = async (): Promise<boolean> => {
+      const attemptController = new AbortController()
+      const abortAttempt = () => attemptController.abort()
+      signal.addEventListener('abort', abortAttempt)
+      const attemptTimeout = window.setTimeout(abortAttempt, EMBEDDED_ENTRY_RECOVERY_ATTEMPT_TIMEOUT_MS)
       try {
         const response = await fetch(`/api/syncdeck/${encodeURIComponent(sessionId)}/embedded-activity/entry`, {
           method: 'POST',
@@ -3781,9 +3789,9 @@ const SyncDeckStudent: FC = () => {
             childSessionId: activeEmbeddedChildSessionId,
             studentId,
           }),
-          signal,
+          signal: attemptController.signal,
         })
-        if (!response.ok || signal.aborted) {
+        if (!response.ok || attemptController.signal.aborted) {
           return false
         }
 
@@ -3791,7 +3799,7 @@ const SyncDeckStudent: FC = () => {
           response: (await response.json()) as SyncDeckEmbeddedEntryResponse,
           activeEmbeddedChildSessionId,
         })
-        if (signal.aborted || !recoveredEntry) {
+        if (attemptController.signal.aborted || !recoveredEntry) {
           return false
         }
         return persistEmbeddedEntryParticipantToken({
@@ -3802,6 +3810,9 @@ const SyncDeckStudent: FC = () => {
         })
       } catch {
         return false
+      } finally {
+        window.clearTimeout(attemptTimeout)
+        signal.removeEventListener('abort', abortAttempt)
       }
     }
 

@@ -347,7 +347,8 @@ additional waiting-room fields.
   before it stores and sends the students' tokens. Readiness lasts for the page, because
   once the child consumes its token, its cookie admits later remounts.
 - Failure behavior: while it waits, the overlay shows a "Joining activity…" status and
-  requests a token, up to 3 attempts 1 s apart. If every attempt fails, the overlay shows
+  requests a token, up to 3 attempts 1 s apart. Each attempt is abandoned after 8 s,
+  so a stalled request cannot hold the loop. If every attempt fails, the overlay shows
   "Unable to join this activity" with a Try again button. It never mounts the child
   without a token.
 - Checklist:
