@@ -34,7 +34,9 @@ import { resolveStudentActiveEmbeddedInstanceKeyWithFallback } from './SyncDeckS
 import { resolveStudentOverlayEmbeddedInstanceKey } from './SyncDeckStudent.js'
 import { resolveStudentOverlayNavigationBaseIndices } from './SyncDeckStudent.js'
 import { resolveEmbeddedChildEntryState } from './SyncDeckStudent.js'
-import { addEmbeddedChildEntryReadyKey } from './SyncDeckStudent.js'
+import { acceptEmbeddedChildEntryDelivery } from './SyncDeckStudent.js'
+import { endEmbeddedChildEntryActivation } from './SyncDeckStudent.js'
+import type { EmbeddedChildEntryRecord } from './SyncDeckStudent.js'
 import { buildEmbeddedChildEntryReadyKey } from './SyncDeckStudent.js'
 import { persistEmbeddedEntryParticipantToken } from './SyncDeckStudent.js'
 import { shouldPersistRecoveredEmbeddedEntryResponse } from './SyncDeckStudent.js'
@@ -1190,27 +1192,31 @@ void test('normalizeSyncDeckEmbeddedActivities preserves multiple valid late-joi
   assert.equal(normalized['video-sync:2:1']?.activityId, 'video-sync')
 })
 
-void test('resolveEmbeddedChildEntryState mounts a child only after this page stored its entry handoff', () => {
+void test('resolveEmbeddedChildEntryState mounts a child only after this activation stored its entry handoff', () => {
   const child = 'CHILD:syncdeck-parent:abcde:resonance'
   const otherChild = 'CHILD:syncdeck-parent:fghij:resonance'
-  const readyForStudent1 = new Set([buildEmbeddedChildEntryReadyKey('student-1', child)])
+  const key = buildEmbeddedChildEntryReadyKey('student-1', child)
+  const ready: EmbeddedChildEntryRecord = { key, status: 'ready' }
+  const failed: EmbeddedChildEntryRecord = { key, status: 'failed' }
   const cases: Array<{
     name: string
     childSessionId: string | null | undefined
     studentId: string | null | undefined
-    entryReadyKeys: ReadonlySet<string>
+    entryRecord: EmbeddedChildEntryRecord | null
     expected: ReturnType<typeof resolveEmbeddedChildEntryState>
   }> = [
-    { name: 'handoff stored for this student and child', childSessionId: child, studentId: 'student-1', entryReadyKeys: readyForStudent1, expected: 'ready' },
-    { name: 'surrounding whitespace is ignored', childSessionId: ` ${child} `, studentId: ' student-1 ', entryReadyKeys: readyForStudent1, expected: 'ready' },
+    { name: 'handoff stored for this student and child', childSessionId: child, studentId: 'student-1', entryRecord: ready, expected: 'ready' },
+    { name: 'surrounding whitespace is ignored', childSessionId: ` ${child} `, studentId: ' student-1 ', entryRecord: ready, expected: 'ready' },
+    { name: 'recovery failed for this activation', childSessionId: child, studentId: 'student-1', entryRecord: failed, expected: 'failed' },
     // A session snapshot can name the child before the socket delivers its token.
-    { name: 'child known from a snapshot, no handoff yet', childSessionId: child, studentId: 'student-1', entryReadyKeys: new Set(), expected: 'awaiting-handoff' },
-    { name: 'handoff stored for a different child', childSessionId: otherChild, studentId: 'student-1', entryReadyKeys: readyForStudent1, expected: 'awaiting-handoff' },
-    { name: 'handoff stored for a different student', childSessionId: child, studentId: 'student-2', entryReadyKeys: readyForStudent1, expected: 'awaiting-handoff' },
-    { name: 'no registered student', childSessionId: child, studentId: '', entryReadyKeys: readyForStudent1, expected: 'unavailable' },
-    { name: 'missing student id', childSessionId: child, studentId: undefined, entryReadyKeys: readyForStudent1, expected: 'unavailable' },
-    { name: 'no active child', childSessionId: null, studentId: 'student-1', entryReadyKeys: readyForStudent1, expected: 'unavailable' },
-    { name: 'blank child id', childSessionId: '   ', studentId: 'student-1', entryReadyKeys: readyForStudent1, expected: 'unavailable' },
+    { name: 'child known from a snapshot, no handoff yet', childSessionId: child, studentId: 'student-1', entryRecord: null, expected: 'awaiting-handoff' },
+    { name: 'record belongs to a different child', childSessionId: otherChild, studentId: 'student-1', entryRecord: ready, expected: 'awaiting-handoff' },
+    { name: 'failure of a different child does not carry over', childSessionId: otherChild, studentId: 'student-1', entryRecord: failed, expected: 'awaiting-handoff' },
+    { name: 'record belongs to a different student', childSessionId: child, studentId: 'student-2', entryRecord: ready, expected: 'awaiting-handoff' },
+    { name: 'no registered student', childSessionId: child, studentId: '', entryRecord: ready, expected: 'unavailable' },
+    { name: 'missing student id', childSessionId: child, studentId: undefined, entryRecord: ready, expected: 'unavailable' },
+    { name: 'no active child', childSessionId: null, studentId: 'student-1', entryRecord: ready, expected: 'unavailable' },
+    { name: 'blank child id', childSessionId: '   ', studentId: 'student-1', entryRecord: ready, expected: 'unavailable' },
   ]
 
   for (const entry of cases) {
@@ -1218,7 +1224,7 @@ void test('resolveEmbeddedChildEntryState mounts a child only after this page st
       resolveEmbeddedChildEntryState({
         childSessionId: entry.childSessionId,
         studentId: entry.studentId,
-        entryReadyKeys: entry.entryReadyKeys,
+        entryRecord: entry.entryRecord,
       }),
       entry.expected,
       entry.name,
@@ -1230,16 +1236,49 @@ void test('buildEmbeddedChildEntryReadyKey keeps student and child ids distinct'
   assert.notEqual(buildEmbeddedChildEntryReadyKey('a:b', 'c'), buildEmbeddedChildEntryReadyKey('a', 'b:c'))
 })
 
-void test('addEmbeddedChildEntryReadyKey adds once and keeps the set identity when already ready', () => {
-  const child = 'CHILD:syncdeck-parent:abcde:resonance'
-  const empty: ReadonlySet<string> = new Set()
-  const ready = addEmbeddedChildEntryReadyKey(empty, ' student-1 ', ` ${child} `)
-  assert.equal(empty.size, 0)
-  assert.equal(
-    resolveEmbeddedChildEntryState({ childSessionId: child, studentId: 'student-1', entryReadyKeys: ready }),
-    'ready',
-  )
-  assert.equal(addEmbeddedChildEntryReadyKey(ready, 'student-1', child), ready)
+void test('acceptEmbeddedChildEntryDelivery makes only the active child ready', () => {
+  const active = buildEmbeddedChildEntryReadyKey('student-1', 'child-a')
+  const other = buildEmbeddedChildEntryReadyKey('student-1', 'child-b')
+  const ready: EmbeddedChildEntryRecord = { key: active, status: 'ready' }
+  const failed: EmbeddedChildEntryRecord = { key: active, status: 'failed' }
+  const otherReady: EmbeddedChildEntryRecord = { key: other, status: 'ready' }
+  const cases: Array<{
+    name: string
+    current: EmbeddedChildEntryRecord | null
+    deliveredKey: string
+    activeKey: string | null
+    expected: EmbeddedChildEntryRecord | null
+  }> = [
+    { name: 'delivery for the active child', current: null, deliveredKey: active, activeKey: active, expected: ready },
+    { name: 'delivery replaces a failure of the active child', current: failed, deliveredKey: active, activeKey: active, expected: ready },
+    { name: 'delivery replaces a record left by another child', current: otherReady, deliveredKey: active, activeKey: active, expected: ready },
+    // Preloaded children, and a start that activates the child in the same update.
+    { name: 'delivery for an inactive child is not trusted later', current: null, deliveredKey: other, activeKey: active, expected: null },
+    { name: 'delivery with no active child', current: null, deliveredKey: active, activeKey: null, expected: null },
+    { name: 'delivery for another child keeps the active failure', current: failed, deliveredKey: other, activeKey: active, expected: failed },
+  ]
+
+  for (const entry of cases) {
+    assert.deepEqual(
+      acceptEmbeddedChildEntryDelivery(entry.current, entry.deliveredKey, entry.activeKey),
+      entry.expected,
+      entry.name,
+    )
+  }
+  assert.equal(acceptEmbeddedChildEntryDelivery(ready, active, active), ready, 'an already-ready record keeps its identity')
+})
+
+void test('endEmbeddedChildEntryActivation drops readiness or failure only for the ended child', () => {
+  const ended = buildEmbeddedChildEntryReadyKey('student-1', 'child-a')
+  const other = buildEmbeddedChildEntryReadyKey('student-1', 'child-b')
+  const failed: EmbeddedChildEntryRecord = { key: ended, status: 'failed' }
+  const ready: EmbeddedChildEntryRecord = { key: ended, status: 'ready' }
+  const otherReady: EmbeddedChildEntryRecord = { key: other, status: 'ready' }
+
+  assert.equal(endEmbeddedChildEntryActivation(failed, ended), null)
+  assert.equal(endEmbeddedChildEntryActivation(ready, ended), null)
+  assert.equal(endEmbeddedChildEntryActivation(otherReady, ended), otherReady)
+  assert.equal(endEmbeddedChildEntryActivation(null, ended), null)
 })
 
 void test('applySyncDeckEmbeddedLifecyclePayload applies start and end updates', () => {

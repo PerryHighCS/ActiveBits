@@ -170,4 +170,52 @@ test.describe('SyncDeck embedded student entry', () => {
       await close()
     }
   })
+
+  test('returning to the slide starts a fresh entry instead of keeping an earlier failure or handoff', async ({ browser }) => {
+    // The first recovery series fails; the next request is held so the test
+    // can see the joining state; later requests reach the server.
+    const heldRequestGate = deferred<void>()
+    let entryRequests = 0
+    const { instructorPage, studentPage, sessionId, close } = await setUpSnapshotOnlyChild(browser, async (route) => {
+      entryRequests += 1
+      if (entryRequests <= 3) {
+        await route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"[TEST] unavailable"}' })
+        return
+      }
+      if (entryRequests === 4) {
+        await heldRequestGate.promise
+      }
+      await route.continue()
+    })
+    const joining = studentPage.getByRole('status').filter({ hasText: 'Joining activity…' })
+    const failed = studentPage.getByRole('status').filter({ hasText: 'Unable to join this activity.' })
+    const tryAgain = studentPage.getByRole('button', { name: 'Try again' })
+
+    try {
+      await openStudent(studentPage, sessionId, DECK_URL)
+      await sendInstructorState(instructorPage, 0, null)
+      await expect(failed).toBeVisible()
+      await expect(tryAgain).toBeVisible()
+
+      await sendInstructorState(instructorPage, 1, null)
+      await expect(failed).toHaveCount(0)
+      await sendInstructorState(instructorPage, 0, null)
+      await expect(joining).toBeVisible()
+      await expect(tryAgain).toHaveCount(0)
+      await expect.poll(() => entryRequests).toBe(4)
+
+      heldRequestGate.resolve()
+      await expectResonanceStudentWithoutWaitingRoom(studentPage)
+
+      // A handoff stored for an earlier visit is not trusted for the next one.
+      await sendInstructorState(instructorPage, 1, null)
+      await expect(studentPage.getByTitle('Embedded resonance activity')).toHaveCount(0)
+      await sendInstructorState(instructorPage, 0, null)
+      await expect.poll(() => entryRequests).toBe(5)
+      await expectResonanceStudentWithoutWaitingRoom(studentPage)
+    } finally {
+      heldRequestGate.resolve()
+      await close()
+    }
+  })
 })

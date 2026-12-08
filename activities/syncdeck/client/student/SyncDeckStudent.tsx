@@ -1794,14 +1794,24 @@ export function resolveStudentOverlayNavigationBaseIndices(params: {
   }
 }
 
-export type EmbeddedChildEntryState = 'unavailable' | 'awaiting-handoff' | 'ready'
+export type EmbeddedChildEntryState = 'unavailable' | 'awaiting-handoff' | 'ready' | 'failed'
+
+/**
+ * Entry progress for the child that is active now, keyed by student and
+ * child. One record, because readiness and recovery failure both belong to a
+ * single activation and are dropped together when it ends.
+ */
+export interface EmbeddedChildEntryRecord {
+  key: string
+  status: 'ready' | 'failed'
+}
 
 export function buildEmbeddedChildEntryReadyKey(studentId: string, childSessionId: string): string {
   return JSON.stringify([studentId, childSessionId])
 }
 
 /**
- * Whether this student page may mount an embedded child's iframe.
+ * Whether this student page may mount the active embedded child's iframe.
  *
  * The child page decides once, when it loads, whether to show its join
  * preflight (the waiting room): it skips it only for a stored entry handoff
@@ -1810,15 +1820,20 @@ export function buildEmbeddedChildEntryReadyKey(studentId: string, childSessionI
  * but also from session snapshots, which do not and can arrive first: the
  * server persists the new child on the parent before it stores and sends the
  * students' tokens. So a child is ready only after this page has stored a
- * handoff token for it (start message, socket replay, or entry recovery);
- * until then the page recovers one and does not mount the iframe. Readiness
- * lasts for the page: once the child has consumed its token, its cookie
- * admits later remounts.
+ * handoff token for it during the current activation (a start message or
+ * replay received while it is active, or entry recovery); until then the page
+ * recovers one and does not mount the iframe.
+ *
+ * Readiness lasts for one activation (see acceptEmbeddedChildEntryDelivery
+ * and endEmbeddedChildEntryActivation). A token delivered earlier may since
+ * have been pruned by the server, which keeps only the newest entry tokens
+ * per child, or rejected when consumed, so a later activation asks for a
+ * fresh one rather than trusting it.
  */
 export function resolveEmbeddedChildEntryState(params: {
   childSessionId: string | null | undefined
   studentId: string | null | undefined
-  entryReadyKeys: ReadonlySet<string>
+  entryRecord: EmbeddedChildEntryRecord | null
 }): EmbeddedChildEntryState {
   const childSessionId = params.childSessionId?.trim() ?? ''
   const studentId = params.studentId?.trim() ?? ''
@@ -1826,23 +1841,39 @@ export function resolveEmbeddedChildEntryState(params: {
     return 'unavailable'
   }
 
-  return params.entryReadyKeys.has(buildEmbeddedChildEntryReadyKey(studentId, childSessionId))
-    ? 'ready'
-    : 'awaiting-handoff'
+  const record = params.entryRecord
+  if (!record || record.key !== buildEmbeddedChildEntryReadyKey(studentId, childSessionId)) {
+    return 'awaiting-handoff'
+  }
+  return record.status
 }
 
-export function addEmbeddedChildEntryReadyKey(
-  current: ReadonlySet<string>,
-  studentId: string,
-  childSessionId: string,
-): ReadonlySet<string> {
-  const key = buildEmbeddedChildEntryReadyKey(studentId.trim(), childSessionId.trim())
-  if (current.has(key)) {
+/**
+ * The record after a handoff for `deliveredKey` was stored. Only a delivery
+ * for the child that is active now makes it ready; one for another child
+ * leaves the record alone, and that child recovers a fresh handoff when it
+ * becomes active.
+ */
+export function acceptEmbeddedChildEntryDelivery(
+  current: EmbeddedChildEntryRecord | null,
+  deliveredKey: string,
+  activeKey: string | null,
+): EmbeddedChildEntryRecord | null {
+  if (activeKey == null || deliveredKey !== activeKey) {
     return current
   }
-  const next = new Set(current)
-  next.add(key)
-  return next
+  if (current?.key === deliveredKey && current.status === 'ready') {
+    return current
+  }
+  return { key: deliveredKey, status: 'ready' }
+}
+
+/** The record after the activation of `endedKey` ends: its readiness or failure is dropped. */
+export function endEmbeddedChildEntryActivation(
+  current: EmbeddedChildEntryRecord | null,
+  endedKey: string,
+): EmbeddedChildEntryRecord | null {
+  return current?.key === endedKey ? null : current
 }
 
 export function persistEmbeddedEntryParticipantToken(params: {
@@ -2487,9 +2518,10 @@ const SyncDeckStudent: FC = () => {
   const attachSessionEndedHandler = useSessionEndedHandler()
   const [embeddedActivities, setEmbeddedActivities] = useState<SyncDeckEmbeddedActivitiesMap>({})
   // Children this page holds an entry handoff for; see resolveEmbeddedChildEntryState.
-  const [embeddedEntryReadyKeys, setEmbeddedEntryReadyKeys] = useState<ReadonlySet<string>>(() => new Set())
-  const [failedEmbeddedEntryRecoveryKey, setFailedEmbeddedEntryRecoveryKey] = useState<string | null>(null)
-  const [embeddedEntryRecoveryAttempt, setEmbeddedEntryRecoveryAttempt] = useState(0)
+  // Entry progress for the active child; see resolveEmbeddedChildEntryState.
+  const [embeddedEntryRecord, setEmbeddedEntryRecord] = useState<EmbeddedChildEntryRecord | null>(null)
+  // The active child's entry key as of the last render, for socket handlers.
+  const activeEmbeddedEntryKeyRef = useRef<string | null>(null)
   const [pendingSynchronizedActivityRequest, setPendingSynchronizedActivityRequest] =
     useState<PendingSynchronizedActivityRequest | null>(null)
   const [studentIndicesState, setStudentIndicesState] = useState<{ h: number; v: number; f: number } | null>(null)
@@ -2873,10 +2905,15 @@ const SyncDeckStudent: FC = () => {
               entryParticipantToken: embeddedLifecyclePayload.entryParticipantToken,
             })
             if (persisted) {
-              const childSessionId = embeddedLifecyclePayload.childSessionId
-              setEmbeddedEntryReadyKeys((current) =>
-                addEmbeddedChildEntryReadyKey(current, registeredStudentId, childSessionId),
+              // A start that also activates the child arrives before the
+              // render that makes it active, so it is not accepted here and
+              // the child recovers a fresh handoff instead.
+              const deliveredKey = buildEmbeddedChildEntryReadyKey(
+                registeredStudentId.trim(),
+                embeddedLifecyclePayload.childSessionId.trim(),
               )
+              const activeKey = activeEmbeddedEntryKeyRef.current
+              setEmbeddedEntryRecord((current) => acceptEmbeddedChildEntryDelivery(current, deliveredKey, activeKey))
             }
           }
           setEmbeddedActivities((current) =>
@@ -3627,14 +3664,13 @@ const SyncDeckStudent: FC = () => {
   const activeEmbeddedEntryState = resolveEmbeddedChildEntryState({
     childSessionId: activeEmbeddedChildSessionId,
     studentId: registeredStudentId,
-    entryReadyKeys: embeddedEntryReadyKeys,
+    entryRecord: embeddedEntryRecord,
   })
-  const activeEmbeddedEntryKey = activeEmbeddedChildSessionId && registeredStudentId.trim()
+  const activeEmbeddedEntryKey = activeEmbeddedChildSessionId?.trim() && registeredStudentId.trim()
     ? buildEmbeddedChildEntryReadyKey(registeredStudentId.trim(), activeEmbeddedChildSessionId.trim())
     : null
-  const hasActiveEmbeddedEntryRecoveryFailed = activeEmbeddedEntryKey != null
-    && activeEmbeddedEntryState === 'awaiting-handoff'
-    && failedEmbeddedEntryRecoveryKey === activeEmbeddedEntryKey
+  activeEmbeddedEntryKeyRef.current = activeEmbeddedEntryKey
+  const hasActiveEmbeddedEntryRecoveryFailed = activeEmbeddedEntryState === 'failed'
   const activeSoloOverlay = activeEmbeddedInstanceKey
     ? null
     : (studentIndicesState ? (soloOverlays[`${studentIndicesState.h}:${studentIndicesState.v}`] ?? null) : null)
@@ -3826,9 +3862,7 @@ const SyncDeckStudent: FC = () => {
         }
         if (await requestEntry()) {
           if (!signal.aborted) {
-            setEmbeddedEntryReadyKeys((current) =>
-              addEmbeddedChildEntryReadyKey(current, studentId, activeEmbeddedChildSessionId),
-            )
+            setEmbeddedEntryRecord((current) => acceptEmbeddedChildEntryDelivery(current, recoveryKey, recoveryKey))
           }
           return
         }
@@ -3840,7 +3874,7 @@ const SyncDeckStudent: FC = () => {
           activityId: activeEmbeddedActivityId,
           attempts: EMBEDDED_ENTRY_RECOVERY_MAX_ATTEMPTS,
         }))
-        setFailedEmbeddedEntryRecoveryKey(recoveryKey)
+        setEmbeddedEntryRecord({ key: recoveryKey, status: 'failed' })
       }
     })()
 
@@ -3852,10 +3886,20 @@ const SyncDeckStudent: FC = () => {
     activeEmbeddedChildSessionId,
     activeEmbeddedEntryState,
     activeEmbeddedInstanceKey,
-    embeddedEntryRecoveryAttempt,
     registeredStudentId,
     sessionId,
   ])
+
+  // Readiness and failure last for one activation: when the student leaves
+  // the child, or it ends, a later activation recovers a fresh handoff.
+  useEffect(() => {
+    if (!activeEmbeddedEntryKey) {
+      return
+    }
+    return () => {
+      setEmbeddedEntryRecord((current) => endEmbeddedChildEntryActivation(current, activeEmbeddedEntryKey))
+    }
+  }, [activeEmbeddedEntryKey])
 
   useEffect(() => {
     if (
@@ -4360,8 +4404,11 @@ const SyncDeckStudent: FC = () => {
                       <button
                         type="button"
                         onClick={() => {
-                          setFailedEmbeddedEntryRecoveryKey(null)
-                          setEmbeddedEntryRecoveryAttempt((current) => current + 1)
+                          if (activeEmbeddedEntryKey) {
+                            setEmbeddedEntryRecord((current) =>
+                              endEmbeddedChildEntryActivation(current, activeEmbeddedEntryKey),
+                            )
+                          }
                         }}
                         className="px-3 py-2 rounded bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700"
                       >
