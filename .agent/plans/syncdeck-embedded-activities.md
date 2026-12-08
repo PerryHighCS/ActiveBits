@@ -362,12 +362,16 @@ additional waiting-room fields.
   requests a token, up to 3 attempts 1 s apart. Each attempt is abandoned after 8 s,
   so a stalled request cannot hold the loop. If every attempt fails, the overlay shows
   "Unable to join this activity" with a Try again button. It never mounts the child
-  without a token.
+  without a token. A failure never overrides readiness for the same activation
+  (`failEmbeddedChildEntryRecovery`): a socket token stored while the last attempt was
+  finishing keeps the child ready. A ready state is only set after the exact delivered
+  token is confirmed in storage (`isEntryParticipantTokenStored`).
 - Checklist:
   - [x] Gate the child iframe on `resolveEmbeddedChildEntryState` (decision-table tests)
   - [x] Mark readiness from the start message and the entry recovery request
   - [x] Bound each recovery attempt with an 8 s timeout
   - [x] Scope readiness and failure to one activation (fresh handoff on return)
+  - [x] Confirm the exact token was stored; a late failure never overrides readiness
   - [x] Browser regression: `activities/syncdeck/playwright/embedded-student-entry.spec.ts`
 
 ### Finalized rule: pass-through vs waiting-room UI

@@ -36,6 +36,7 @@ import { resolveStudentOverlayNavigationBaseIndices } from './SyncDeckStudent.js
 import { resolveEmbeddedChildEntryState } from './SyncDeckStudent.js'
 import { acceptEmbeddedChildEntryDelivery } from './SyncDeckStudent.js'
 import { endEmbeddedChildEntryActivation } from './SyncDeckStudent.js'
+import { failEmbeddedChildEntryRecovery } from './SyncDeckStudent.js'
 import type { EmbeddedChildEntryRecord } from './SyncDeckStudent.js'
 import { buildEmbeddedChildEntryReadyKey } from './SyncDeckStudent.js'
 import { persistEmbeddedEntryParticipantToken } from './SyncDeckStudent.js'
@@ -1279,6 +1280,37 @@ void test('endEmbeddedChildEntryActivation drops readiness or failure only for t
   assert.equal(endEmbeddedChildEntryActivation(ready, ended), null)
   assert.equal(endEmbeddedChildEntryActivation(otherReady, ended), otherReady)
   assert.equal(endEmbeddedChildEntryActivation(null, ended), null)
+})
+
+void test('failEmbeddedChildEntryRecovery records failure only while the child still waits', () => {
+  const active = buildEmbeddedChildEntryReadyKey('student-1', 'child-a')
+  const other = buildEmbeddedChildEntryReadyKey('student-1', 'child-b')
+  const ready: EmbeddedChildEntryRecord = { key: active, status: 'ready' }
+  const failed: EmbeddedChildEntryRecord = { key: active, status: 'failed' }
+  const otherReady: EmbeddedChildEntryRecord = { key: other, status: 'ready' }
+  const cases: Array<{ name: string; current: EmbeddedChildEntryRecord | null; expected: EmbeddedChildEntryRecord }> = [
+    { name: 'no record: fails', current: null, expected: failed },
+    { name: 'same child ready (late socket handoff): stays ready', current: ready, expected: ready },
+    { name: 'same child already failed: unchanged', current: failed, expected: failed },
+    { name: 'other child record: replaced by this failure', current: otherReady, expected: failed },
+  ]
+  for (const { name, current, expected } of cases) {
+    assert.deepEqual(failEmbeddedChildEntryRecovery(current, active), expected, name)
+  }
+  assert.equal(failEmbeddedChildEntryRecovery(ready, active), ready, 'a ready record keeps its identity')
+})
+
+void test('entry record sequence: a socket handoff queued before a recovery failure keeps the child ready', () => {
+  const active = buildEmbeddedChildEntryReadyKey('student-1', 'child-a')
+  // React applies queued updaters in order: the socket delivery, then the
+  // recovery series' failure, before the effect cleanup can abort the series.
+  const afterSocket = acceptEmbeddedChildEntryDelivery(null, active, active)
+  const afterFailure = failEmbeddedChildEntryRecovery(afterSocket, active)
+  assert.deepEqual(afterFailure, { key: active, status: 'ready' })
+  assert.equal(
+    resolveEmbeddedChildEntryState({ childSessionId: 'child-a', studentId: 'student-1', entryRecord: afterFailure }),
+    'ready',
+  )
 })
 
 void test('applySyncDeckEmbeddedLifecyclePayload applies start and end updates', () => {

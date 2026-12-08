@@ -1868,6 +1868,22 @@ export function acceptEmbeddedChildEntryDelivery(
   return { key: deliveredKey, status: 'ready' }
 }
 
+/**
+ * The record after a recovery series for `failedKey` gave up. A handoff the
+ * socket stored for the same activation while the series was finishing keeps
+ * the child ready: the failure only applies while that child is still waiting.
+ */
+export function failEmbeddedChildEntryRecovery(
+  current: EmbeddedChildEntryRecord | null,
+  failedKey: string,
+): EmbeddedChildEntryRecord | null {
+  // Same activation: already ready (a late socket handoff) or already failed.
+  if (current?.key === failedKey) {
+    return current
+  }
+  return { key: failedKey, status: 'failed' }
+}
+
 /** The record after the activation of `endedKey` ends: its readiness or failure is dropped. */
 export function endEmbeddedChildEntryActivation(
   current: EmbeddedChildEntryRecord | null,
@@ -3874,7 +3890,7 @@ const SyncDeckStudent: FC = () => {
           activityId: activeEmbeddedActivityId,
           attempts: EMBEDDED_ENTRY_RECOVERY_MAX_ATTEMPTS,
         }))
-        setEmbeddedEntryRecord({ key: recoveryKey, status: 'failed' })
+        setEmbeddedEntryRecord((current) => failEmbeddedChildEntryRecovery(current, recoveryKey))
       }
     })()
 
