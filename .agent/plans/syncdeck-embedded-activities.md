@@ -333,6 +333,28 @@ Embedded child entry should reuse those seams so students do not re-enter teache
 and so child activities still flow through the normal entry gateway when they require
 additional waiting-room fields.
 
+### Invariant: the student host mounts a child only after it holds an entry handoff
+
+- Owner: `resolveEmbeddedChildEntryState` in `activities/syncdeck/client/student/SyncDeckStudent.tsx`.
+- Invariant: the student host mounts an embedded child's iframe only after this page has
+  stored an entry handoff token for that student and child. The token can come from the
+  socket `embedded-activity-start` message, its replay on (re)connect, or
+  `POST /api/syncdeck/:sessionId/embedded-activity/entry`. The child page decides once, at
+  load, whether to show the join preflight. It skips the preflight only for a stored token
+  or an already-accepted participant cookie. The host can learn of a child from a session
+  snapshot (the initial load, or the 1.5 s reconcile poll while an activity request is
+  pending) before its token arrives, because the server persists the child on the parent
+  before it stores and sends the students' tokens. Readiness lasts for the page, because
+  once the child consumes its token, its cookie admits later remounts.
+- Failure behavior: while it waits, the overlay shows a "Joining activity…" status and
+  requests a token, up to 3 attempts 1 s apart. If every attempt fails, the overlay shows
+  "Unable to join this activity" with a Try again button. It never mounts the child
+  without a token.
+- Checklist:
+  - [x] Gate the child iframe on `resolveEmbeddedChildEntryState` (decision-table tests)
+  - [x] Mark readiness from the start message and the entry recovery request
+  - [x] Browser regression: `activities/syncdeck/playwright/embedded-student-entry.spec.ts`
+
 ### Finalized rule: pass-through vs waiting-room UI
 
 For embedded child launch, keep one gateway path but branch presentation mode by the

@@ -1959,3 +1959,12 @@ Use this log for durable findings that future contributors and agents should reu
 - Evidence: `skills/syncdeck/scripts/validate-deck.py`; `skills/syncdeck/scripts/tests/test_validate_deck.py`; runtime `getActivityRequestForSlideIndices` in `activities/syncdeck/playwright/vendor/syncdeck-reveal-2.2.0/syncdeck-reveal.js`.
 - Follow-up action: Push the subtree to `syncdeck-agent-skills` after #412 merges.
 - Owner: Claude
+
+- Date: 2026-12-08
+- Area: SyncDeck student host / embedded child entry
+- Discovery: In class, some students reached a Resonance question slide and saw Resonance's waiting room ("Your name / Join Session") inside the activity overlay. The cause is a race. `POST /embedded-activity/start` persists the child on the parent session first, and only then stores and broadcasts each student's entry token. Meanwhile the student host polls `/api/session/:id` every 1.5 s while an activity request is pending, and it mounted the child iframe as soon as a snapshot named the child. The child's `SessionRouter` checks for a handoff token once, at load, so a token that arrived later was never seen. The fix holds the iframe until the page has stored a token, using `resolveEmbeddedChildEntryState` and the entry recovery route.
+- Why it matters: An iframe that makes a one-time entry decision at load must not be mounted from state that can arrive before its credentials. Any new source of `embeddedActivities` on the student host must go through the same readiness gate.
+- Evidence: `activities/syncdeck/playwright/embedded-student-entry.spec.ts` reproduces the waiting room without the fix; server ordering is in `activities/syncdeck/server/routes.ts` (`sessions.set` before `broadcastEmbeddedActivityStart`).
+- Follow-up action: None.
+- Owner: Claude
+

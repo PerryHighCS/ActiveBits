@@ -397,6 +397,12 @@ through activity-specific props.
   Direct-name registrations without an accepted-participant or capability principal are limited by
   session and trusted-proxy client IP before they mint capability records; a newer same-run draft
   takes precedence over its older confirmed response in instructor progress until submitted.
+- The SyncDeck student host mounts an embedded child's iframe only after the page has stored
+  that student's entry handoff token for the child (`resolveEmbeddedChildEntryState`). The token
+  comes from the socket start message or its replay, or from the embedded `entry` route. The
+  child decides at load whether to show its join preflight, and a session snapshot can name a
+  new child before the socket delivers its token. Without the gate, students on the activity
+  slide could land in the child's waiting room.
 - Embedded instructor iframes receive a short-lived, server-issued manager-entry token only after
   the authenticated parent start response arrives. Credentialed children exchange it atomically for
   the child passcode and replace the iframe URL to remove the attempted token whether the exchange

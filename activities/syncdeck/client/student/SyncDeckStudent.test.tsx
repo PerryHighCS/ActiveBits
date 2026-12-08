@@ -33,8 +33,10 @@ import { resolveStudentActiveEmbeddedInstanceKey } from './SyncDeckStudent.js'
 import { resolveStudentActiveEmbeddedInstanceKeyWithFallback } from './SyncDeckStudent.js'
 import { resolveStudentOverlayEmbeddedInstanceKey } from './SyncDeckStudent.js'
 import { resolveStudentOverlayNavigationBaseIndices } from './SyncDeckStudent.js'
-import { shouldRecoverEmbeddedEntryParticipantToken } from './SyncDeckStudent.js'
-import { persistRecoveredEmbeddedEntryParticipantToken } from './SyncDeckStudent.js'
+import { resolveEmbeddedChildEntryState } from './SyncDeckStudent.js'
+import { addEmbeddedChildEntryReadyKey } from './SyncDeckStudent.js'
+import { buildEmbeddedChildEntryReadyKey } from './SyncDeckStudent.js'
+import { persistEmbeddedEntryParticipantToken } from './SyncDeckStudent.js'
 import { shouldPersistRecoveredEmbeddedEntryResponse } from './SyncDeckStudent.js'
 import { extractNavigationCapabilitiesFromStateMessage } from './SyncDeckStudent.js'
 import { shouldUseStudentFragmentCatchupForwardNavigation } from './SyncDeckStudent.js'
@@ -1188,142 +1190,56 @@ void test('normalizeSyncDeckEmbeddedActivities preserves multiple valid late-joi
   assert.equal(normalized['video-sync:2:1']?.activityId, 'video-sync')
 })
 
-void test('shouldRecoverEmbeddedEntryParticipantToken requests a fresh child handoff for late-join embedded activity sessions', () => {
-  const sessionStorage = {
-    getItem() {
-      return null
-    },
-  }
-  const localStorage = {
-    getItem() {
-      return null
-    },
-    setItem() {},
-    removeItem() {},
-  }
+void test('resolveEmbeddedChildEntryState mounts a child only after this page stored its entry handoff', () => {
+  const child = 'CHILD:syncdeck-parent:abcde:resonance'
+  const otherChild = 'CHILD:syncdeck-parent:fghij:resonance'
+  const readyForStudent1 = new Set([buildEmbeddedChildEntryReadyKey('student-1', child)])
+  const cases: Array<{
+    name: string
+    childSessionId: string | null | undefined
+    studentId: string | null | undefined
+    entryReadyKeys: ReadonlySet<string>
+    expected: ReturnType<typeof resolveEmbeddedChildEntryState>
+  }> = [
+    { name: 'handoff stored for this student and child', childSessionId: child, studentId: 'student-1', entryReadyKeys: readyForStudent1, expected: 'ready' },
+    { name: 'surrounding whitespace is ignored', childSessionId: ` ${child} `, studentId: ' student-1 ', entryReadyKeys: readyForStudent1, expected: 'ready' },
+    // A session snapshot can name the child before the socket delivers its token.
+    { name: 'child known from a snapshot, no handoff yet', childSessionId: child, studentId: 'student-1', entryReadyKeys: new Set(), expected: 'awaiting-handoff' },
+    { name: 'handoff stored for a different child', childSessionId: otherChild, studentId: 'student-1', entryReadyKeys: readyForStudent1, expected: 'awaiting-handoff' },
+    { name: 'handoff stored for a different student', childSessionId: child, studentId: 'student-2', entryReadyKeys: readyForStudent1, expected: 'awaiting-handoff' },
+    { name: 'no registered student', childSessionId: child, studentId: '', entryReadyKeys: readyForStudent1, expected: 'unavailable' },
+    { name: 'missing student id', childSessionId: child, studentId: undefined, entryReadyKeys: readyForStudent1, expected: 'unavailable' },
+    { name: 'no active child', childSessionId: null, studentId: 'student-1', entryReadyKeys: readyForStudent1, expected: 'unavailable' },
+    { name: 'blank child id', childSessionId: '   ', studentId: 'student-1', entryReadyKeys: readyForStudent1, expected: 'unavailable' },
+  ]
 
-  assert.equal(
-    shouldRecoverEmbeddedEntryParticipantToken({
-      sessionId: 'syncdeck-parent',
-      childSessionId: 'CHILD:syncdeck-parent:abcde:resonance',
-      studentId: 'student-1',
-      activityId: 'resonance',
-      sessionStorage,
-      localStorage,
-    }),
-    true,
-  )
+  for (const entry of cases) {
+    assert.equal(
+      resolveEmbeddedChildEntryState({
+        childSessionId: entry.childSessionId,
+        studentId: entry.studentId,
+        entryReadyKeys: entry.entryReadyKeys,
+      }),
+      entry.expected,
+      entry.name,
+    )
+  }
 })
 
-void test('shouldRecoverEmbeddedEntryParticipantToken skips refresh when the child identity already exists locally', () => {
-  const sessionStorage = {
-    getItem() {
-      return null
-    },
-  }
-  const localStorage = {
-    getItem(key: string) {
-      if (key === 'session-participant:CHILD:syncdeck-parent:abcde:resonance') {
-        return JSON.stringify({ studentName: 'Ada Lovelace', studentId: 'student-1' })
-      }
-      return null
-    },
-    setItem() {},
-    removeItem() {},
-  }
-
-  assert.equal(
-    shouldRecoverEmbeddedEntryParticipantToken({
-      sessionId: 'syncdeck-parent',
-      childSessionId: 'CHILD:syncdeck-parent:abcde:resonance',
-      studentId: 'student-1',
-      activityId: 'resonance',
-      sessionStorage,
-      localStorage,
-    }),
-    false,
-  )
+void test('buildEmbeddedChildEntryReadyKey keeps student and child ids distinct', () => {
+  assert.notEqual(buildEmbeddedChildEntryReadyKey('a:b', 'c'), buildEmbeddedChildEntryReadyKey('a', 'b:c'))
 })
 
-void test('shouldRecoverEmbeddedEntryParticipantToken clears malformed shared context and still recovers', () => {
-  const removedKeys: string[] = []
-  const sessionStorage = {
-    getItem() {
-      return null
-    },
-  }
-  const localStorage = {
-    getItem(key: string) {
-      if (key === 'session-participant:CHILD:syncdeck-parent:abcde:resonance') {
-        return '{not-json'
-      }
-      return null
-    },
-    setItem() {},
-    removeItem(key: string) {
-      removedKeys.push(key)
-    },
-  }
-
+void test('addEmbeddedChildEntryReadyKey adds once and keeps the set identity when already ready', () => {
+  const child = 'CHILD:syncdeck-parent:abcde:resonance'
+  const empty: ReadonlySet<string> = new Set()
+  const ready = addEmbeddedChildEntryReadyKey(empty, ' student-1 ', ` ${child} `)
+  assert.equal(empty.size, 0)
   assert.equal(
-    shouldRecoverEmbeddedEntryParticipantToken({
-      sessionId: 'syncdeck-parent',
-      childSessionId: 'CHILD:syncdeck-parent:abcde:resonance',
-      studentId: 'student-1',
-      activityId: 'resonance',
-      sessionStorage,
-      localStorage,
-    }),
-    true,
+    resolveEmbeddedChildEntryState({ childSessionId: child, studentId: 'student-1', entryReadyKeys: ready }),
+    'ready',
   )
-
-  assert.deepEqual(removedKeys, ['session-participant:CHILD:syncdeck-parent:abcde:resonance'])
-})
-
-void test('shouldRecoverEmbeddedEntryParticipantToken ignores empty shared context but still honors valid legacy identity', () => {
-  const persistedLegacyContexts: Array<{ key: string; value: string }> = []
-  const sessionStorage = {
-    getItem() {
-      return null
-    },
-  }
-  const localStorage = {
-    getItem(key: string) {
-      if (key === 'session-participant:CHILD:syncdeck-parent:abcde:resonance') {
-        return '{}'
-      }
-      if (key === 'student-name-CHILD:syncdeck-parent:abcde:resonance') {
-        return 'Ada Lovelace'
-      }
-      if (key === 'student-id-CHILD:syncdeck-parent:abcde:resonance') {
-        return 'student-1'
-      }
-      return null
-    },
-    setItem(key: string, value: string) {
-      persistedLegacyContexts.push({ key, value })
-    },
-    removeItem() {},
-  }
-
-  assert.equal(
-    shouldRecoverEmbeddedEntryParticipantToken({
-      sessionId: 'syncdeck-parent',
-      childSessionId: 'CHILD:syncdeck-parent:abcde:resonance',
-      studentId: 'student-1',
-      activityId: 'resonance',
-      sessionStorage,
-      localStorage,
-    }),
-    false,
-  )
-
-  assert.deepEqual(persistedLegacyContexts, [
-    {
-      key: 'session-participant:CHILD:syncdeck-parent:abcde:resonance',
-      value: JSON.stringify({ studentName: 'Ada Lovelace', studentId: 'student-1' }),
-    },
-  ])
+  assert.equal(addEmbeddedChildEntryReadyKey(ready, 'student-1', child), ready)
 })
 
 void test('applySyncDeckEmbeddedLifecyclePayload applies start and end updates', () => {
@@ -1667,7 +1583,7 @@ void test('extractNavigationCapabilitiesFromStateMessage reads four-direction na
   })
 })
 
-void test('persistRecoveredEmbeddedEntryParticipantToken returns true when handoff is persisted', () => {
+void test('persistEmbeddedEntryParticipantToken returns true when handoff is persisted', () => {
   const storage = new Map<string, string>()
   const sessionStorage = {
     getItem: (key: string) => storage.get(key) ?? null,
@@ -1679,7 +1595,7 @@ void test('persistRecoveredEmbeddedEntryParticipantToken returns true when hando
     },
   }
 
-  const persisted = persistRecoveredEmbeddedEntryParticipantToken({
+  const persisted = persistEmbeddedEntryParticipantToken({
     sessionStorage,
     activityId: 'resonance',
     childSessionId: 'child-1',
@@ -1689,7 +1605,8 @@ void test('persistRecoveredEmbeddedEntryParticipantToken returns true when hando
   assert.equal(persisted, true)
 })
 
-void test('persistRecoveredEmbeddedEntryParticipantToken returns false when storage write fails', () => {
+void test('persistEmbeddedEntryParticipantToken returns false when storage write fails', () => {
+  console.log('[TEST] expecting an entry participant token persist warning')
   const sessionStorage = {
     getItem: (_key: string) => null,
     setItem: (_key: string, _value: string) => {
@@ -1700,7 +1617,7 @@ void test('persistRecoveredEmbeddedEntryParticipantToken returns false when stor
     },
   }
 
-  const persisted = persistRecoveredEmbeddedEntryParticipantToken({
+  const persisted = persistEmbeddedEntryParticipantToken({
     sessionStorage,
     activityId: 'resonance',
     childSessionId: 'child-1',
