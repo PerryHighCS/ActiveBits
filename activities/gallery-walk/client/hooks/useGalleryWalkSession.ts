@@ -433,12 +433,12 @@ export default function useGalleryWalkSession(
     dispatch({ type: 'server-title', title, revision, sessionId: sessionId ?? null });
   }, [sessionId]);
 
-  /** Fetches a session snapshot and applies it through the reducer. Throws on failure. */
   // Counts successful socket opens. A snapshot request remembers the count when it
   // starts: only one started at or after the latest open can vouch that nothing from
   // the last connection gap is missing.
   const socketOpenGenerationRef = useRef(0);
 
+  /** Fetches a session snapshot and applies it through the reducer. Throws on failure. */
   const loadSnapshot = useCallback(async (id: string) => {
     const openGeneration = socketOpenGenerationRef.current;
     const res = await fetch(`/api/gallery-walk/${id}/feedback`);
@@ -448,6 +448,9 @@ export default function useGalleryWalkSession(
     // Any snapshot is applied (the reducer orders it), but only one that started after
     // the latest open covers the gap a failed resync warned about.
     dispatch({ type: 'snapshot', data, sessionId: id });
+    // Whichever request applies a current-session snapshot first ends loading: a
+    // resync can recover while the initial load is still stalled.
+    setIsLoading(false);
     if (shouldClearSyncWarning(openGeneration, socketOpenGenerationRef.current)) {
       setSyncWarning(null);
     }

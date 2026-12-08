@@ -43,3 +43,4 @@ Each fix was a local patch: buffering, fetch sequencing, a ref holding the stage
 - [x] Session-scoped title edits and autosave (`shouldAutosaveTitle`); a separate `syncWarning` that clears on recovery (review round 5).
 - [x] Session-scoped actions; resync on every socket open (review round 6).
 - [x] Only a snapshot requested since the latest socket open clears `syncWarning`; the manager resets title save status when no save runs (review round 7).
+- [x] Any applied current-session snapshot ends `isLoading`, so a resync that recovers during a stalled initial load is shown (review round 8).

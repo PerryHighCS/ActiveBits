@@ -234,3 +234,56 @@ void test('a snapshot requested before a reconnect cannot clear the warning that
     restore()
   }
 })
+
+void test('a resync that succeeds while the initial load is stalled ends loading', async () => {
+  const restore = installEnvironment()
+  const server = installSnapshotServer()
+  const answer = globalThis.fetch
+  // The first request (the initial load) hangs until the test releases it.
+  const held: { first: boolean; release: (() => void) | null } = { first: true, release: null }
+  globalThis.fetch = (async (...args: Parameters<typeof fetch>) => {
+    if (held.first) {
+      held.first = false
+      await new Promise<void>((resolve) => {
+        held.release = resolve
+      })
+      return new Response(snapshotBody('gallery', 1), { status: 200 })
+    }
+    return answer(...args)
+  }) as typeof fetch
+
+  try {
+    const testingLibrary = await import('@testing-library/react')
+    const { default: useGalleryWalkSession } = await import('./useGalleryWalkSession.js')
+    const { act, renderHook, waitFor } = testingLibrary
+
+    const { result, unmount } = renderHook(() => useGalleryWalkSession('S1', { resyncRetryBaseMs: 1 }))
+    try {
+      await waitFor(() => assert.ok(held.release, 'the initial load is in flight'))
+      assert.equal(result.current.isLoading, true)
+
+      // The socket opens and its resync reads a newer snapshot.
+      server.stage = 'review'
+      server.revision = 2
+      const socket = TestWebSocket.instances.at(-1)
+      assert.ok(socket)
+      act(() => socket.emitOpen())
+      await waitFor(() => assert.equal(result.current.socketResyncCount, 1))
+      assert.equal(result.current.stage, 'review')
+      assert.equal(result.current.isLoading, false, 'recovered data is shown without waiting for the stalled load')
+
+      // The stalled initial load finishes with older data: it neither rolls back nor reloads.
+      await act(async () => {
+        held.release?.()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      assert.equal(result.current.stage, 'review')
+      assert.equal(result.current.isLoading, false)
+    } finally {
+      unmount()
+      testingLibrary.cleanup()
+    }
+  } finally {
+    restore()
+  }
+})
