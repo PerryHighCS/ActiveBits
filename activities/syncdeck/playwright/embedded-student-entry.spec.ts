@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test, type Browser, type Page, type Route } from '@playwright/test'
 import {
+  awaitHostInstructorUpdate,
   connectInstructorSocket,
   createConfiguredSession,
   openStudent,
@@ -43,15 +44,30 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   return { promise, resolve }
 }
 
+interface EmbeddedEntrySetUp {
+  instructorPage: Page
+  studentPage: Page
+  sessionId: string
+  /** Starts the Resonance child on slide 0. */
+  startChild: () => Promise<void>
+  close: () => Promise<void>
+}
+
 /**
- * Starts a Resonance child on slide 0 and opens a student page that learns of
- * it only from the session snapshot: the socket's start message, which carries
- * the entry token, is withheld. `routeEntry` handles the entry recovery request.
+ * Opens an instructor socket and a student page for a SyncDeck session.
+ * `startChildFirst` starts the Resonance child before the student page opens.
+ * `onStartMessage` sees each socket start message the student would receive;
+ * returning false withholds it, so the student learns of the child only from
+ * the session snapshot. `routeEntry` handles the entry recovery request.
  */
-async function setUpSnapshotOnlyChild(
+async function setUpEmbeddedEntry(
   browser: Browser,
-  routeEntry: (route: Route) => Promise<void>,
-): Promise<{ instructorPage: Page; studentPage: Page; sessionId: string; close: () => Promise<void> }> {
+  options: {
+    startChildFirst: boolean
+    onStartMessage: (payload: { entryParticipantToken?: unknown }) => boolean
+    routeEntry?: (route: Route) => Promise<void>
+  },
+): Promise<EmbeddedEntrySetUp> {
   const baseURL = test.info().project.use.baseURL
   if (typeof baseURL !== 'string') {
     throw new Error('Playwright baseURL must be configured for SyncDeck embedded entry coverage.')
@@ -60,16 +76,21 @@ async function setUpSnapshotOnlyChild(
   const instructorContext = await browser.newContext({ baseURL })
   const instructorPage = await instructorContext.newPage()
   const session = await createConfiguredSession(instructorPage, DECK_URL)
-  const started = await instructorPage.request.post(`/api/syncdeck/${session.id}/embedded-activity/start`, {
-    data: {
-      instructorPasscode: session.instructorPasscode,
-      activityId: 'resonance',
-      instanceKey: 'resonance:0:0',
-      location: { h: 0, v: 0 },
-      activityOptions: {},
-    },
-  })
-  expect(started.ok()).toBeTruthy()
+  const startChild = async () => {
+    const started = await instructorPage.request.post(`/api/syncdeck/${session.id}/embedded-activity/start`, {
+      data: {
+        instructorPasscode: session.instructorPasscode,
+        activityId: 'resonance',
+        instanceKey: 'resonance:0:0',
+        location: { h: 0, v: 0 },
+        activityOptions: {},
+      },
+    })
+    expect(started.ok()).toBeTruthy()
+  }
+  if (options.startChildFirst) {
+    await startChild()
+  }
   await connectInstructorSocket(instructorPage, session)
 
   const studentContext = await browser.newContext({ baseURL })
@@ -90,22 +111,33 @@ async function setUpSnapshotOnlyChild(
     const server = socket.connectToServer()
     server.onMessage((message) => {
       if (typeof message === 'string' && message.includes('"embedded-activity-start"')) {
-        return
+        const parsed = JSON.parse(message) as { payload?: { entryParticipantToken?: unknown } }
+        if (!options.onStartMessage(parsed.payload ?? {})) {
+          return
+        }
       }
       socket.send(message)
     })
   })
-  await studentPage.route(`**/api/syncdeck/${session.id}/embedded-activity/entry`, routeEntry)
+  if (options.routeEntry) {
+    await studentPage.route(`**/api/syncdeck/${session.id}/embedded-activity/entry`, options.routeEntry)
+  }
 
   return {
     instructorPage,
     studentPage,
     sessionId: session.id,
+    startChild,
     close: async () => {
       await studentContext.close()
       await instructorContext.close()
     },
   }
+}
+
+/** A Resonance child started before the student joins, whose start message the student never receives. */
+function setUpSnapshotOnlyChild(browser: Browser, routeEntry: (route: Route) => Promise<void>): Promise<EmbeddedEntrySetUp> {
+  return setUpEmbeddedEntry(browser, { startChildFirst: true, onStartMessage: () => false, routeEntry })
 }
 
 async function expectResonanceStudentWithoutWaitingRoom(studentPage: Page): Promise<void> {
@@ -215,6 +247,51 @@ test.describe('SyncDeck embedded student entry', () => {
       await expectResonanceStudentWithoutWaitingRoom(studentPage)
     } finally {
       heldRequestGate.resolve()
+      await close()
+    }
+  })
+
+  test('a handoff delivered while the child was off screen is not used when the student reaches it', async ({ browser }) => {
+    // The token from the start message arrives while the student is on
+    // another slide. The server then treats it as pruned: its consumption is
+    // rejected. The host must enter with a fresh token instead.
+    const offScreenTokens: string[] = []
+    let entryRequests = 0
+    const { instructorPage, studentPage, sessionId, startChild, close } = await setUpEmbeddedEntry(browser, {
+      startChildFirst: false,
+      onStartMessage: (payload) => {
+        if (typeof payload.entryParticipantToken === 'string') {
+          offScreenTokens.push(payload.entryParticipantToken)
+        }
+        return true
+      },
+      routeEntry: async (route) => {
+        entryRequests += 1
+        await route.continue()
+      },
+    })
+    await studentPage.route('**/api/session/*/entry-participant/consume', async (route) => {
+      const token = (route.request().postDataJSON() as { token?: unknown } | null)?.token
+      if (typeof token === 'string' && offScreenTokens.includes(token)) {
+        await route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"[TEST] pruned entry token"}' })
+        return
+      }
+      await route.continue()
+    })
+
+    try {
+      await openStudent(studentPage, sessionId, DECK_URL)
+      await awaitHostInstructorUpdate(studentPage, 1, () => sendInstructorState(instructorPage, 1, null))
+      await startChild()
+      await expect.poll(() => offScreenTokens.length).toBe(1)
+      await expect(studentPage.getByTitle('Embedded resonance activity')).toHaveCount(0)
+
+      await sendInstructorState(instructorPage, 0, null)
+      await expect.poll(() => entryRequests).toBe(1)
+      await expectResonanceStudentWithoutWaitingRoom(studentPage)
+      const child = studentPage.frameLocator('iframe[title="Embedded resonance activity"]')
+      await expect(child.getByPlaceholder('Display name')).toHaveCount(0)
+    } finally {
       await close()
     }
   })
