@@ -222,6 +222,26 @@ export function hasStoredEntryParticipantToken(
   }
 }
 
+/**
+ * Whether storage holds exactly `token` as the token handoff under `storageKey`.
+ * A caller that just persisted a token uses this to confirm the write: an older
+ * handoff left under the same key after a failed write does not count.
+ */
+export function isEntryParticipantTokenStored(
+  storage: Pick<EntryParticipantStorageLike, 'getItem'>,
+  storageKey: string,
+  token: string,
+): boolean {
+  const raw = storage.getItem(storageKey)
+  if (!raw) return false
+  try {
+    const handoff = JSON.parse(raw) as unknown
+    return isEntryParticipantHandoff(handoff) && handoff.kind === 'token' && handoff.token === token
+  } catch {
+    return false
+  }
+}
+
 export function buildSessionEntryParticipantSubmitApiUrl(sessionId: string): string {
   return `/api/session/${encodeURIComponent(sessionId)}/entry-participant`
 }

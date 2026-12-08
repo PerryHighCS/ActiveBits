@@ -1666,6 +1666,36 @@ void test('persistEmbeddedEntryParticipantToken returns false when storage write
   assert.equal(persisted, false)
 })
 
+void test('persistEmbeddedEntryParticipantToken returns false when the write fails over an older handoff', () => {
+  const storageKey = 'entry-participant:resonance:session:child-1'
+  const olderHandoffs = [
+    JSON.stringify({ kind: 'token', token: 'pruned-token' }),
+    JSON.stringify({ kind: 'values', values: { displayName: 'Ada' } }),
+  ]
+  for (const olderHandoff of olderHandoffs) {
+    console.log('[TEST] expecting an entry participant token persist warning')
+    const storage = new Map<string, string>([[storageKey, olderHandoff]])
+    const sessionStorage = {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (_key: string, _value: string) => {
+        throw new Error('quota exceeded')
+      },
+      removeItem: (key: string) => {
+        storage.delete(key)
+      },
+    }
+
+    const persisted = persistEmbeddedEntryParticipantToken({
+      sessionStorage,
+      activityId: 'resonance',
+      childSessionId: 'child-1',
+      entryParticipantToken: 'fresh-token',
+    })
+
+    assert.equal(persisted, false, olderHandoff)
+  }
+})
+
 void test('shouldPersistRecoveredEmbeddedEntryResponse returns trimmed values for matching child session ids', () => {
   assert.deepEqual(
     shouldPersistRecoveredEmbeddedEntryResponse({

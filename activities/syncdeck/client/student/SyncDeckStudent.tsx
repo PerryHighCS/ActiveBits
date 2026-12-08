@@ -4,7 +4,7 @@ import { useResilientWebSocket } from '@src/hooks/useResilientWebSocket'
 import { useSessionEndedHandler } from '@src/hooks/useSessionEndedHandler'
 import {
   buildSessionEntryParticipantStorageKey,
-  hasValidEntryParticipantHandoffStorageValue,
+  isEntryParticipantTokenStored,
   persistEntryParticipantToken,
 } from '@src/components/common/entryParticipantStorage'
 import {
@@ -1888,7 +1888,7 @@ export function persistEmbeddedEntryParticipantToken(params: {
     storageKey,
     params.entryParticipantToken,
   )
-  return hasValidEntryParticipantHandoffStorageValue(params.sessionStorage, storageKey)
+  return isEntryParticipantTokenStored(params.sessionStorage, storageKey, params.entryParticipantToken)
 }
 
 export function extractNavigationCapabilitiesFromStateMessage(rawPayload: unknown): NavigationCapabilities | null {
